@@ -29,10 +29,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy,rustfmt" }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: kjanat/install-dprint@v2
       - uses: taiki-e/install-action@v2
         with: { tool: "cargo-nextest,tombi" }
-      - run: make fmt-check
+      - uses: kjanat/kprint@action/v1/check
       - run: make lint
       - run: make rust-test
 
@@ -57,12 +56,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with: { node-version-file: .node-version }
-      - uses: kjanat/install-dprint@v2
+      - uses: kjanat/kprint@action/v1/install
       - name: Get wasm-bindgen-cli version
         run: bindgen="$(yq '.workspace.dependencies.wasm-bindgen' Cargo.toml)"; echo "bindgen=${bindgen#=}" >> "${GITHUB_ENV}"
       - uses: taiki-e/install-action@v2
         with: { tool: "wasm-bindgen-cli@${{ env.bindgen }},tombi" }
       - name: dprint plugin end-to-end
+        env: { DPRINT_BIN: kprint }
         run: make dprint-e2e
       - name: Install npm workspace
         run: make install

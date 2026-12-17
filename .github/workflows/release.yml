@@ -104,7 +104,7 @@ jobs:
         with: { targets: wasm32-unknown-unknown }
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with: { node-version-file: .node-version }
-      - uses: kjanat/install-dprint@v2
+      - uses: kjanat/kprint@action/v1/install
       - name: Get wasm-bindgen-cli version
         run: bindgen="$(yq '.workspace.dependencies.wasm-bindgen' Cargo.toml)"; echo "bindgen=${bindgen#=}" >> "${GITHUB_ENV}"
       - uses: taiki-e/install-action@v2
@@ -126,6 +126,7 @@ jobs:
           # Same budget CI enforces; a release must never ship past it.
           [[ "$(stat -c%s release-assets/plugin.wasm)" -le 1048576 ]]
       - name: dprint plugin end-to-end
+        env: { DPRINT_BIN: kprint }
         run: make dprint-e2e
       - name: Install npm workspace
         run: make install
