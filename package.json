@@ -13,11 +13,11 @@
 		"runner-run": "^0.25.1",
 		"typescript": "^7.0.2"
 	},
-	"packageManager": "npm@11.19.0",
+	"packageManager": "npm@12.2.3",
 	"devEngines": {
 		"packageManager": {
 			"name": "npm",
-			"version": "11.19.0",
+			"version": "12.2.3",
 			"onFail": "download"
 		},
 		"runtime": {
@@ -28,6 +28,6 @@
 	},
 	"volta": {
 		"node": "26.7.0",
-		"npm": "11.19.0"
+		"npm": "12.2.3"
 	}
 }
