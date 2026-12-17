@@ -12,6 +12,9 @@ categories             = ["development-tools", "text-processing", "web-programmi
 # Not a library: ships as plugin.wasm on GitHub releases.
 publish                = false
 
+[features]
+schema = ["dep:json-schema-sort", "dep:schemars", "pwsh-formatter/schema"]
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
@@ -29,9 +32,6 @@ serde_json.workspace  = true
 
 json-schema-sort = { workspace = true, optional = true }
 schemars         = { workspace = true, optional = true }
-
-[features]
-schema = ["dep:json-schema-sort", "dep:schemars", "pwsh-formatter/schema"]
 
 [lints]
 workspace = true

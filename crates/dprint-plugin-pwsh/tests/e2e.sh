@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end test: build the Wasm plugin and drive it with the real dprint
-# binary. Requires `dprint` on PATH and the wasm32-unknown-unknown target.
+# binary. Set DPRINT_BIN to use kprint instead of dprint.
+# Requires the wasm32-unknown-unknown target.
 set -euo pipefail
+
+formatter="${DPRINT_BIN:-dprint}"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "${repo_root}"
@@ -30,13 +33,13 @@ EOF
 cd "${workdir}"
 
 # 1. `dprint check` must fail on unformatted input.
-if dprint check sample.ps1 casing.ps1 >/dev/null 2>&1; then
+if "$formatter" check sample.ps1 casing.ps1 >/dev/null 2>&1; then
 	echo "FAIL: dprint check passed on unformatted input" >&2
 	exit 1
 fi
 
 # 2. `dprint fmt` rewrites the files.
-dprint fmt sample.ps1 casing.ps1
+"$formatter" fmt sample.ps1 casing.ps1
 
 sample_content="$(cat sample.ps1)"
 expected_sample='function foo {
@@ -60,9 +63,9 @@ if [[ "${casing_content}" != "${expected_casing}" ]]; then
 fi
 
 # 3. Idempotence: check now passes, and a second fmt is a no-op.
-dprint check sample.ps1 casing.ps1
+"$formatter" check sample.ps1 casing.ps1
 before="$(cat sample.ps1 casing.ps1)"
-dprint fmt sample.ps1 casing.ps1
+"$formatter" fmt sample.ps1 casing.ps1
 after="$(cat sample.ps1 casing.ps1)"
 [[ "${before}" == "${after}" ]]
 
@@ -76,7 +79,7 @@ EOF
 
 # shellcheck disable=SC2016
 printf 'if ($x) {\n1\n}\n' >indent.ps1
-dprint fmt indent.ps1
+"$formatter" fmt indent.ps1
 # shellcheck disable=SC2016
 expected_indent='if ($x) {
   1
@@ -98,7 +101,7 @@ cat >dprint.json <<EOF
   "plugins": ["./plugin.wasm"]
 }
 EOF
-if output="$(dprint check indent.ps1 2>&1)"; then
+if output="$("$formatter" check indent.ps1 2>&1)"; then
 	echo "FAIL: unknown config key did not fail" >&2
 	exit 1
 fi
