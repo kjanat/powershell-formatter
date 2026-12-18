@@ -1,15 +1,10 @@
 {
-	"$schema": "https://dprint.dev/schemas/v0.json",
+	"$schema": "https://dprint.kjanat.dev/schemas/v0.json",
 	"useTabs": true,
 	"indentWidth": 2,
 	"newLineKind": "lf",
 	"exec": {
 		"commands": [
-			{
-				"command": "tombi format - --stdin-filename {{file_path}}",
-				"exts": ["toml"],
-				"cacheKeyFiles": ["tombi.toml"]
-			},
 			{
 				"command": "rustfmt --edition 2024",
 				"exts": ["rs"],
@@ -38,6 +33,7 @@
 	// "spaceAroundPipe": true,
 	// "spaceAfterSeparator": true
 	// },
+	"toml": { "configFile": "tombi.toml" },
 	"excludes": [
 		"target/**",
 		// Test fixtures must stay byte-exact: oracle inputs pair with
@@ -63,6 +59,6 @@
 		"https://plugins.dprint.dev/kjanat/sortpackagejson-0.2.1.wasm",
 		"https://plugins.dprint.dev/g-plane/pretty_yaml-v0.6.0.wasm",
 		"https://plugins.dprint.dev/markdown-0.22.1.wasm",
-		"https://plugins.dprint.dev/exec-0.9.1.json@8bf8497228c24dc7701493cdafd4179dfbcdddbee50a27a8da744ebcca1819e7",
+		"https://plugins.dprint.dev/kjanat/tombi-0.2.1.wasm",
 	],
 }
