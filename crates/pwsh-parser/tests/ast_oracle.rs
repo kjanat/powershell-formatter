@@ -1,0 +1,210 @@
+//! Offline contract for the typed parser. No PowerShell process or script execution.
+use pwsh_parser::{LineIndex, Position};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+const ROOT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/powershell-oracle/ast"
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    source: String,
+    ast: Value,
+    tokens: Vec<Value>,
+    errors: Vec<Value>,
+}
+
+fn read(name: &str) -> Fixture {
+    let path = Path::new(ROOT).join(format!("fixtures/{name}.json"));
+    let data = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+// Compare projected trees without treating absent fields as explicit nulls.
+fn compare(path: &str, expected: &Value, actual: &Value) -> Result<(), String> {
+    match (expected, actual) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (key, value) in a {
+                let field = format!("{path}.{key}");
+                compare(
+                    &field,
+                    value,
+                    b.get(key).ok_or_else(|| format!("{field}: missing"))?,
+                )?;
+            }
+            if let Some(extra) = b.keys().find(|k| !a.contains_key(*k)) {
+                return Err(format!("{path}.{extra}: unexpected"));
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (i, (left, right)) in a.iter().zip(b).enumerate() {
+                compare(&format!("{path}[{i}]"), left, right)?;
+            }
+            if a.len() != b.len() {
+                return Err(format!(
+                    "{path}: expected {} items, got {}",
+                    a.len(),
+                    b.len()
+                ));
+            }
+        }
+        _ if expected != actual => {
+            return Err(format!("{path}: expected {expected}, got {actual}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[test]
+fn mismatch_identifies_exact_field() {
+    let expected = read("arithmetic").ast;
+    let mut actual = expected.clone();
+    actual["fields"]["EndBlock"]["fields"]["Statements"][0]["fields"]["Operator"] =
+        json!("PlusEquals");
+    assert_eq!(
+        compare("ast", &expected, &actual).unwrap_err(),
+        r#"ast.fields.EndBlock.fields.Statements[0].fields.Operator: expected "Equals", got "PlusEquals""#
+    );
+    assert!(compare("ast", &json!({"Child":null}), &json!({})).is_err());
+    assert!(compare("ast", &json!([]), &Value::Null).is_err());
+}
+
+fn inventory() -> Value {
+    serde_json::from_slice(&fs::read(Path::new(ROOT).join("inventory.json")).unwrap()).unwrap()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Extent {
+    start: usize,
+    end: usize,
+    start_line: u32,
+    start_column: u32,
+    end_line: u32,
+    end_column: u32,
+}
+
+impl Extent {
+    fn verify(&self, source: &str, lines: &LineIndex) {
+        assert!(self.start <= self.end);
+        for (offset, line, column) in [
+            (self.start, self.start_line, self.start_column),
+            (self.end, self.end_line, self.end_column),
+        ] {
+            let position = Position { line, column };
+            let byte = lines.offset(source, position);
+            assert_eq!(lines.position(source, byte), position);
+            assert_eq!(source[..byte].encode_utf16().count(), offset);
+        }
+    }
+}
+
+fn check(value: &Value, inventory: &Value, source: &str, lines: &LineIndex) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                check(item, inventory, source, lines);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(fields) = obj.get("fields") {
+                let kind = value["kind"].as_str().unwrap();
+                let schema = inventory[kind]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("unknown {kind}"));
+                assert!(
+                    fields.as_object().unwrap().keys().eq(schema.keys()),
+                    "{kind}: {fields}"
+                );
+                assert!(value["extent"].is_object());
+            }
+            if obj.contains_key("startLine") {
+                Extent::deserialize(value).unwrap().verify(source, lines);
+            }
+            for child in obj.values() {
+                check(child, inventory, source, lines);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn stems(dir: &str, extension: &str) -> BTreeSet<String> {
+    fs::read_dir(Path::new(ROOT).join(dir))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == extension))
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn offline_fixtures_match_inputs_fields_and_utf16_positions() {
+    let inventory = inventory();
+    assert_eq!(inventory.as_object().unwrap().len(), 63);
+    let inputs = stems("inputs", "ps1");
+    assert_eq!(inputs, stems("fixtures", "json"));
+    for name in inputs {
+        let fixture = read(&name);
+        let source =
+            fs::read_to_string(Path::new(ROOT).join(format!("inputs/{name}.ps1"))).unwrap();
+        assert_eq!(fixture.source, source, "{name}");
+        let lines = LineIndex::new(&source);
+        assert_eq!(fixture.ast["kind"], "ScriptBlockAst");
+        check(&fixture.ast, &inventory, &source, &lines);
+        let (eof, tokens) = fixture.tokens.split_last().unwrap();
+        // PowerShell places this synthetic token one code unit beyond the input.
+        assert_eq!(eof["kind"], "EndOfInput");
+        assert_eq!(eof["extent"]["start"], source.encode_utf16().count() + 1);
+        assert_eq!(eof["extent"]["end"], eof["extent"]["start"]);
+        for token in tokens {
+            assert!(token["kind"].is_string() && token["flags"].is_string());
+            check(token, &inventory, &source, &lines);
+        }
+        for error in &fixture.errors {
+            assert!(error["id"].is_string() && error["incompleteInput"].is_boolean());
+            check(error, &inventory, &source, &lines);
+        }
+    }
+}
+
+#[test]
+fn command_arguments_interpolation_and_recovery() {
+    let argument = read("argument");
+    let command = &argument.ast["fields"]["EndBlock"]["fields"]["Statements"][0]["fields"]["PipelineElements"]
+        [0];
+    let elements = command["fields"]["CommandElements"].as_array().unwrap();
+    assert_eq!(elements.len(), 2);
+    compare(
+        "argument",
+        &json!({"StringConstantType":"BareWord", "Value":"2+2"}),
+        &elements[1]["fields"],
+    )
+    .unwrap();
+
+    let interpolation = read("interpolation");
+    let nested = interpolation.tokens[0]["nested"].as_array().unwrap();
+    let kinds: Vec<_> = nested.iter().map(|t| t["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["DollarParen", "Number", "Plus", "Variable", "RParen"]
+    );
+
+    for (name, id, incomplete) in [
+        ("incomplete", "MissingEndCurlyBrace", true),
+        ("recovery", "ExpectedValueExpression", false),
+    ] {
+        let errors = read(name).errors;
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["id"], id);
+        assert_eq!(errors[0]["incompleteInput"], incomplete);
+        assert!(errors[0]["extent"].is_object());
+    }
+}
