@@ -2,6 +2,7 @@
 use fujo_complete::{Shell, generate_with_options};
 use fujo_core::command::{Builtins, CommandSchema, ProgramSchema};
 use fujo_core::parse::ParseOptions;
+use fujo_core::schema::PathChecks;
 use fujo_core::{arg, flag};
 use std::path::PathBuf;
 
@@ -28,6 +29,7 @@ fn main() {
                 )
                 .flag(
                     flag::path("config")
+                        .path_checks(PathChecks::file())
                         .describe("Read JSON configuration")
                         .into_schema(),
                 )
@@ -38,6 +40,7 @@ fn main() {
                 )
                 .flag(
                     flag::path("catalog")
+                        .path_checks(PathChecks::file())
                         .describe("Read a JSON command catalog")
                         .into_schema(),
                 )
@@ -48,6 +51,7 @@ fn main() {
                 )
                 .flag(
                     flag::path("stdin-filepath")
+                        .path_checks(PathChecks::file().allow_missing())
                         .describe("Set the file name for stdin diagnostics")
                         .into_schema(),
                 )
@@ -56,7 +60,13 @@ fn main() {
                         .describe("Print shell completions")
                         .into_schema(),
                 )
-                .arg(arg::path("files").variadic().optional().into_schema()),
+                .arg(
+                    arg::path("files")
+                        .path_checks(PathChecks::file())
+                        .variadic()
+                        .optional()
+                        .into_schema(),
+                ),
         );
     schema.validate().expect("invalid psfmt completion schema");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

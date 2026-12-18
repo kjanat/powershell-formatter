@@ -18,8 +18,9 @@ files are already formatted:
 ```sh
 psfmt <script.ps1 >formatted.ps1
 psfmt --write src/**/*.ps1
-psfmt --check src/
-psfmt --preset allman --config fmt.json
+psfmt --check src/*.ps1
+psfmt --preset allman
+psfmt --config fmt.json
 ```
 
 Formatted source is written to stdout and diagnostics are written to stderr.

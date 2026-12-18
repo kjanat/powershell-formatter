@@ -200,3 +200,35 @@ fn invalid_completion_requests_are_usage_errors() {
         assert!(!stderr.is_empty());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn bash_completes_file_options_and_later_positional_files() {
+    // Use a known file relative to this crate, independently of the caller's cwd.
+    let (script, _, status) = run_stdin(&["--completions", "bash"], "");
+    assert_eq!(status, 0);
+    let probe = r#"
+        for previous in --config --catalog --stdin-filepath first.ps1; do
+            COMP_WORDS=(psfmt "$previous" src/mai)
+            COMP_CWORD=2
+            _psfmt_complete
+            [[ "${COMPREPLY[0]}" == src/main.rs ]] || { echo "$previous failed" >&2; exit 1; }
+        done
+    "#;
+    let result = Command::new("bash")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--noprofile", "--norc", "-c"])
+        .arg(format!("{script}\n{probe}"))
+        .output();
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => eprintln!("Bash unavailable"),
+        result => {
+            let output = result.unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
