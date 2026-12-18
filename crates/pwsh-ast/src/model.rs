@@ -1,4 +1,4 @@
-//! PowerShell 7.5.2 node and supporting data types.
+//! PowerShell 7.7.1 node and supporting data types.
 
 use crate::{NodeId, Span};
 use bitflags::bitflags;

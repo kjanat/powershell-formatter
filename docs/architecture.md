@@ -46,7 +46,7 @@ Neither crate depends on an evaluator. The AST grammar will live above
 the scanner so the parser never needs to depend back on the typed tree.
 
 The [node model](../crates/pwsh-ast/src/model.rs) maps each of the 63
-concrete PowerShell 7.5.2 AST classes to one `Node` variant. Child fields
+concrete PowerShell 7.7.1 AST classes to one `Node` variant. Child fields
 hold tree-local IDs. Shared supporting representations include the following.
 
 - `MemberAttributes` stores the common method and property bits. Only
