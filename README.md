@@ -106,6 +106,12 @@ wasm 188 KB (74 KB gz); npm tarball 82 KB.
 
 ## Development
 
+With rustup and Make installed, run `mise install` and `mise run test`.
+[Mise](mise.toml) reads the Node and PowerShell pins from the repository.
+Rustup reads `rust-toolchain.toml` for the compiler and Wasm targets.
+See [oracle setup](docs/oracles.md#reference-updates-and-upstream-drift)
+before running `mise run oracles`.
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings

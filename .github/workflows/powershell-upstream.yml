@@ -1,0 +1,35 @@
+---
+name: PowerShell parser drift
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Compare pinned PowerShell parser sources with master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pin="v$(cat tests/powershell-oracle/fixtures/VERSION)"
+          upstream=$(gh api repos/PowerShell/PowerShell/commits/master --jq .sha)
+          echo "Comparing $pin to $upstream"
+          echo "[PowerShell $pin vs master ($upstream)](https://github.com/PowerShell/PowerShell/compare/$pin...$upstream)" >> "$GITHUB_STEP_SUMMARY"
+          cd "$RUNNER_TEMP"
+          for ref in "$pin" "$upstream"; do
+            mkdir "$ref"
+            for file in Parser.cs ast.cs tokenizer.cs; do
+              curl --fail --silent --show-error --retry 3 \
+                "https://raw.githubusercontent.com/PowerShell/PowerShell/$ref/src/System.Management.Automation/engine/parser/$file" \
+                -o "$ref/$file"
+            done
+          done
+          git diff --no-index -- "$pin" "$upstream"

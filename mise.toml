@@ -1,0 +1,20 @@
+# Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
+[tools]
+node          = "{{ read_file(path='.node-version') | trim }}"
+npm           = "12"
+powershell    = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
+cargo-nextest = "latest"
+tombi         = "latest"
+yq            = "4"
+
+[tasks.test]
+description = "Run Rust tests and doctests offline with committed fixtures"
+run         = "make rust-test"
+
+[tasks.oracles]
+description = "Refresh PowerShell and PSScriptAnalyzer fixtures and run differential tests"
+run         = ["make oracles", "make oracle-test"]
+
+[tasks.check]
+description = "Check formatting, lint and test Rust code"
+run         = "make rust-check"

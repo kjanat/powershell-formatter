@@ -10,7 +10,7 @@ param(
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop' # ConvertTo-Json must never truncate a tree.
-$pin = [IO.File]::ReadAllText("$PSScriptRoot/ast/VERSION").Trim()
+$pin = [IO.File]::ReadAllText("$PSScriptRoot/fixtures/VERSION").Trim()
 if ($PSVersionTable.PSVersion.ToString() -ne $pin) {
     throw "AST fixtures require PowerShell $pin. See docs/oracles.md for version changes."
 }

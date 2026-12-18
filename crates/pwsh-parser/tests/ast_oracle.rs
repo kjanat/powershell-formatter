@@ -208,3 +208,26 @@ fn command_arguments_interpolation_and_recovery() {
         assert!(errors[0]["extent"].is_object());
     }
 }
+
+#[test]
+fn unexpected_attribute_retains_the_attribute_in_the_error_node() {
+    let fixture = read("unexpected-attribute");
+    assert_eq!(fixture.errors.len(), 1);
+    let diagnostic = &fixture.errors[0];
+    assert_eq!(diagnostic["id"], "UnexpectedAttribute");
+    assert_eq!(diagnostic["incompleteInput"], false);
+    let error = fixture
+        .ast
+        .pointer("/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression")
+        .unwrap();
+    assert_eq!(error["kind"], "ErrorExpressionAst");
+    assert_eq!(error["extent"], diagnostic["extent"]);
+    // 7.5.2 emitted the same error ID but lost the attribute during recovery.
+    let nested = error["fields"]["NestedAst"]
+        .as_array()
+        .expect("UnexpectedAttribute must retain the attribute in NestedAst");
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0]["kind"], "AttributeAst");
+    assert_eq!(nested[0]["fields"]["TypeName"]["name"], "Foo");
+    assert_eq!(nested[0]["extent"], error["extent"]);
+}

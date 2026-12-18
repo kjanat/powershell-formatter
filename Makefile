@@ -101,7 +101,7 @@ oracle-test:
 ast-oracle:
 	pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1
 
-oracles:
+oracles: ast-oracle
 	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1
 	pwsh -NoProfile -File tests/pssa-parity/generate.ps1
 	pwsh -NoProfile -File tests/pssa-parity/generate-catalog.ps1
