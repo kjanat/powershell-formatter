@@ -83,6 +83,14 @@ UTF-16 positions. Temporary files are removed even on failure. To reproduce
 a failing case, look up its name in the output of
 `pwsh -NoProfile -File tests/powershell-oracle/audit-inputs.ps1`.
 
+The same command records `AstVisitor2` and both `FindAll` search modes
+for the extended inputs, checked-in AST fixtures and 13 targeted scripts.
+Four public constructors supply node kinds absent from the source samples.
+The test requires all 63 kinds. It rebuilds the trees from child roles and
+compares visitor order, search callbacks and the first match by node identity.
+Spans and scalar values are placeholders in this traversal test.
+Regular workspace tests stay offline.
+
 ## tests/pssa-parity — the Invoke-Formatter oracle
 
 `generate.ps1` runs real `Invoke-Formatter` over every input under a matrix

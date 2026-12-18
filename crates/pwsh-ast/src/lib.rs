@@ -4,6 +4,8 @@
 //! [NodeId]. IDs are local to one tree. This crate provides the representation
 //! and traversal API while grammar productions are developed separately.
 
+#[cfg(test)]
+mod audit;
 mod model;
 mod tree;
 

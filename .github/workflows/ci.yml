@@ -192,7 +192,7 @@ jobs:
         run: make oracles
       - name: Differential tests against freshly generated fixtures
         run: make oracle-test
-      - name: Audit live PowerShell parser output
+      - name: Audit live PowerShell parser output and AST traversal
         run: make oracle-audit
       - name: Fail if committed fixtures drifted from the pinned versions
         run: |

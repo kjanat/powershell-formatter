@@ -168,6 +168,19 @@ macro_rules! nodes {
                 match self { $(Self::$kind { .. } => NodeKind::$kind,)* }
             }
 
+            // Reconstruct only topology for differential tests. Keep the mapping
+            // exhaustive without maintaining a second list of variants.
+            #[cfg(test)]
+            pub(crate) fn from_audit(kind: &str, roles: &mut crate::audit::Roles) -> Self {
+                match kind {
+                    $(concat!(stringify!($kind), "Ast") => Self::$kind {
+                        $($child: roles.take(stringify!($child)),)*
+                        $($($field: crate::audit::Placeholder::placeholder(),)*)?
+                    },)*
+                    _ => panic!("unknown PowerShell node {kind}"),
+                }
+            }
+
             pub(crate) fn append_children(&self, out: &mut Vec<NodeId>) {
                 match self {
                     $(Self::$kind { $($child,)* .. } => { $( $child.append_to(out); )* },)*
