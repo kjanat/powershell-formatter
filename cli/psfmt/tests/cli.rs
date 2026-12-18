@@ -148,3 +148,55 @@ fn catalog_enables_command_casing() {
     assert_eq!(code, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn completions_cover_help_flags_presets_and_files() {
+    let (help, _, _) = run_stdin(&["--help"], "");
+    let flags: Vec<_> = help
+        .split_whitespace()
+        .filter(|word| {
+            word.starts_with("--")
+                || (word.starts_with('-') && word.trim_end_matches(',').len() == 2)
+        })
+        .map(|word| word.trim_end_matches(','))
+        .collect();
+    for (shell, marker, files) in [
+        ("bash", "complete -F", "compgen -f"),
+        ("zsh", "#compdef psfmt", "_files"),
+        ("fish", "complete -c", "__fish_complete_path"),
+        ("powershell", "Register-ArgumentCompleter", "Filename"),
+    ] {
+        let (script, stderr, status) = run_stdin(&["--completions", shell], "");
+        assert_eq!(status, 0, "{shell}: {stderr}");
+        assert!(stderr.is_empty());
+        assert!(script.contains(marker) && script.contains(files), "{shell}");
+        for flag in &flags {
+            let spelling = if shell == "fish" {
+                let (kind, name) = flag
+                    .strip_prefix("--")
+                    .map_or(("s", &flag[1..]), |name| ("l", name));
+                format!("-{kind} '{name}'")
+            } else {
+                (*flag).to_owned()
+            };
+            assert!(script.contains(&spelling), "{shell} missing {flag}");
+        }
+        for preset in ["default", "otbs", "allman", "stroustrup"] {
+            assert!(script.contains(preset), "{shell} missing {preset}");
+        }
+    }
+    assert_eq!(
+        run_stdin(&["--completions", "pwsh"], ""),
+        run_stdin(&["--completions", "powershell"], "")
+    );
+}
+
+#[test]
+fn invalid_completion_requests_are_usage_errors() {
+    for argv in [vec!["--completions"], vec!["--completions", "unknown"]] {
+        let (stdout, stderr, status) = run_stdin(&argv, "");
+        assert_eq!(status, 2);
+        assert!(stdout.is_empty());
+        assert!(!stderr.is_empty());
+    }
+}

@@ -35,6 +35,8 @@ Formatted source is the only thing on stdout; diagnostics go to stderr;
 malformed input passes through unchanged with exit code 4 — an editor
 buffer is never corrupted.
 
+For Bash, Zsh, Fish and PowerShell, see [shell completions](cli/psfmt/README.md#shell-completions).
+
 **dprint** (`dprint.json`)
 
 ```jsonc

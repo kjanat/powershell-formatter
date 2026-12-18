@@ -254,6 +254,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fujo-complete"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbdeca696f4f268c17c981df34233e3bd75b451c806998917f4756348c88438c"
+dependencies = [
+ "fujo-core",
+]
+
+[[package]]
+name = "fujo-core"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab5623caffcad0646d4a5394649e040da474f7755874fbd676def6fdf983734b"
+dependencies = [
+ "fujo-error",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fujo-error"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2b5c0c8bdb447969f9a8c9a56f52be23a528ca86c5f5272c8201de7e3611117"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -425,6 +455,8 @@ dependencies = [
 name = "psfmt"
 version = "0.2.0"
 dependencies = [
+ "fujo-complete",
+ "fujo-core",
  "pwsh-formatter",
  "serde_json",
 ]

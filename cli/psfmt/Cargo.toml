@@ -16,3 +16,7 @@ serde_json.workspace     = true
 
 [lints]
 workspace = true
+
+[build-dependencies]
+fujo-complete = "0.4.2"
+fujo-core     = { version = "0.4.2", default-features = false }
