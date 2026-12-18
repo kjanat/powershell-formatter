@@ -189,14 +189,14 @@ nodes! {
         process_block: Option<NodeId>, end_block: Option<NodeId>, clean_block: Option<NodeId>,
     } (requirements: Option<Box<ScriptRequirements>>),
     ParamBlock { attributes: Vec<NodeId>, parameters: Vec<NodeId> },
-    NamedBlock { statements: Vec<NodeId>, traps: Option<Vec<NodeId>> } (
+    NamedBlock { traps: Option<Vec<NodeId>>, statements: Vec<NodeId> } (
         block_kind: BlockKind, unnamed: bool,
     ),
     NamedAttributeArgument { argument: NodeId } (argument_name: String, expression_omitted: bool),
     Attribute { positional_arguments: Vec<NodeId>, named_arguments: Vec<NodeId> } (type_name: TypeName),
     TypeConstraint {} (type_name: TypeName),
     Parameter { attributes: Vec<NodeId>, name: NodeId, default_value: Option<NodeId> },
-    StatementBlock { statements: Vec<NodeId>, traps: Option<Vec<NodeId>> },
+    StatementBlock { traps: Option<Vec<NodeId>>, statements: Vec<NodeId> },
     TypeDefinition { attributes: Vec<NodeId>, base_types: Vec<NodeId>, members: Vec<NodeId> } (
         name: String, type_attributes: TypeAttributes,
     ),

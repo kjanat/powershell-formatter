@@ -212,3 +212,50 @@ fn class_method_parameters_and_body_share_a_function_definition() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn blocks_visit_traps_before_statements_even_when_written_last() -> Result<(), BuildError> {
+    let source = "break; trap {}";
+    for kind in [NodeKind::NamedBlock, NodeKind::StatementBlock] {
+        let mut builder = Builder::new(source);
+        let statement = builder.add(Span::new(0, 5), Node::BreakStatement { label: None })?;
+        let body = builder.add(
+            Span::new(12, 14),
+            Node::StatementBlock {
+                traps: None,
+                statements: vec![],
+            },
+        )?;
+        let trap = builder.add(
+            Span::new(7, 14),
+            Node::TrapStatement {
+                trap_type: None,
+                body,
+            },
+        )?;
+        let traps = Some(vec![trap]);
+        let statements = vec![statement];
+        let block = match kind {
+            NodeKind::NamedBlock => Node::NamedBlock {
+                block_kind: pwsh_ast::BlockKind::End,
+                unnamed: true,
+                traps,
+                statements,
+            },
+            NodeKind::StatementBlock => Node::StatementBlock { traps, statements },
+            _ => unreachable!(),
+        };
+        let root = builder.add(Span::new(0, source.len()), block)?;
+        let tree = builder.finish(root)?;
+        assert_eq!(tree.children(root), &[trap, statement]);
+        assert_eq!(tree.find(root, Nested::Enter, |_| true), Some(trap));
+        let mut order = vec![];
+        let result = tree.visit(root, Nested::Enter, |id, _| {
+            order.push(id);
+            Visit::Continue
+        });
+        assert!(result.is_continue());
+        assert_eq!(order, [root, trap, body, statement]);
+    }
+    Ok(())
+}
