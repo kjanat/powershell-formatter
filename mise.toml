@@ -1,11 +1,12 @@
 # Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
 [tools]
-node          = "{{ read_file(path='.node-version') | trim }}"
-npm           = "12"
-powershell    = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
-cargo-nextest = "latest"
-tombi         = "latest"
-yq            = "4"
+node                   = "{{ read_file(path='.node-version') | trim }}"
+npm                    = "12"
+powershell             = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
+cargo-nextest          = "latest"
+"github:kjanat/kprint" = "0.68.0"
+tombi                  = "latest"
+yq                     = "4"
 
 [tasks.test]
 description = "Run Rust tests and doctests offline with committed fixtures"
