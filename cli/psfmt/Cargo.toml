@@ -14,5 +14,9 @@ categories             = ["command-line-utilities", "development-tools"]
 pwsh-formatter.workspace = true
 serde_json.workspace     = true
 
+[build-dependencies]
+fujo-complete = "0.4.3"
+fujo-core     = { version = "0.4.3", default-features = false }
+
 [lints]
 workspace = true

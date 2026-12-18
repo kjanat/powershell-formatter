@@ -26,14 +26,17 @@ if ($x -eq 1) { 'yes' }else { 'no' }   # exactly what Invoke-Formatter produces
 ```sh
 psfmt <script.ps1 >formatted.ps1 # stdin → stdout filter
 psfmt --write src/**/*.ps1       # atomic in-place
-psfmt --check src/               # CI gate (exit 1 on changes)
-psfmt --preset allman --config fmt.json --catalog commands.json
+psfmt --check src/*.ps1          # CI gate (exit 1 on changes)
+psfmt --preset allman
+psfmt --config fmt.json --catalog commands.json
 psfmt --range 10,1,20,1 <script.ps1 # Invoke-Formatter -Range semantics
 ```
 
 Formatted source is the only thing on stdout; diagnostics go to stderr;
 malformed input passes through unchanged with exit code 4 — an editor
 buffer is never corrupted.
+
+For Bash, Zsh, Fish and PowerShell, see [shell completions](cli/psfmt/README.md#shell-completions).
 
 **dprint** (`dprint.json`)
 

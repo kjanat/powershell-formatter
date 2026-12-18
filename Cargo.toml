@@ -7,7 +7,7 @@ exclude  = ["fuzz"]
 version      = "0.2.0"
 authors      = ["Kaj Kowalski"]
 edition      = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 repository   = "https://github.com/kjanat/powershell-formatter"
 license      = "MIT"
 

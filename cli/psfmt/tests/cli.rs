@@ -148,3 +148,87 @@ fn catalog_enables_command_casing() {
     assert_eq!(code, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn completions_cover_help_flags_presets_and_files() {
+    let (help, _, _) = run_stdin(&["--help"], "");
+    let flags: Vec<_> = help
+        .split_whitespace()
+        .filter(|word| {
+            word.starts_with("--")
+                || (word.starts_with('-') && word.trim_end_matches(',').len() == 2)
+        })
+        .map(|word| word.trim_end_matches(','))
+        .collect();
+    for (shell, marker, files) in [
+        ("bash", "complete -F", "compgen -f"),
+        ("zsh", "#compdef psfmt", "_files"),
+        ("fish", "complete -c", "__fish_complete_path"),
+        ("powershell", "Register-ArgumentCompleter", "Filename"),
+    ] {
+        let (script, stderr, status) = run_stdin(&["--completions", shell], "");
+        assert_eq!(status, 0, "{shell}: {stderr}");
+        assert!(stderr.is_empty());
+        assert!(script.contains(marker) && script.contains(files), "{shell}");
+        for flag in &flags {
+            let spelling = if shell == "fish" {
+                let (kind, name) = flag
+                    .strip_prefix("--")
+                    .map_or(("s", &flag[1..]), |name| ("l", name));
+                format!("-{kind} '{name}'")
+            } else {
+                (*flag).to_owned()
+            };
+            assert!(script.contains(&spelling), "{shell} missing {flag}");
+        }
+        for preset in ["default", "otbs", "allman", "stroustrup"] {
+            assert!(script.contains(preset), "{shell} missing {preset}");
+        }
+    }
+    assert_eq!(
+        run_stdin(&["--completions", "pwsh"], ""),
+        run_stdin(&["--completions", "powershell"], "")
+    );
+}
+
+#[test]
+fn invalid_completion_requests_are_usage_errors() {
+    for argv in [vec!["--completions"], vec!["--completions", "unknown"]] {
+        let (stdout, stderr, status) = run_stdin(&argv, "");
+        assert_eq!(status, 2);
+        assert!(stdout.is_empty());
+        assert!(!stderr.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_completes_file_options_and_later_positional_files() {
+    // Use a known file relative to this crate, independently of the caller's cwd.
+    let (script, _, status) = run_stdin(&["--completions", "bash"], "");
+    assert_eq!(status, 0);
+    let probe = r#"
+        for previous in --config --catalog --stdin-filepath first.ps1; do
+            COMP_WORDS=(psfmt "$previous" src/mai)
+            COMP_CWORD=2
+            _psfmt_complete
+            [[ "${COMPREPLY[0]}" == src/main.rs ]] || { echo "$previous failed" >&2; exit 1; }
+        done
+    "#;
+    let result = Command::new("bash")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--noprofile", "--norc", "-c"])
+        .arg(format!("{script}\n{probe}"))
+        .output();
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => eprintln!("Bash unavailable"),
+        result => {
+            let output = result.unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

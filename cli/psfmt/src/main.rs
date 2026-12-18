@@ -39,6 +39,7 @@ OPTIONS:
         --range <RANGE>     Format only startLine,startCol,endLine,endCol
                             (1-based, like Invoke-Formatter -Range)
         --stdin-filepath <PATH>  File name used in diagnostics for stdin
+        --completions <SHELL>    Print a Bash, Zsh, Fish or PowerShell completion script
     -h, --help              Print help
     -V, --version           Print version
 ";
@@ -119,6 +120,20 @@ fn parse_args() -> Result<Option<Cli>, CliError> {
             }
             "-V" | "--version" => {
                 println!("psfmt {VERSION}");
+                return Ok(None);
+            }
+            "--completions" => {
+                let shell = next_value("--completions")?;
+                let script = match shell.to_ascii_lowercase().as_str() {
+                    "bash" => include_str!(concat!(env!("OUT_DIR"), "/psfmt.bash")),
+                    "zsh" => include_str!(concat!(env!("OUT_DIR"), "/psfmt.zsh")),
+                    "fish" => include_str!(concat!(env!("OUT_DIR"), "/psfmt.fish")),
+                    "powershell" | "pwsh" => include_str!(concat!(env!("OUT_DIR"), "/psfmt.ps1")),
+                    _ => return Err(usage_err("expected bash, zsh, fish or powershell")),
+                };
+                io::stdout()
+                    .write_all(script.as_bytes())
+                    .map_err(|e| io_err("writing completions", &e))?;
                 return Ok(None);
             }
             "-w" | "--write" => cli.write = true,
