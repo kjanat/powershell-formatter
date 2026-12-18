@@ -172,7 +172,7 @@ fails until that link exists — no token can substitute for it.
 ## Pinned toolchain pieces
 
 - `wasm-bindgen-cli` must match the `wasm-bindgen` version pinned in
-  [`Cargo.toml`]'s `[workspace.dependencies]` (currently 0.2.127);
+  [`Cargo.toml`]'s `[workspace.dependencies]` (currently 0.2.130);
   `make wasm-formatter` refuses to build on a mismatch.
 - Oracle fixtures record their generators: pwsh version in
   [`tests/powershell-oracle/fixtures/VERSION`], PSScriptAnalyzer version in

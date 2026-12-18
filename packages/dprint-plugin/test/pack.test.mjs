@@ -15,7 +15,7 @@ test('npm pack manifest is exactly the contract', () => {
 			encoding: 'utf8',
 		}),
 	);
-	const [report] = reports;
+	const [report] = Object.values(reports);
 	assert.ok(report);
 	assert.deepEqual(report.files.map((f) => f.path).sort(), [
 		'LICENSE',

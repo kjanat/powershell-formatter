@@ -54,9 +54,9 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"devDependencies": {
-		"@types/node": "^26.2.0",
-		"runner-run": "^0.25.1",
-		"typescript": "^7.0.2"
+		"@types/node": "^26.6.12",
+		"runner-run": "^0.28.0",
+		"typescript": "^7.1.2"
 	},
 	"engines": {
 		"node": ">=18.19"

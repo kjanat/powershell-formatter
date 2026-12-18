@@ -117,6 +117,7 @@ pub fn resolve_config(
         file_matching: FileMatchingInfo {
             file_extensions: vec!["ps1".into(), "psm1".into(), "psd1".into()],
             file_names: vec![],
+            additive: false,
         },
         diagnostics,
         config: resolved,
@@ -129,6 +130,8 @@ impl SyncPluginHandler<Configuration> for PowerShellPluginHandler {
             name: env!("CARGO_PKG_NAME").to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             config_key: "pwsh".to_string(),
+            supports_range_formatting: false,
+            skip_stable_format: false,
             help_url: env!("CARGO_PKG_REPOSITORY").to_string(),
             // Artifacts ship from the release mirror kjanat/dprint-plugin-pwsh
             // (this monorepo stays the source of truth for code), so the

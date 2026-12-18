@@ -4,7 +4,7 @@
 // what `npm publish` would ship.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { dirname } from "node:path";
+import { dirname } from 'node:path';
 import { test } from 'node:test';
 
 
@@ -16,7 +16,7 @@ test('npm pack manifest is exactly the contract', () => {
 			encoding: 'utf8',
 		}),
 	);
-	const [report] = reports;
+	const [report] = Object.values(reports);
 	assert.ok(report);
 	assert.deepEqual(report.files.map((f) => f.path).sort(), [
 		'LICENSE',
