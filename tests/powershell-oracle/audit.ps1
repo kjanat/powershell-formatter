@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string] $Cargo = 'cargo')
+param([string] $Cargo = 'cargo', [switch] $RefreshDiagnostics)
 
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
@@ -8,11 +8,28 @@ try {
     $env:PWSH_AUDIT_DIR = $root
     [void][IO.Directory]::CreateDirectory("$root/inputs")
     [void][IO.Directory]::CreateDirectory("$root/fixtures")
+    & "$PSScriptRoot/surface.ps1"
+    $diagnostics = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $cases = & "$PSScriptRoot/audit-inputs.ps1"
     foreach ($case in $cases) {
         $path = "$root/inputs/$($case.Name).ps1"
         [IO.File]::WriteAllText($path, $case.Source)
-        & "$PSScriptRoot/dump-ast.ps1" -Path $path -OutPath "$root/fixtures/$($case.Name).json"
+        $output = "$root/fixtures/$($case.Name).json"
+        & "$PSScriptRoot/dump-ast.ps1" -Path $path -OutPath $output
+        $fixture = [IO.File]::ReadAllText($output) | ConvertFrom-Json -AsHashtable -Depth 128
+        foreach ($errorRecord in $fixture.errors) {
+            [void]$diagnostics.Add("$($errorRecord.id) incomplete=$($errorRecord.incompleteInput)")
+        }
+    }
+    $keys = [string[]]$diagnostics
+    [Array]::Sort($keys, [StringComparer]::Ordinal)
+    $snapshot = "$PSScriptRoot/ast/diagnostics.txt"
+    $text = ($keys -join "`n") + "`n"
+    if ($RefreshDiagnostics) {
+        [IO.File]::WriteAllText($snapshot, $text)
+    } elseif (![string]::Equals([IO.File]::ReadAllText($snapshot), $text, [StringComparison]::Ordinal)) {
+        Compare-Object ([IO.File]::ReadAllLines($snapshot)) $keys -CaseSensitive | Out-Host
+        throw 'Observed diagnostic IDs changed. Review audit.ps1 -RefreshDiagnostics.'
     }
 
     Write-Host "Checking $($cases.Count) parser inputs"

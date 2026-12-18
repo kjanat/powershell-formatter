@@ -1,0 +1,1008 @@
+enum AstVisitAction Int32 flags=False
+enum ConfigurationType Int32 flags=False
+enum DynamicKeywordBodyMode Int32 flags=False
+enum DynamicKeywordNameMode Int32 flags=False
+enum ForEachFlags Int32 flags=True
+enum MethodAttributes Int32 flags=True
+enum PropertyAttributes Int32 flags=True
+enum RedirectionStream Int32 flags=False
+enum StringConstantType Int32 flags=False
+enum SwitchFlags Int32 flags=True
+enum TokenFlags Int32 flags=True
+enum TokenKind Int32 flags=False
+enum TypeAttributes Int32 flags=True
+enum UsingStatementKind Int32 flags=False
+field ArrayExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ArrayExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ArrayExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ArrayExpressionAst
+field ArrayExpressionAst.SubExpression child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=ArrayExpressionAst
+field ArrayLiteralAst.Elements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=ArrayLiteralAst
+field ArrayLiteralAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ArrayLiteralAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ArrayLiteralAst.StaticType omit-inferred System.Type/Unknown declared-by=ArrayLiteralAst
+field AssignmentStatementAst.ErrorPosition metadata System.Management.Automation.Language.IScriptExtent/Unknown declared-by=AssignmentStatementAst
+field AssignmentStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field AssignmentStatementAst.Left child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=AssignmentStatementAst
+field AssignmentStatementAst.Operator metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=AssignmentStatementAst
+field AssignmentStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field AssignmentStatementAst.Right child System.Management.Automation.Language.StatementAst/Unknown declared-by=AssignmentStatementAst
+field AttributeAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field AttributeAst.NamedArguments children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.NamedAttributeArgumentAst/Unknown>/Unknown declared-by=AttributeAst
+field AttributeAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field AttributeAst.PositionalArguments children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=AttributeAst
+field AttributeAst.TypeName metadata System.Management.Automation.Language.ITypeName/Unknown declared-by=AttributeBaseAst
+field AttributedExpressionAst.Attribute child System.Management.Automation.Language.AttributeBaseAst/Unknown declared-by=AttributedExpressionAst
+field AttributedExpressionAst.Child child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=AttributedExpressionAst
+field AttributedExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field AttributedExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field AttributedExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field BaseCtorInvokeMemberExpressionAst.Arguments children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=InvokeMemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.Expression child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=MemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field BaseCtorInvokeMemberExpressionAst.GenericTypeArguments metadata System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ITypeName/Unknown>/Unknown declared-by=InvokeMemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.Member child System.Management.Automation.Language.CommandElementAst/Unknown declared-by=MemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.NullConditional metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field BaseCtorInvokeMemberExpressionAst.Static metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field BaseCtorInvokeMemberExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field BinaryExpressionAst.ErrorPosition metadata System.Management.Automation.Language.IScriptExtent/Unknown declared-by=BinaryExpressionAst
+field BinaryExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field BinaryExpressionAst.Left child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=BinaryExpressionAst
+field BinaryExpressionAst.Operator metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=BinaryExpressionAst
+field BinaryExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field BinaryExpressionAst.Right child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=BinaryExpressionAst
+field BinaryExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=BinaryExpressionAst
+field BlockStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=BlockStatementAst
+field BlockStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field BlockStatementAst.Kind metadata System.Management.Automation.Language.Token/Unknown declared-by=BlockStatementAst
+field BlockStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field BreakStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field BreakStatementAst.Label child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=BreakStatementAst
+field BreakStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field CatchClauseAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=CatchClauseAst
+field CatchClauseAst.CatchTypes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.TypeConstraintAst/Unknown>/Unknown declared-by=CatchClauseAst
+field CatchClauseAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field CatchClauseAst.IsCatchAll metadata System.Boolean/NotNull declared-by=CatchClauseAst
+field CatchClauseAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field CommandAst.CommandElements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.CommandElementAst/Unknown>/Unknown declared-by=CommandAst
+field CommandAst.DefiningKeyword metadata System.Management.Automation.Language.DynamicKeyword/Unknown declared-by=CommandAst
+field CommandAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field CommandAst.InvocationOperator metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=CommandAst
+field CommandAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field CommandAst.Redirections children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.RedirectionAst/Unknown>/Unknown declared-by=CommandBaseAst
+field CommandExpressionAst.Expression child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=CommandExpressionAst
+field CommandExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field CommandExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field CommandExpressionAst.Redirections children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.RedirectionAst/Unknown>/Unknown declared-by=CommandBaseAst
+field CommandParameterAst.Argument child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=CommandParameterAst
+field CommandParameterAst.ErrorPosition metadata System.Management.Automation.Language.IScriptExtent/Unknown declared-by=CommandParameterAst
+field CommandParameterAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field CommandParameterAst.ParameterName metadata System.String/Unknown declared-by=CommandParameterAst
+field CommandParameterAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ConfigurationDefinitionAst.Body child System.Management.Automation.Language.ScriptBlockExpressionAst/Unknown declared-by=ConfigurationDefinitionAst
+field ConfigurationDefinitionAst.ConfigurationType metadata System.Management.Automation.Language.ConfigurationType/NotNull declared-by=ConfigurationDefinitionAst
+field ConfigurationDefinitionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ConfigurationDefinitionAst.InstanceName child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=ConfigurationDefinitionAst
+field ConfigurationDefinitionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ConstantExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ConstantExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ConstantExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ConstantExpressionAst
+field ConstantExpressionAst.Value metadata System.Object/Unknown declared-by=ConstantExpressionAst
+field ContinueStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ContinueStatementAst.Label child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=ContinueStatementAst
+field ContinueStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ConvertExpressionAst.Attribute alias-Type System.Management.Automation.Language.AttributeBaseAst/Unknown declared-by=AttributedExpressionAst
+field ConvertExpressionAst.Child child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=AttributedExpressionAst
+field ConvertExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ConvertExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ConvertExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ConvertExpressionAst
+field ConvertExpressionAst.Type child System.Management.Automation.Language.TypeConstraintAst/Unknown declared-by=ConvertExpressionAst
+field DataStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=DataStatementAst
+field DataStatementAst.CommandsAllowed children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=DataStatementAst
+field DataStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field DataStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field DataStatementAst.Variable metadata System.String/Unknown declared-by=DataStatementAst
+field DoUntilStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=LoopStatementAst
+field DoUntilStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field DoUntilStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field DoUntilStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field DoUntilStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field DoWhileStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=LoopStatementAst
+field DoWhileStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field DoWhileStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field DoWhileStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field DoWhileStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field DynamicKeywordStatementAst.CommandElements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.CommandElementAst/Unknown>/Unknown declared-by=DynamicKeywordStatementAst
+field DynamicKeywordStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field DynamicKeywordStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ErrorExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ErrorExpressionAst.NestedAst children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.Ast/Unknown>/Unknown declared-by=ErrorExpressionAst
+field ErrorExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ErrorExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field ErrorStatementAst.Bodies children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.Ast/Unknown>/Unknown declared-by=ErrorStatementAst
+field ErrorStatementAst.Conditions children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.Ast/Unknown>/Unknown declared-by=ErrorStatementAst
+field ErrorStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ErrorStatementAst.Flags children System.Collections.Generic.Dictionary<System.String/Unknown,System.Tuple<System.Management.Automation.Language.Token/Unknown,System.Management.Automation.Language.Ast/Unknown>/Unknown>/Unknown declared-by=ErrorStatementAst
+field ErrorStatementAst.Kind metadata System.Management.Automation.Language.Token/Unknown declared-by=ErrorStatementAst
+field ErrorStatementAst.NestedAst children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.Ast/Unknown>/Unknown declared-by=ErrorStatementAst
+field ErrorStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ExitStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ExitStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ExitStatementAst.Pipeline child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ExitStatementAst
+field ExpandableStringExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ExpandableStringExpressionAst.NestedExpressions children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=ExpandableStringExpressionAst
+field ExpandableStringExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ExpandableStringExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpandableStringExpressionAst
+field ExpandableStringExpressionAst.StringConstantType metadata System.Management.Automation.Language.StringConstantType/NotNull declared-by=ExpandableStringExpressionAst
+field ExpandableStringExpressionAst.Value metadata System.String/Unknown declared-by=ExpandableStringExpressionAst
+field FileRedirectionAst.Append metadata System.Boolean/NotNull declared-by=FileRedirectionAst
+field FileRedirectionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field FileRedirectionAst.FromStream metadata System.Management.Automation.Language.RedirectionStream/NotNull declared-by=RedirectionAst
+field FileRedirectionAst.Location child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=FileRedirectionAst
+field FileRedirectionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ForEachStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=LoopStatementAst
+field ForEachStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field ForEachStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ForEachStatementAst.Flags metadata System.Management.Automation.Language.ForEachFlags/NotNull declared-by=ForEachStatementAst
+field ForEachStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field ForEachStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ForEachStatementAst.ThrottleLimit child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=ForEachStatementAst
+field ForEachStatementAst.Variable child System.Management.Automation.Language.VariableExpressionAst/Unknown declared-by=ForEachStatementAst
+field ForStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=LoopStatementAst
+field ForStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field ForStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ForStatementAst.Initializer child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ForStatementAst
+field ForStatementAst.Iterator child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ForStatementAst
+field ForStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field ForStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field FunctionDefinitionAst.Body child System.Management.Automation.Language.ScriptBlockAst/Unknown declared-by=FunctionDefinitionAst
+field FunctionDefinitionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field FunctionDefinitionAst.IsFilter metadata System.Boolean/NotNull declared-by=FunctionDefinitionAst
+field FunctionDefinitionAst.IsWorkflow metadata System.Boolean/NotNull declared-by=FunctionDefinitionAst
+field FunctionDefinitionAst.Name metadata System.String/Unknown declared-by=FunctionDefinitionAst
+field FunctionDefinitionAst.Parameters children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ParameterAst/Unknown>/Unknown declared-by=FunctionDefinitionAst
+field FunctionDefinitionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field FunctionMemberAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeAst/Unknown>/Unknown declared-by=FunctionMemberAst
+field FunctionMemberAst.Body child System.Management.Automation.Language.ScriptBlockAst/Unknown declared-by=FunctionMemberAst
+field FunctionMemberAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field FunctionMemberAst.IsConstructor metadata System.Boolean/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.IsHidden metadata System.Boolean/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.IsPrivate metadata System.Boolean/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.IsPublic metadata System.Boolean/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.IsStatic metadata System.Boolean/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.MethodAttributes metadata System.Management.Automation.Language.MethodAttributes/NotNull declared-by=FunctionMemberAst
+field FunctionMemberAst.Name metadata System.String/Unknown declared-by=FunctionMemberAst
+field FunctionMemberAst.Parameters children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ParameterAst/Unknown>/Unknown declared-by=FunctionMemberAst
+field FunctionMemberAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field FunctionMemberAst.ReturnType child System.Management.Automation.Language.TypeConstraintAst/Unknown declared-by=FunctionMemberAst
+field HashtableAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field HashtableAst.KeyValuePairs children System.Collections.ObjectModel.ReadOnlyCollection<System.Tuple<System.Management.Automation.Language.ExpressionAst/Unknown,System.Management.Automation.Language.StatementAst/Unknown>/Unknown>/Unknown declared-by=HashtableAst
+field HashtableAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field HashtableAst.StaticType omit-inferred System.Type/Unknown declared-by=HashtableAst
+field IfStatementAst.Clauses children System.Collections.ObjectModel.ReadOnlyCollection<System.Tuple<System.Management.Automation.Language.PipelineBaseAst/Unknown,System.Management.Automation.Language.StatementBlockAst/Unknown>/Unknown>/Unknown declared-by=IfStatementAst
+field IfStatementAst.ElseClause child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=IfStatementAst
+field IfStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field IfStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field IndexExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field IndexExpressionAst.Index child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=IndexExpressionAst
+field IndexExpressionAst.NullConditional metadata System.Boolean/NotNull declared-by=IndexExpressionAst
+field IndexExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field IndexExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field IndexExpressionAst.Target child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=IndexExpressionAst
+field InvokeMemberExpressionAst.Arguments children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ExpressionAst/Unknown>/Unknown declared-by=InvokeMemberExpressionAst
+field InvokeMemberExpressionAst.Expression child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=MemberExpressionAst
+field InvokeMemberExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field InvokeMemberExpressionAst.GenericTypeArguments metadata System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ITypeName/Unknown>/Unknown declared-by=InvokeMemberExpressionAst
+field InvokeMemberExpressionAst.Member child System.Management.Automation.Language.CommandElementAst/Unknown declared-by=MemberExpressionAst
+field InvokeMemberExpressionAst.NullConditional metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field InvokeMemberExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field InvokeMemberExpressionAst.Static metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field InvokeMemberExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field MemberExpressionAst.Expression child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=MemberExpressionAst
+field MemberExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field MemberExpressionAst.Member child System.Management.Automation.Language.CommandElementAst/Unknown declared-by=MemberExpressionAst
+field MemberExpressionAst.NullConditional metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field MemberExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field MemberExpressionAst.Static metadata System.Boolean/NotNull declared-by=MemberExpressionAst
+field MemberExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field MergingRedirectionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field MergingRedirectionAst.FromStream metadata System.Management.Automation.Language.RedirectionStream/NotNull declared-by=RedirectionAst
+field MergingRedirectionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field MergingRedirectionAst.ToStream metadata System.Management.Automation.Language.RedirectionStream/NotNull declared-by=MergingRedirectionAst
+field NamedAttributeArgumentAst.Argument child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=NamedAttributeArgumentAst
+field NamedAttributeArgumentAst.ArgumentName metadata System.String/Unknown declared-by=NamedAttributeArgumentAst
+field NamedAttributeArgumentAst.ExpressionOmitted metadata System.Boolean/NotNull declared-by=NamedAttributeArgumentAst
+field NamedAttributeArgumentAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field NamedAttributeArgumentAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field NamedBlockAst.BlockKind metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=NamedBlockAst
+field NamedBlockAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field NamedBlockAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field NamedBlockAst.Statements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.StatementAst/Unknown>/Unknown declared-by=NamedBlockAst
+field NamedBlockAst.Traps children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.TrapStatementAst/Unknown>/Unknown declared-by=NamedBlockAst
+field NamedBlockAst.Unnamed metadata System.Boolean/NotNull declared-by=NamedBlockAst
+field ParamBlockAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeAst/Unknown>/Unknown declared-by=ParamBlockAst
+field ParamBlockAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ParamBlockAst.Parameters children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.ParameterAst/Unknown>/Unknown declared-by=ParamBlockAst
+field ParamBlockAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ParameterAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeBaseAst/Unknown>/Unknown declared-by=ParameterAst
+field ParameterAst.DefaultValue child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=ParameterAst
+field ParameterAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ParameterAst.Name child System.Management.Automation.Language.VariableExpressionAst/Unknown declared-by=ParameterAst
+field ParameterAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ParameterAst.StaticType omit-inferred System.Type/Unknown declared-by=ParameterAst
+field ParenExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ParenExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ParenExpressionAst.Pipeline child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ParenExpressionAst
+field ParenExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field PipelineAst.Background metadata System.Boolean/NotNull declared-by=PipelineAst
+field PipelineAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field PipelineAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field PipelineAst.PipelineElements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.CommandBaseAst/Unknown>/Unknown declared-by=PipelineAst
+field PipelineChainAst.Background metadata System.Boolean/NotNull declared-by=PipelineChainAst
+field PipelineChainAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field PipelineChainAst.LhsPipelineChain child System.Management.Automation.Language.ChainableAst/Unknown declared-by=PipelineChainAst
+field PipelineChainAst.Operator metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=PipelineChainAst
+field PipelineChainAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field PipelineChainAst.RhsPipeline child System.Management.Automation.Language.PipelineAst/Unknown declared-by=PipelineChainAst
+field PropertyMemberAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeAst/Unknown>/Unknown declared-by=PropertyMemberAst
+field PropertyMemberAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field PropertyMemberAst.InitialValue child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=PropertyMemberAst
+field PropertyMemberAst.IsHidden metadata System.Boolean/NotNull declared-by=PropertyMemberAst
+field PropertyMemberAst.IsPrivate metadata System.Boolean/NotNull declared-by=PropertyMemberAst
+field PropertyMemberAst.IsPublic metadata System.Boolean/NotNull declared-by=PropertyMemberAst
+field PropertyMemberAst.IsStatic metadata System.Boolean/NotNull declared-by=PropertyMemberAst
+field PropertyMemberAst.Name metadata System.String/Unknown declared-by=PropertyMemberAst
+field PropertyMemberAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field PropertyMemberAst.PropertyAttributes metadata System.Management.Automation.Language.PropertyAttributes/NotNull declared-by=PropertyMemberAst
+field PropertyMemberAst.PropertyType child System.Management.Automation.Language.TypeConstraintAst/Unknown declared-by=PropertyMemberAst
+field ReturnStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ReturnStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ReturnStatementAst.Pipeline child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ReturnStatementAst
+field ScriptBlockAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeAst/Unknown>/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.BeginBlock child System.Management.Automation.Language.NamedBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.CleanBlock child System.Management.Automation.Language.NamedBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.DynamicParamBlock child System.Management.Automation.Language.NamedBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.EndBlock child System.Management.Automation.Language.NamedBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ScriptBlockAst.ParamBlock child System.Management.Automation.Language.ParamBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ScriptBlockAst.ProcessBlock child System.Management.Automation.Language.NamedBlockAst/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.ScriptRequirements metadata System.Management.Automation.Language.ScriptRequirements/Unknown declared-by=ScriptBlockAst
+field ScriptBlockAst.UsingStatements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.UsingStatementAst/Unknown>/Unknown declared-by=ScriptBlockAst
+field ScriptBlockExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ScriptBlockExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ScriptBlockExpressionAst.ScriptBlock child System.Management.Automation.Language.ScriptBlockAst/Unknown declared-by=ScriptBlockExpressionAst
+field ScriptBlockExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ScriptBlockExpressionAst
+field StatementBlockAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field StatementBlockAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field StatementBlockAst.Statements children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.StatementAst/Unknown>/Unknown declared-by=StatementBlockAst
+field StatementBlockAst.Traps children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.TrapStatementAst/Unknown>/Unknown declared-by=StatementBlockAst
+field StringConstantExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field StringConstantExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field StringConstantExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=StringConstantExpressionAst
+field StringConstantExpressionAst.StringConstantType metadata System.Management.Automation.Language.StringConstantType/NotNull declared-by=StringConstantExpressionAst
+field StringConstantExpressionAst.Value hidden-Value System.Object/Unknown declared-by=ConstantExpressionAst
+field StringConstantExpressionAst.Value metadata System.String/Unknown declared-by=StringConstantExpressionAst
+field SubExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field SubExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field SubExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field SubExpressionAst.SubExpression child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=SubExpressionAst
+field SwitchStatementAst.Clauses children System.Collections.ObjectModel.ReadOnlyCollection<System.Tuple<System.Management.Automation.Language.ExpressionAst/Unknown,System.Management.Automation.Language.StatementBlockAst/Unknown>/Unknown>/Unknown declared-by=SwitchStatementAst
+field SwitchStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field SwitchStatementAst.Default child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=SwitchStatementAst
+field SwitchStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field SwitchStatementAst.Flags metadata System.Management.Automation.Language.SwitchFlags/NotNull declared-by=SwitchStatementAst
+field SwitchStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field SwitchStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TernaryExpressionAst.Condition child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=TernaryExpressionAst
+field TernaryExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TernaryExpressionAst.IfFalse child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=TernaryExpressionAst
+field TernaryExpressionAst.IfTrue child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=TernaryExpressionAst
+field TernaryExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TernaryExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field ThrowStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field ThrowStatementAst.IsRethrow metadata System.Boolean/NotNull declared-by=ThrowStatementAst
+field ThrowStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field ThrowStatementAst.Pipeline child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=ThrowStatementAst
+field TrapStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=TrapStatementAst
+field TrapStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TrapStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TrapStatementAst.TrapType child System.Management.Automation.Language.TypeConstraintAst/Unknown declared-by=TrapStatementAst
+field TryStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=TryStatementAst
+field TryStatementAst.CatchClauses children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.CatchClauseAst/Unknown>/Unknown declared-by=TryStatementAst
+field TryStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TryStatementAst.Finally child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=TryStatementAst
+field TryStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TypeConstraintAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TypeConstraintAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TypeConstraintAst.TypeName metadata System.Management.Automation.Language.ITypeName/Unknown declared-by=AttributeBaseAst
+field TypeDefinitionAst.Attributes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.AttributeAst/Unknown>/Unknown declared-by=TypeDefinitionAst
+field TypeDefinitionAst.BaseTypes children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.TypeConstraintAst/Unknown>/Unknown declared-by=TypeDefinitionAst
+field TypeDefinitionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TypeDefinitionAst.IsClass metadata System.Boolean/NotNull declared-by=TypeDefinitionAst
+field TypeDefinitionAst.IsEnum metadata System.Boolean/NotNull declared-by=TypeDefinitionAst
+field TypeDefinitionAst.IsInterface metadata System.Boolean/NotNull declared-by=TypeDefinitionAst
+field TypeDefinitionAst.Members children System.Collections.ObjectModel.ReadOnlyCollection<System.Management.Automation.Language.MemberAst/Unknown>/Unknown declared-by=TypeDefinitionAst
+field TypeDefinitionAst.Name metadata System.String/Unknown declared-by=TypeDefinitionAst
+field TypeDefinitionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TypeDefinitionAst.TypeAttributes metadata System.Management.Automation.Language.TypeAttributes/NotNull declared-by=TypeDefinitionAst
+field TypeExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field TypeExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field TypeExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=TypeExpressionAst
+field TypeExpressionAst.TypeName metadata System.Management.Automation.Language.ITypeName/Unknown declared-by=TypeExpressionAst
+field UnaryExpressionAst.Child child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=UnaryExpressionAst
+field UnaryExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field UnaryExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field UnaryExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=UnaryExpressionAst
+field UnaryExpressionAst.TokenKind metadata System.Management.Automation.Language.TokenKind/NotNull declared-by=UnaryExpressionAst
+field UsingExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field UsingExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field UsingExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field UsingExpressionAst.SubExpression child System.Management.Automation.Language.ExpressionAst/Unknown declared-by=UsingExpressionAst
+field UsingStatementAst.Alias child System.Management.Automation.Language.StringConstantExpressionAst/Unknown declared-by=UsingStatementAst
+field UsingStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field UsingStatementAst.ModuleSpecification child System.Management.Automation.Language.HashtableAst/Unknown declared-by=UsingStatementAst
+field UsingStatementAst.Name child System.Management.Automation.Language.StringConstantExpressionAst/Unknown declared-by=UsingStatementAst
+field UsingStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field UsingStatementAst.UsingStatementKind metadata System.Management.Automation.Language.UsingStatementKind/NotNull declared-by=UsingStatementAst
+field VariableExpressionAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field VariableExpressionAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+field VariableExpressionAst.Splatted metadata System.Boolean/NotNull declared-by=VariableExpressionAst
+field VariableExpressionAst.StaticType omit-inferred System.Type/Unknown declared-by=ExpressionAst
+field VariableExpressionAst.VariablePath metadata System.Management.Automation.VariablePath/Unknown declared-by=VariableExpressionAst
+field WhileStatementAst.Body child System.Management.Automation.Language.StatementBlockAst/Unknown declared-by=LoopStatementAst
+field WhileStatementAst.Condition child System.Management.Automation.Language.PipelineBaseAst/Unknown declared-by=LabeledStatementAst
+field WhileStatementAst.Extent extent System.Management.Automation.Language.IScriptExtent/Unknown declared-by=Ast
+field WhileStatementAst.Label metadata System.String/Unknown declared-by=LabeledStatementAst
+field WhileStatementAst.Parent omit-cycle System.Management.Automation.Language.Ast/Unknown declared-by=Ast
+resource AddHashTableToNonHashTable
+resource AllStream
+resource AmbiguousConversion
+resource AmbiguousPath
+resource AmbiguousTypeReference
+resource ArrayHasTooManyDimensions
+resource ArrayMultiplyToolongInDataSection
+resource ArrayReferenceNotSupportedInDataSection
+resource ArraySliceAssignmentFailed
+resource AsOperatorRequiresType
+resource AssignmentStatementNotSupportedInDataSection
+resource AssignmentStatementToAutomaticNotSupported
+resource AstIsReused
+resource AttributeNotAllowedOnDeclaration
+resource AttributeNotSupportedInDataSection
+resource BackgroundOperatorInPipelineChain
+resource BackupParserMessage
+resource BackupParserMessageWithException
+resource BadEnumeration
+resource BadExpression
+resource BadNumericConstant
+resource BadOperatorArgument
+resource BadReplaceArgument
+resource BaseClassNoDefaultCtor
+resource BreakHelpMessage
+resource BreakLabel
+resource COMException
+resource CannotCall
+resource CannotConvertValue
+resource CannotCreateTypeConstrainedLanguage
+resource CannotIndex
+resource CannotIndexWithByRefLikeReturnType
+resource CannotInvoke
+resource CannotLoadAssemblyFromUncPath
+resource CannotLoadAssemblyWithUriSchema
+resource CannotLoadPowerShellDataFile
+resource CannotResolvePowerShellDataFilePath
+resource CannotRetrieveTypeInformation
+resource CantActivateDocumentInPipeline
+resource CantActivateDocumentInPowerShellCore
+resource CantInvokeCallOperatorAcrossLanguageBoundaries
+resource CantInvokeInBinaryModule
+resource CantInvokeInNonImportedModule
+resource CimDeserializationError
+resource ClassNameNotSameAsDefiningFile
+resource ClassesNotAllowedInConstrainedLanguage
+resource CmdletNotInAllowedListForDataSection
+resource ConfigurationBodyEmpty
+resource ConfigurationInvalidPropertyName
+resource ConfigurationNotAllowedInConstrainedLanguage
+resource ConfigurationNotAllowedOnArm64
+resource ConfigurationNotAllowedOnWinPE
+resource ConfigurationNotSupportedInPowerShellCore
+resource ConstructorCantHaveReturnType
+resource ContinueHelpMessage
+resource ContinueLabel
+resource ControlLeavingFinally
+resource ConvertCimPropertyToObjectPropertyFailed
+resource CouldNotGetDispId
+resource CustomAttributeTypeNotFound
+resource CycleInEnumInitializers
+resource DataSectionAllowedCommandDisallowed
+resource DataSectionStatementNotSupportedInDataSection
+resource DebugModeShouldHaveOneValue
+resource DebugStream
+resource DefaultAllowedVariablesInDataSection
+resource DisabledRefreshModeNotValidForPartialConfig
+resource DispBadParamCount
+resource DispMemberNotFound
+resource DispNoNamedArgs
+resource DispOverflow
+resource DispParamNotOptional
+resource DispTypeMismatch
+resource DoWhileStatementNotSupportedInDataSection
+resource DotSourcingNotSupportedInDataSection
+resource DscResourceInvalidGetMethod
+resource DscResourceInvalidKeyProperty
+resource DscResourceMissingDefaultConstructor
+resource DscResourceMissingGetMethod
+resource DscResourceMissingKeyProperty
+resource DscResourceMissingSetMethod
+resource DscResourceMissingTestMethod
+resource DscResourcesNotFoundDuringParsing
+resource DuplicateCimClassDefinition
+resource DuplicateFormalParameter
+resource DuplicateKeyInHashLiteral
+resource DuplicateKeywordDefinition
+resource DuplicateNamedArgument
+resource DuplicatePropertyInInstanceDefinition
+resource DuplicateQualifier
+resource DuplicateResourceIdInNodeStatement
+resource DuplicateScriptCommandClause
+resource DynamicKeywordPostParseException
+resource DynamicKeywordPreParseException
+resource DynamicKeywordSemanticCheckException
+resource EmptyCatchNotLast
+resource EmptyExpressionRequiresANonDefaultMode
+resource EmptyFunctionNameInFunctionDefinitionDictionary
+resource EmptyPipeElement
+resource EmptyPipelineChainElement
+resource EmptyVariableReference
+resource EndSquareBracketExpectedAtEndOfAttribute
+resource EndSquareBracketExpectedAtEndOfType
+resource EnumeratorValueMustBeConstant
+resource EnumeratorValueOutOfBounds
+resource ErrorCollection
+resource ErrorLoadingAssembly
+resource ErrorStream
+resource ExceptionActionPromptCaption
+resource ExceptionParsingMOFFile
+resource ExceptionTypeAlreadyCaught
+resource ExpandableStringNotSupportedInDataSection
+resource ExpectArrayTypeOfPropertyInPSClass
+resource ExpectedExpression
+resource ExpectedValueExpression
+resource ExpressionsMustBeFirstInPipeline
+resource FailToParseModuleScriptFile
+resource FileNotFound
+resource FileOpenError
+resource FileReadError
+resource FlowControlStatementNotSupportedInDataSection
+resource ForEachBadGenericConversionTypeSpecified
+resource ForEachNonexistentMemberReference
+resource ForEachNotSupportCleanBlock
+resource ForEachTypeConversionFailed
+resource ForWhileStatementNotSupportedInDataSection
+resource ForeachStatementNotSupportedInDataSection
+resource FormatError
+resource FunctionDeclarationNotSupportedInDataSection
+resource GetBadlyFormedExclusiveResourceId
+resource GetBadlyFormedRequiredResourceId
+resource GetIDsOfNamesInvalid
+resource GetPullModeNeedConfigurationSource
+resource GetSteppablePipelineFromWrongThread
+resource HashtableToObjectConversionNotSupportedInDataSection
+resource IfStatementMissingCondition
+resource ImportDscResourceInsideNode
+resource ImportDscResourceMultipleModulesNotSupportedWithName
+resource ImportDscResourceNeedParams
+resource ImportDscResourcePositionalParamsNotSupported
+resource IncompleteDollarSubexpressionReference
+resource IncompleteDollarVariableReference
+resource IncompleteMemberDefinition
+resource IncompletePropertyAssignmentBlock
+resource IncompleteString
+resource IndexOutOfRange
+resource InformationStream
+resource InstantiatePSClassObjectFailed
+resource InterfaceNameExpected
+resource InvalidBracedVariableReference
+resource InvalidComObjectException
+resource InvalidConfigurationName
+resource InvalidEndOfLine
+resource InvalidFilenameOption
+resource InvalidForeachFlag
+resource InvalidFunctionParameter
+resource InvalidHashtable
+resource InvalidInstanceProperty
+resource InvalidLeftHandSide
+resource InvalidLocalConfigurationManagerProperty
+resource InvalidNamespaceValue
+resource InvalidNullKey
+resource InvalidParameter
+resource InvalidParameterForDataSectionStatement
+resource InvalidPassword
+resource InvalidPowerShellDataFile
+resource InvalidRegularExpression
+resource InvalidScriptBlockInDataSection
+resource InvalidSplitOptionCombination
+resource InvalidSplitOptionWithPredicate
+resource InvalidSwitchFlag
+resource InvalidUnderlyingType
+resource InvalidUnicodeEscapeSequence
+resource InvalidUnicodeEscapeSequenceValue
+resource InvalidUserName
+resource InvalidUsingExpression
+resource InvalidValueForProperty
+resource InvalidValueForUsingItemName
+resource InvalidVariableReference
+resource InvalidVariableReferenceWithDrive
+resource InvokeMethodConstrainedLanguage
+resource InvokeMethodOnNull
+resource InvokingCleanBlockNotSupported
+resource IsOperatorRequiresType
+resource KeywordParameterReservedForFutureUse
+resource LabelNotFound
+resource MemberAlreadyDefined
+resource MetaConfigurationUsedInRegularConfig
+resource MethodCallNotSupportedInDataSection
+resource MethodHasCodePathNotReturn
+resource MethodNotFound
+resource MissingArgument
+resource MissingArrayIndexExpression
+resource MissingAssemblyNameSpecification
+resource MissingBaseCtorCall
+resource MissingBraceInObjectDefinition
+resource MissingCatchHandlerBlock
+resource MissingCatchOrFinally
+resource MissingColonInTernaryExpression
+resource MissingConfigurationName
+resource MissingCurlyBraceInSwitchStatement
+resource MissingCurlyInConfigurationStatement
+resource MissingEndCurlyBrace
+resource MissingEndParenthesisAfterForeach
+resource MissingEndParenthesisAfterStatement
+resource MissingEndParenthesisInExpression
+resource MissingEndParenthesisInFunctionParameterList
+resource MissingEndParenthesisInMethodCall
+resource MissingEndParenthesisInSubexpression
+resource MissingEndParenthesisInSwitchStatement
+resource MissingEndSquareBracket
+resource MissingEqualsInHashLiteral
+resource MissingEqualsInPropertyAssignmentBlock
+resource MissingEqualsInUsingAlias
+resource MissingExpression
+resource MissingExpressionAfterKeyword
+resource MissingExpressionAfterOperator
+resource MissingExpressionAfterToken
+resource MissingExpressionInNamedArgument
+resource MissingFileSpecification
+resource MissingFilenameOption
+resource MissingFinallyStatementBlock
+resource MissingForeachExpression
+resource MissingForeachStatement
+resource MissingFunctionBody
+resource MissingInInForeach
+resource MissingLoopStatement
+resource MissingMethodParameterList
+resource MissingNameAfterKeyword
+resource MissingNamedBlocks
+resource MissingNamedStatementBlock
+resource MissingNamespaceAlias
+resource MissingOpenParenthesisAfterKeyword
+resource MissingOpenParenthesisInIfStatement
+resource MissingPropertyName
+resource MissingPropertyTerminator
+resource MissingStatementAfterKeyword
+resource MissingStatementBlock
+resource MissingStatementBlockAfterElse
+resource MissingStatementBlockForDataSection
+resource MissingStatementInHashLiteral
+resource MissingStatementTerminator
+resource MissingSwitchConditionExpression
+resource MissingSwitchStatementClause
+resource MissingTerminatorMultiLineComment
+resource MissingThis
+resource MissingThrottleLimit
+resource MissingTrapStatement
+resource MissingTryStatement
+resource MissingTryStatementBlock
+resource MissingTypeBody
+resource MissingTypeInStaticPropertyAssignment
+resource MissingTypeLiteralToken
+resource MissingTypename
+resource MissingUnicodeEscapeSequenceTerminator
+resource MissingUsingItemName
+resource MissingUsingStatementDirective
+resource MissingValueForMandatoryProperty
+resource MissingValueForSupportedCommandInDataSectionStatement
+resource MissingVariableNameAfterForeach
+resource MissingWhileOrUntilInDoWhile
+resource ModifiersCannotBeCombined
+resource ModuleNotFoundDuringParse
+resource MultipleModuleEntriesFoundDuringParse
+resource MultipleSwitchDefaultClauses
+resource MultipleTypeConstraintsOnMethodParam
+resource NamedBlockNotAllowedInMethod
+resource NeedMultidimensionalIndex
+resource NonExistingVariableReference
+resource NonStaticMemberAccessInStaticMember
+resource NonVoidMethodMissingReturnValue
+resource NotADefinedOperationForType
+resource NullArray
+resource NullArrayIndex
+resource NullEntryInVariablesDefinitionList
+resource NullFunctionBodyInFunctionDefinitionDictionary
+resource NumberToReturnMustBeGreaterThanZero
+resource OnlyOneParameterListAllowed
+resource OpenBraceNeedsToBeBackTickedInVariableName
+resource OperatorFailed
+resource OperatorNotSupportedInDataSection
+resource OperatorRequiresNumber
+resource OperatorRequiresVariableOrProperty
+resource OrderedAttributeOnlyOnHashLiteralNode
+resource OutputStream
+resource ParallelAndSequenceBlockNotSupportedInDataSection
+resource ParamBlockNotAllowedInMethod
+resource ParameterAttributeArgumentNeedsToBeConstant
+resource ParameterAttributeArgumentNeedsToBeConstantOrScriptBlock
+resource ParameterCannotHaveArgument
+resource ParameterDeclarationNotSupportedInDataSection
+resource ParameterRequiresArgument
+resource ParameterizedPropertyAssignmentFailed
+resource ParserError
+resource PipelineValueRequired
+resource ProgramFailedToExecute
+resource PropertyInGenericType
+resource PropertyIsReadOnly
+resource PropertyNotDeclaredInPSClass
+resource PropertyNotFound
+resource PropertyNotFoundForAttribute
+resource PropertyNotFoundForType
+resource PropertyNotFoundStrict
+resource PropertyReferenceNotSupportedInDataSection
+resource PropertySetConstrainedLanguage
+resource PsDscMissingSchemaStore
+resource PsDscRunAsCredentialMergeErrorForCompositeResources
+resource RedirectionFailed
+resource RedirectionNotSupported
+resource RedirectionNotSupportedInDataSection
+resource RedirectionStreamCanOnlyMergeToOutputStream
+resource ReferenceNeedsToBeByItselfInTypeConstraint
+resource ReferenceNeedsToBeByItselfInTypeSequence
+resource ReferenceNeedsToBeLastTypeInTypeConversion
+resource RegularResourceUsedInMetaConfig
+resource RequiredNameOrExpressionMissing
+resource RequiresArgumentMustBeConstant
+resource RequiresInvalidStringArgument
+resource RequiresModuleInvalid
+resource RequiresPSEditionInvalid
+resource RequiresPSEditionValueIsAlreadySpecified
+resource RequiresVersionInvalid
+resource ReservedKeywordNotAllowed
+resource ResourceNotDefined
+resource SchemaFileNotFound
+resource ScriptBlockDelegateInvokedFromWrongThread
+resource ScriptBlockNotSupportedInDataSection
+resource ScriptContainedMaliciousContent
+resource ScriptHasAdminBlockedContent
+resource ScriptTooComplicated
+resource ScriptsNotAllowed
+resource SealedBaseClass
+resource SetComObjectDataFailed
+resource SilentlyContinueHelpMessage
+resource SilentlyContinueLabel
+resource SplattingNotPermitted
+resource SplattingNotPermittedInArgumentList
+resource StaticConstructorCantHaveParameters
+resource StreamAlreadyRedirected
+resource StrictModeFunctionCallWithParens
+resource StringMultiplyToolongInDataSection
+resource SubtypeArray
+resource SubtypeUnclosedGeneric
+resource SuspendHelpMessage
+resource SuspendLabel
+resource SwitchStatementNotSupportedInDataSection
+resource TerminatorExpectedAtEndOfString
+resource TextForPositionMessage
+resource TextForWordLine
+resource ThrottleLimitRequiresParallelFlag
+resource TokenAfterEndOfValidScriptText
+resource TooManyDigitsInUnicodeEscapeSequence
+resource TooManyErrors
+resource TooManyTypes
+resource TraceEnteringFunction
+resource TraceEnteringFunctionDefinedInFile
+resource TraceMethodCall
+resource TraceScriptLineMessage
+resource TraceVariableAssignment
+resource TrapStatementNotSupportedInDataSection
+resource TryStatementNotSupportedInDataSection
+resource TypeCreationError
+resource TypeNameExpected
+resource TypeNotAllowedBeforeParam
+resource TypeNotAllowedBeforeStatement
+resource TypeNotAllowedForParameter
+resource TypeNotAllowedForProperty
+resource TypeNotAllowedInDataSection
+resource TypeNotFound
+resource TypeNotFoundWithMessage
+resource UnexpectedAttribute
+resource UnexpectedCharactersAfterHereStringHeader
+resource UnexpectedKeyword
+resource UnexpectedNameForType
+resource UnexpectedToken
+resource UnexpectedTokenInDynamicKeyword
+resource UnexpectedUnaryOperator
+resource UnexpectedVarEnum
+resource UnrecognizedToken
+resource UnrecoverableParserError
+resource UnsupportedHandlerType
+resource UnsupportedNamedBlockInConfiguration
+resource UnsupportedPropertyTypeOfDSCResourceClass
+resource UnsupportedReservedKeyword
+resource UnsupportedReservedProperty
+resource UnsupportedValueForProperty
+resource UsingMustBeAtStartOfScript
+resource UsingStatementNotSupported
+resource UsingWithoutInvokeCommand
+resource ValueNotInRange
+resource VariableIsUndefined
+resource VariableNotLocal
+resource VariableReferenceNotSupportedInDataSection
+resource VerboseStream
+resource VoidMethodHasReturn
+resource VoidTypeConstraintNotAllowed
+resource WDACGetSteppablePipelineLogMessage
+resource WDACGetSteppablePipelineLogTitle
+resource WDACParserClassKeywordLogMessage
+resource WDACParserClassKeywordLogTitle
+resource WDACParserConfigKeywordLogMessage
+resource WDACParserConfigKeywordLogTitle
+resource WDACParserDSSupportedCommandLogMessage
+resource WDACParserDSSupportedCommandLogTitle
+resource WDACParserForEachOperatorLogMessage
+resource WDACParserForEachOperatorLogTitle
+resource WDACParserModuleScopeCallOperatorLogMessage
+resource WDACParserModuleScopeCallOperatorLogTitle
+resource WarningStream
+resource WhitespaceBeforeHereStringFooter
+resource WildCardModuleNameError
+resource WorkflowNotSupportedInPowerShellCore
+value AstVisitAction.Continue 0
+value AstVisitAction.SkipChildren 1
+value AstVisitAction.StopVisit 2
+value ConfigurationType.Meta 1
+value ConfigurationType.Resource 0
+value DynamicKeywordBodyMode.Command 0
+value DynamicKeywordBodyMode.Hashtable 2
+value DynamicKeywordBodyMode.ScriptBlock 1
+value DynamicKeywordNameMode.NameRequired 2
+value DynamicKeywordNameMode.NoName 0
+value DynamicKeywordNameMode.OptionalName 4
+value DynamicKeywordNameMode.SimpleNameRequired 1
+value DynamicKeywordNameMode.SimpleOptionalName 3
+value ForEachFlags.None 0
+value ForEachFlags.Parallel 1
+value MethodAttributes.Hidden 64
+value MethodAttributes.None 0
+value MethodAttributes.Private 2
+value MethodAttributes.Public 1
+value MethodAttributes.Static 16
+value PropertyAttributes.Hidden 64
+value PropertyAttributes.Literal 32
+value PropertyAttributes.None 0
+value PropertyAttributes.Private 2
+value PropertyAttributes.Public 1
+value PropertyAttributes.Static 16
+value RedirectionStream.All 0
+value RedirectionStream.Debug 5
+value RedirectionStream.Error 2
+value RedirectionStream.Information 6
+value RedirectionStream.Output 1
+value RedirectionStream.Verbose 4
+value RedirectionStream.Warning 3
+value StringConstantType.BareWord 4
+value StringConstantType.DoubleQuoted 2
+value StringConstantType.DoubleQuotedHereString 3
+value StringConstantType.SingleQuoted 0
+value StringConstantType.SingleQuotedHereString 1
+value SwitchFlags.CaseSensitive 16
+value SwitchFlags.Exact 8
+value SwitchFlags.File 1
+value SwitchFlags.None 0
+value SwitchFlags.Parallel 32
+value SwitchFlags.Regex 2
+value SwitchFlags.Wildcard 4
+value TokenFlags.AssignmentOperator 8192
+value TokenFlags.AttributeName 4194304
+value TokenFlags.BinaryOperator 256
+value TokenFlags.BinaryPrecedenceAdd 9
+value TokenFlags.BinaryPrecedenceBitwise 2
+value TokenFlags.BinaryPrecedenceCoalesce 7
+value TokenFlags.BinaryPrecedenceComparison 5
+value TokenFlags.BinaryPrecedenceFormat 12
+value TokenFlags.BinaryPrecedenceLogical 1
+value TokenFlags.BinaryPrecedenceMask 15
+value TokenFlags.BinaryPrecedenceMultiply 10
+value TokenFlags.BinaryPrecedenceRange 13
+value TokenFlags.CanConstantFold 8388608
+value TokenFlags.CaseSensitiveOperator 1024
+value TokenFlags.CommandName 524288
+value TokenFlags.DisallowedInRestrictedMode 131072
+value TokenFlags.Keyword 16
+value TokenFlags.MemberName 1048576
+value TokenFlags.None 0
+value TokenFlags.ParseModeInvariant 32768
+value TokenFlags.PrefixOrPostfixOperator 262144
+value TokenFlags.ScriptBlockBlockName 32
+value TokenFlags.SpecialOperator 4096
+value TokenFlags.StatementDoesntSupportAttributes 16777216
+value TokenFlags.TernaryOperator 2048
+value TokenFlags.TokenInError 65536
+value TokenFlags.TypeName 2097152
+value TokenFlags.UnaryOperator 512
+value TokenKind.Ampersand 28
+value TokenKind.And 53
+value TokenKind.AndAnd 26
+value TokenKind.As 94
+value TokenKind.Assembly 165
+value TokenKind.AtCurly 23
+value TokenKind.AtParen 22
+value TokenKind.Band 56
+value TokenKind.Base 168
+value TokenKind.Begin 119
+value TokenKind.Bnot 52
+value TokenKind.Bor 57
+value TokenKind.Break 120
+value TokenKind.Bxor 58
+value TokenKind.Catch 121
+value TokenKind.Ccontains 87
+value TokenKind.Ceq 76
+value TokenKind.Cge 78
+value TokenKind.Cgt 79
+value TokenKind.Cin 89
+value TokenKind.Class 122
+value TokenKind.Cle 81
+value TokenKind.Clean 170
+value TokenKind.Clike 82
+value TokenKind.Clt 80
+value TokenKind.Cmatch 84
+value TokenKind.Cne 77
+value TokenKind.Cnotcontains 88
+value TokenKind.Cnotin 90
+value TokenKind.Cnotlike 83
+value TokenKind.Cnotmatch 85
+value TokenKind.Colon 99
+value TokenKind.ColonColon 34
+value TokenKind.Comma 30
+value TokenKind.Command 166
+value TokenKind.Comment 10
+value TokenKind.Configuration 155
+value TokenKind.Continue 123
+value TokenKind.Creplace 86
+value TokenKind.Csplit 91
+value TokenKind.Data 124
+value TokenKind.Default 169
+value TokenKind.Define 125
+value TokenKind.Divide 38
+value TokenKind.DivideEquals 46
+value TokenKind.Do 126
+value TokenKind.DollarParen 24
+value TokenKind.Dot 35
+value TokenKind.DotDot 33
+value TokenKind.DynamicKeyword 156
+value TokenKind.Dynamicparam 127
+value TokenKind.Else 128
+value TokenKind.ElseIf 129
+value TokenKind.End 130
+value TokenKind.EndOfInput 11
+value TokenKind.Enum 161
+value TokenKind.Equals 42
+value TokenKind.Exclaim 36
+value TokenKind.Exit 131
+value TokenKind.Filter 132
+value TokenKind.Finally 133
+value TokenKind.For 134
+value TokenKind.Foreach 135
+value TokenKind.Format 50
+value TokenKind.From 136
+value TokenKind.Function 137
+value TokenKind.Generic 7
+value TokenKind.HereStringExpandable 15
+value TokenKind.HereStringLiteral 14
+value TokenKind.Hidden 167
+value TokenKind.Icontains 71
+value TokenKind.Identifier 6
+value TokenKind.Ieq 60
+value TokenKind.If 138
+value TokenKind.Ige 62
+value TokenKind.Igt 63
+value TokenKind.Iin 73
+value TokenKind.Ile 65
+value TokenKind.Ilike 66
+value TokenKind.Ilt 64
+value TokenKind.Imatch 68
+value TokenKind.In 139
+value TokenKind.Ine 61
+value TokenKind.InlineScript 154
+value TokenKind.Inotcontains 72
+value TokenKind.Inotin 74
+value TokenKind.Inotlike 67
+value TokenKind.Inotmatch 69
+value TokenKind.Interface 160
+value TokenKind.Ireplace 70
+value TokenKind.Is 92
+value TokenKind.IsNot 93
+value TokenKind.Isplit 75
+value TokenKind.Join 59
+value TokenKind.LBracket 20
+value TokenKind.LCurly 18
+value TokenKind.LParen 16
+value TokenKind.Label 5
+value TokenKind.LineContinuation 9
+value TokenKind.Minus 41
+value TokenKind.MinusEquals 44
+value TokenKind.MinusMinus 31
+value TokenKind.Module 163
+value TokenKind.Multiply 37
+value TokenKind.MultiplyEquals 45
+value TokenKind.Namespace 162
+value TokenKind.NewLine 8
+value TokenKind.Not 51
+value TokenKind.Number 4
+value TokenKind.Or 54
+value TokenKind.OrOr 27
+value TokenKind.Parallel 152
+value TokenKind.Param 140
+value TokenKind.Parameter 3
+value TokenKind.Pipe 29
+value TokenKind.Plus 40
+value TokenKind.PlusEquals 43
+value TokenKind.PlusPlus 32
+value TokenKind.PostfixMinusMinus 96
+value TokenKind.PostfixPlusPlus 95
+value TokenKind.Private 158
+value TokenKind.Process 141
+value TokenKind.Public 157
+value TokenKind.QuestionDot 103
+value TokenKind.QuestionLBracket 104
+value TokenKind.QuestionMark 100
+value TokenKind.QuestionQuestion 102
+value TokenKind.QuestionQuestionEquals 101
+value TokenKind.RBracket 21
+value TokenKind.RCurly 19
+value TokenKind.RParen 17
+value TokenKind.RedirectInStd 49
+value TokenKind.Redirection 48
+value TokenKind.Rem 39
+value TokenKind.RemainderEquals 47
+value TokenKind.Return 142
+value TokenKind.Semi 25
+value TokenKind.Sequence 153
+value TokenKind.Shl 97
+value TokenKind.Shr 98
+value TokenKind.SplattedVariable 2
+value TokenKind.Static 159
+value TokenKind.StringExpandable 13
+value TokenKind.StringLiteral 12
+value TokenKind.Switch 143
+value TokenKind.Throw 144
+value TokenKind.Trap 145
+value TokenKind.Try 146
+value TokenKind.Type 164
+value TokenKind.Unknown 0
+value TokenKind.Until 147
+value TokenKind.Using 148
+value TokenKind.Var 149
+value TokenKind.Variable 1
+value TokenKind.While 150
+value TokenKind.Workflow 151
+value TokenKind.Xor 55
+value TypeAttributes.Class 1
+value TypeAttributes.Enum 4
+value TypeAttributes.Interface 2
+value TypeAttributes.None 0
+value UsingStatementKind.Assembly 0
+value UsingStatementKind.Command 1
+value UsingStatementKind.Module 2
+value UsingStatementKind.Namespace 3
+value UsingStatementKind.Type 4

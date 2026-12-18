@@ -140,3 +140,17 @@ The job never executes upstream code or updates the pin.
 PowerShell extents are 1-based lines with 1-based **UTF-16 code unit**
 columns (.NET string indices). `LineIndex` reproduces exactly that; the
 Unicode fixtures (astral emoji, CJK, combining accents) pin the behavior.
+
+## Runtime contract
+
+Run `pwsh -NoProfile -File tests/powershell-oracle/surface.ps1` to compare
+the public AST properties, generic arguments, declaring classes, language
+enums and parser resource keys with `ast/surface.txt`. A field's role and
+collection type describe its shape. `Unknown` means that the runtime
+publishes no nullability annotation. Resource keys include helper messages.
+`ast/diagnostics.txt` separately records observed ID and incomplete-input
+pairs from the extended corpus. The traversal audit checks order independently.
+
+For a pin change, review `surface.ps1 -Refresh` and
+`audit.ps1 -RefreshDiagnostics` alongside the inventory and fixture diffs.
+Normal CI never updates these two snapshots.
