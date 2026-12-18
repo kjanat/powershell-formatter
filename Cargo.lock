@@ -462,6 +462,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwsh-ast"
+version = "0.2.0"
+dependencies = [
+ "bitflags",
+ "pwsh-parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pwsh-formatter"
 version = "0.2.0"
 dependencies = [
