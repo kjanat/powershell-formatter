@@ -321,3 +321,41 @@ fn recovery_preserves_repeated_and_nested_eof_tokens() {
                 && e["extent"] == nested["extent"])
     );
 }
+
+#[test]
+fn projection_preserves_empty_null_and_large_integers() {
+    let ast = read("precision").ast;
+    assert_eq!(ast["fields"]["Attributes"], json!([]));
+    assert_eq!(ast.pointer("/fields/BeginBlock"), Some(&Value::Null));
+    let value = ast.pointer("/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/Value").unwrap();
+    assert_eq!(value, &json!({"type":"Int64","value":"9007199254740993"}));
+}
+
+#[test]
+#[should_panic(expected = "assertion `left == right` failed")]
+fn rejects_corrupt_position() {
+    let mut fixture = read("arithmetic");
+    fixture.ast["extent"]["startColumn"] = json!(2);
+    check(
+        &fixture.ast,
+        &inventory(),
+        &fixture.source,
+        &LineIndex::new(&fixture.source),
+    );
+}
+
+#[test]
+#[should_panic(expected = "ScriptBlockAst:")]
+fn rejects_missing_nullable_field() {
+    let mut fixture = read("arithmetic");
+    fixture.ast["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("BeginBlock");
+    check(
+        &fixture.ast,
+        &inventory(),
+        &fixture.source,
+        &LineIndex::new(&fixture.source),
+    );
+}

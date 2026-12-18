@@ -154,3 +154,13 @@ pairs from the extended corpus. The traversal audit checks order independently.
 For a pin change, review `surface.ps1 -Refresh` and
 `audit.ps1 -RefreshDiagnostics` alongside the inventory and fixture diffs.
 Normal CI never updates these two snapshots.
+
+## Reproducing the reference
+
+Run `pwsh -NoProfile -File tests/powershell-oracle/reproduce.ps1`.
+Two fresh processes regenerate the AST and token fixtures in separate
+temporary directories under en-US and tr-TR. Each compares file names and
+SHA-256 hashes against the checkout. CI runs this on Linux, macOS and Windows.
+Use the normal generation commands to review an intentional change first.
+The offline tests reject missing nullable fields and incorrect coordinates
+and preserve integer digits above JavaScript's safe integer range.
