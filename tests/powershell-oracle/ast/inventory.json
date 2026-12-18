@@ -1,0 +1,320 @@
+{
+  "ArrayExpressionAst": {
+    "SubExpression": "StatementBlockAst"
+  },
+  "ArrayLiteralAst": {
+    "Elements": "ReadOnlyCollection<ExpressionAst>"
+  },
+  "AssignmentStatementAst": {
+    "ErrorPosition": "IScriptExtent",
+    "Left": "ExpressionAst",
+    "Operator": "TokenKind",
+    "Right": "StatementAst"
+  },
+  "AttributeAst": {
+    "NamedArguments": "ReadOnlyCollection<NamedAttributeArgumentAst>",
+    "PositionalArguments": "ReadOnlyCollection<ExpressionAst>",
+    "TypeName": "ITypeName"
+  },
+  "AttributedExpressionAst": {
+    "Attribute": "AttributeBaseAst",
+    "Child": "ExpressionAst"
+  },
+  "BaseCtorInvokeMemberExpressionAst": {
+    "Arguments": "ReadOnlyCollection<ExpressionAst>",
+    "Expression": "ExpressionAst",
+    "GenericTypeArguments": "ReadOnlyCollection<ITypeName>",
+    "Member": "CommandElementAst",
+    "NullConditional": "Boolean",
+    "Static": "Boolean"
+  },
+  "BinaryExpressionAst": {
+    "ErrorPosition": "IScriptExtent",
+    "Left": "ExpressionAst",
+    "Operator": "TokenKind",
+    "Right": "ExpressionAst"
+  },
+  "BlockStatementAst": {
+    "Body": "StatementBlockAst",
+    "Kind": "Token"
+  },
+  "BreakStatementAst": {
+    "Label": "ExpressionAst"
+  },
+  "CatchClauseAst": {
+    "Body": "StatementBlockAst",
+    "CatchTypes": "ReadOnlyCollection<TypeConstraintAst>",
+    "IsCatchAll": "Boolean"
+  },
+  "CommandAst": {
+    "CommandElements": "ReadOnlyCollection<CommandElementAst>",
+    "DefiningKeyword": "DynamicKeyword",
+    "InvocationOperator": "TokenKind",
+    "Redirections": "ReadOnlyCollection<RedirectionAst>"
+  },
+  "CommandExpressionAst": {
+    "Expression": "ExpressionAst",
+    "Redirections": "ReadOnlyCollection<RedirectionAst>"
+  },
+  "CommandParameterAst": {
+    "Argument": "ExpressionAst",
+    "ErrorPosition": "IScriptExtent",
+    "ParameterName": "String"
+  },
+  "ConfigurationDefinitionAst": {
+    "Body": "ScriptBlockExpressionAst",
+    "ConfigurationType": "ConfigurationType",
+    "InstanceName": "ExpressionAst"
+  },
+  "ConstantExpressionAst": {
+    "Value": "Object"
+  },
+  "ContinueStatementAst": {
+    "Label": "ExpressionAst"
+  },
+  "ConvertExpressionAst": {
+    "Child": "ExpressionAst",
+    "Type": "TypeConstraintAst"
+  },
+  "DataStatementAst": {
+    "Body": "StatementBlockAst",
+    "CommandsAllowed": "ReadOnlyCollection<ExpressionAst>",
+    "Variable": "String"
+  },
+  "DoUntilStatementAst": {
+    "Body": "StatementBlockAst",
+    "Condition": "PipelineBaseAst",
+    "Label": "String"
+  },
+  "DoWhileStatementAst": {
+    "Body": "StatementBlockAst",
+    "Condition": "PipelineBaseAst",
+    "Label": "String"
+  },
+  "DynamicKeywordStatementAst": {
+    "CommandElements": "ReadOnlyCollection<CommandElementAst>"
+  },
+  "ErrorExpressionAst": {
+    "NestedAst": "ReadOnlyCollection<Ast>"
+  },
+  "ErrorStatementAst": {
+    "Bodies": "ReadOnlyCollection<Ast>",
+    "Conditions": "ReadOnlyCollection<Ast>",
+    "Flags": "Dictionary<String, Tuple<Token, Ast>>",
+    "Kind": "Token",
+    "NestedAst": "ReadOnlyCollection<Ast>"
+  },
+  "ExitStatementAst": {
+    "Pipeline": "PipelineBaseAst"
+  },
+  "ExpandableStringExpressionAst": {
+    "NestedExpressions": "ReadOnlyCollection<ExpressionAst>",
+    "StringConstantType": "StringConstantType",
+    "Value": "String"
+  },
+  "FileRedirectionAst": {
+    "Append": "Boolean",
+    "FromStream": "RedirectionStream",
+    "Location": "ExpressionAst"
+  },
+  "ForEachStatementAst": {
+    "Body": "StatementBlockAst",
+    "Condition": "PipelineBaseAst",
+    "Flags": "ForEachFlags",
+    "Label": "String",
+    "ThrottleLimit": "ExpressionAst",
+    "Variable": "VariableExpressionAst"
+  },
+  "ForStatementAst": {
+    "Body": "StatementBlockAst",
+    "Condition": "PipelineBaseAst",
+    "Initializer": "PipelineBaseAst",
+    "Iterator": "PipelineBaseAst",
+    "Label": "String"
+  },
+  "FunctionDefinitionAst": {
+    "Body": "ScriptBlockAst",
+    "IsFilter": "Boolean",
+    "IsWorkflow": "Boolean",
+    "Name": "String",
+    "Parameters": "ReadOnlyCollection<ParameterAst>"
+  },
+  "FunctionMemberAst": {
+    "Attributes": "ReadOnlyCollection<AttributeAst>",
+    "Body": "ScriptBlockAst",
+    "IsConstructor": "Boolean",
+    "IsHidden": "Boolean",
+    "IsPrivate": "Boolean",
+    "IsPublic": "Boolean",
+    "IsStatic": "Boolean",
+    "MethodAttributes": "MethodAttributes",
+    "Name": "String",
+    "Parameters": "ReadOnlyCollection<ParameterAst>",
+    "ReturnType": "TypeConstraintAst"
+  },
+  "HashtableAst": {
+    "KeyValuePairs": "ReadOnlyCollection<Tuple<ExpressionAst, StatementAst>>"
+  },
+  "IfStatementAst": {
+    "Clauses": "ReadOnlyCollection<Tuple<PipelineBaseAst, StatementBlockAst>>",
+    "ElseClause": "StatementBlockAst"
+  },
+  "IndexExpressionAst": {
+    "Index": "ExpressionAst",
+    "NullConditional": "Boolean",
+    "Target": "ExpressionAst"
+  },
+  "InvokeMemberExpressionAst": {
+    "Arguments": "ReadOnlyCollection<ExpressionAst>",
+    "Expression": "ExpressionAst",
+    "GenericTypeArguments": "ReadOnlyCollection<ITypeName>",
+    "Member": "CommandElementAst",
+    "NullConditional": "Boolean",
+    "Static": "Boolean"
+  },
+  "MemberExpressionAst": {
+    "Expression": "ExpressionAst",
+    "Member": "CommandElementAst",
+    "NullConditional": "Boolean",
+    "Static": "Boolean"
+  },
+  "MergingRedirectionAst": {
+    "FromStream": "RedirectionStream",
+    "ToStream": "RedirectionStream"
+  },
+  "NamedAttributeArgumentAst": {
+    "Argument": "ExpressionAst",
+    "ArgumentName": "String",
+    "ExpressionOmitted": "Boolean"
+  },
+  "NamedBlockAst": {
+    "BlockKind": "TokenKind",
+    "Statements": "ReadOnlyCollection<StatementAst>",
+    "Traps": "ReadOnlyCollection<TrapStatementAst>",
+    "Unnamed": "Boolean"
+  },
+  "ParamBlockAst": {
+    "Attributes": "ReadOnlyCollection<AttributeAst>",
+    "Parameters": "ReadOnlyCollection<ParameterAst>"
+  },
+  "ParameterAst": {
+    "Attributes": "ReadOnlyCollection<AttributeBaseAst>",
+    "DefaultValue": "ExpressionAst",
+    "Name": "VariableExpressionAst"
+  },
+  "ParenExpressionAst": {
+    "Pipeline": "PipelineBaseAst"
+  },
+  "PipelineAst": {
+    "Background": "Boolean",
+    "PipelineElements": "ReadOnlyCollection<CommandBaseAst>"
+  },
+  "PipelineChainAst": {
+    "Background": "Boolean",
+    "LhsPipelineChain": "ChainableAst",
+    "Operator": "TokenKind",
+    "RhsPipeline": "PipelineAst"
+  },
+  "PropertyMemberAst": {
+    "Attributes": "ReadOnlyCollection<AttributeAst>",
+    "InitialValue": "ExpressionAst",
+    "IsHidden": "Boolean",
+    "IsPrivate": "Boolean",
+    "IsPublic": "Boolean",
+    "IsStatic": "Boolean",
+    "Name": "String",
+    "PropertyAttributes": "PropertyAttributes",
+    "PropertyType": "TypeConstraintAst"
+  },
+  "ReturnStatementAst": {
+    "Pipeline": "PipelineBaseAst"
+  },
+  "ScriptBlockAst": {
+    "Attributes": "ReadOnlyCollection<AttributeAst>",
+    "BeginBlock": "NamedBlockAst",
+    "CleanBlock": "NamedBlockAst",
+    "DynamicParamBlock": "NamedBlockAst",
+    "EndBlock": "NamedBlockAst",
+    "ParamBlock": "ParamBlockAst",
+    "ProcessBlock": "NamedBlockAst",
+    "ScriptRequirements": "ScriptRequirements",
+    "UsingStatements": "ReadOnlyCollection<UsingStatementAst>"
+  },
+  "ScriptBlockExpressionAst": {
+    "ScriptBlock": "ScriptBlockAst"
+  },
+  "StatementBlockAst": {
+    "Statements": "ReadOnlyCollection<StatementAst>",
+    "Traps": "ReadOnlyCollection<TrapStatementAst>"
+  },
+  "StringConstantExpressionAst": {
+    "StringConstantType": "StringConstantType",
+    "Value": "String"
+  },
+  "SubExpressionAst": {
+    "SubExpression": "StatementBlockAst"
+  },
+  "SwitchStatementAst": {
+    "Clauses": "ReadOnlyCollection<Tuple<ExpressionAst, StatementBlockAst>>",
+    "Condition": "PipelineBaseAst",
+    "Default": "StatementBlockAst",
+    "Flags": "SwitchFlags",
+    "Label": "String"
+  },
+  "TernaryExpressionAst": {
+    "Condition": "ExpressionAst",
+    "IfFalse": "ExpressionAst",
+    "IfTrue": "ExpressionAst"
+  },
+  "ThrowStatementAst": {
+    "IsRethrow": "Boolean",
+    "Pipeline": "PipelineBaseAst"
+  },
+  "TrapStatementAst": {
+    "Body": "StatementBlockAst",
+    "TrapType": "TypeConstraintAst"
+  },
+  "TryStatementAst": {
+    "Body": "StatementBlockAst",
+    "CatchClauses": "ReadOnlyCollection<CatchClauseAst>",
+    "Finally": "StatementBlockAst"
+  },
+  "TypeConstraintAst": {
+    "TypeName": "ITypeName"
+  },
+  "TypeDefinitionAst": {
+    "Attributes": "ReadOnlyCollection<AttributeAst>",
+    "BaseTypes": "ReadOnlyCollection<TypeConstraintAst>",
+    "IsClass": "Boolean",
+    "IsEnum": "Boolean",
+    "IsInterface": "Boolean",
+    "Members": "ReadOnlyCollection<MemberAst>",
+    "Name": "String",
+    "TypeAttributes": "TypeAttributes"
+  },
+  "TypeExpressionAst": {
+    "TypeName": "ITypeName"
+  },
+  "UnaryExpressionAst": {
+    "Child": "ExpressionAst",
+    "TokenKind": "TokenKind"
+  },
+  "UsingExpressionAst": {
+    "SubExpression": "ExpressionAst"
+  },
+  "UsingStatementAst": {
+    "Alias": "StringConstantExpressionAst",
+    "ModuleSpecification": "HashtableAst",
+    "Name": "StringConstantExpressionAst",
+    "UsingStatementKind": "UsingStatementKind"
+  },
+  "VariableExpressionAst": {
+    "Splatted": "Boolean",
+    "VariablePath": "VariablePath"
+  },
+  "WhileStatementAst": {
+    "Body": "StatementBlockAst",
+    "Condition": "PipelineBaseAst",
+    "Label": "String"
+  }
+}

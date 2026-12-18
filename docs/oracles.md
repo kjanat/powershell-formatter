@@ -29,6 +29,59 @@ skipped; `--%` maps to `word` (PowerShell lexes it as a Generic token).
 When our lexer and pwsh disagree, **pwsh wins**; behavior gets fixed and
 usually a targeted probe becomes a new fixture.
 
+## tests/powershell-oracle/ast — syntax trees and diagnostics
+
+[`dump-ast.ps1`](../tests/powershell-oracle/dump-ast.ps1) reads a source
+file as text and calls `Parser.ParseInput` without executing the script.
+The tokenizer and AST generators require the same [PowerShell version](../tests/powershell-oracle/fixtures/VERSION).
+Run these commands from the repository root using the pinned shell for
+the first command (also available as `make ast-oracle`). The Rust test
+reads committed data offline and checks the inventory, field names, diagnostics and UTF-16 coordinates.
+
+```sh
+pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1
+cargo test -p pwsh-parser --test ast_oracle
+git diff -- tests/powershell-oracle/ast
+```
+
+Each `ast/inputs/<name>.ps1` has a corresponding `ast/fixtures/<name>.json`
+with the original source, AST, tokens and errors. The samples exercise both
+successful parsing and recovery. The [inventory](../tests/powershell-oracle/ast/inventory.json)
+covers all 63 public concrete AST classes, including kinds absent from the samples.
+
+- Each node stores its class name, extent and fields keyed by PowerShell
+  property name. Child collections retain source order. Null and empty
+  collections stay distinct. Tuple members use `Item1` and `Item2`.
+- The projection omits cyclic `Parent` links and inferred `StaticType`.
+  It keeps `ConvertExpressionAst.Type` for the shared `Attribute` child
+  and the string specialization of `StringConstantExpressionAst.Value`.
+  Type names retain generic arguments and array ranks. Numbers carry a
+  CLR type name and invariant text. Dynamic keywords retain their name.
+- Offsets are zero-based UTF-16 code units with an exclusive end.
+  The generator and reader consume one leading UTF-8 BOM before measuring
+  offsets. Recovery can emit multiple `EndOfInput` tokens, even inside
+  interpolation. These zero-width tokens can lie one or two units beyond
+  the source. Incomplete-input diagnostics can point there too.
+  Token kinds, flags and nested interpolation tokens are recorded exactly.
+  Diagnostics retain the ID, extent and `incompleteInput` flag. Machine
+  paths and localized messages are excluded.
+- Regeneration inspects the installed parser's public properties and
+  fails on inventory drift. For a deliberate upgrade, run
+  `pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1 -ShowInventory`
+  with the proposed version. Review added, removed and changed properties,
+  update the inventory, dumper and Rust mapping together, then change
+  `fixtures/VERSION` and regenerate. Review the fixture diff before committing.
+
+### Live parser audit
+
+Run `make oracle-audit` with the pinned PowerShell and cargo-nextest.
+The oracle CI job and `mise run oracles` include this step. It parses every
+token input, 87 targeted examples and 478 successive prefixes of 16 scripts.
+The Rust fixture reader checks the generated trees, tokens, diagnostics and
+UTF-16 positions. Temporary files are removed even on failure. To reproduce
+a failing case, look up its name in the output of
+`pwsh -NoProfile -File tests/powershell-oracle/audit-inputs.ps1`.
+
 ## tests/pssa-parity — the Invoke-Formatter oracle
 
 `generate.ps1` runs real `Invoke-Formatter` over every input under a matrix
@@ -49,13 +102,29 @@ Expected outputs are never generated with our formatter.
 - Regenerate: `pwsh -NoProfile -File tests/pssa-parity/generate.ps1`
 - Pinned version: [`tests/pssa-parity/expected/VERSION`](../tests/pssa-parity/expected/VERSION) (PSScriptAnalyzer)
 
-## CI
+## Reference updates and upstream drift
 
-The `powershell-oracles` job regenerates all fixtures with the runner's
-PowerShell + freshly installed PSScriptAnalyzer and re-runs the
-differential tests — so drift between the pinned fixtures and current
-upstream is detected (reported by a `git diff --stat`, failing the
-differential tests if behavior actually changed).
+Renovate proposes stable PowerShell releases against the shared version file.
+Mise reads this file locally and in CI. The `powershell-oracles` job regenerates
+the token, AST and PSScriptAnalyzer fixtures, runs differential tests and
+fails on changes to tracked fixtures. Review any drift before merging.
+For example, parsing `[Foo()]` reports `UnexpectedAttribute` in both 7.5.2
+and 7.7.1. Only 7.7.1 preserves the attribute in `ErrorExpressionAst.NestedAst`.
+
+To refresh locally, install the pinned analyzer once and run the oracle tests.
+
+```sh
+mise exec -- pwsh -NoProfile -Command 'Install-Module PSScriptAnalyzer -RequiredVersion (Get-Content tests/pssa-parity/expected/VERSION -Raw).Trim() -Scope CurrentUser -Force'
+mise run oracles
+git diff -- tests/powershell-oracle tests/pssa-parity
+```
+
+[PowerShell parser drift](../.github/workflows/powershell-upstream.yml) runs
+Mondays at 05:17 UTC and on manual dispatch. It compares `Parser.cs`, `ast.cs`
+and `tokenizer.cs` from the pinned tag with a single commit resolved from
+PowerShell's `master`. A source change fails the job and prints the diff.
+Review the affected grammar and add focused fixtures for behavior changes.
+The job never executes upstream code or updates the pin.
 
 ## Positions
 

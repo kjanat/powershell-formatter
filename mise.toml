@@ -1,0 +1,25 @@
+[settings]
+idiomatic_version_file_enable_tools  = ["node"]
+# Keep .node-version authoritative when package.json also declares Node.
+idiomatic_version_file_disable_files = ["node:package.json"]
+
+# Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
+[tools]
+npm                    = "12"
+powershell             = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
+cargo-nextest          = "latest"
+"github:kjanat/kprint" = "0.68.0"
+tombi                  = "latest"
+yq                     = "4"
+
+[tasks.test]
+description = "Run Rust tests and doctests offline with committed fixtures"
+run         = "make rust-test"
+
+[tasks.oracles]
+description = "Refresh PowerShell and PSScriptAnalyzer fixtures and run differential tests"
+run         = ["make oracles", "make oracle-test", "make oracle-audit"]
+
+[tasks.check]
+description = "Check formatting, lint and test Rust code"
+run         = "make rust-check"

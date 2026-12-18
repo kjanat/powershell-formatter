@@ -7,17 +7,9 @@ $inputs = Join-Path $root 'inputs'
 $fixtures = Join-Path $root 'fixtures'
 New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
 
-# The tokenizer is whatever this pwsh ships, so the fixtures are only
-# meaningful alongside the version that produced them. A different build is
-# not fatal — the differential tests re-check behaviour against it — but it
-# must be visible, since it changes what the committed fixtures mean.
-$versionFile = Join-Path $fixtures 'VERSION'
-$current = $PSVersionTable.PSVersion.ToString()
-if (Test-Path $versionFile) {
-	$recorded = (Get-Content $versionFile -Raw).Trim()
-	if ($recorded -and $recorded -ne $current) {
-		Write-Warning "fixtures were generated with PowerShell $recorded; this is $current"
-	}
+$pin = [IO.File]::ReadAllText("$root/fixtures/VERSION").Trim()
+if ($PSVersionTable.PSVersion.ToString() -ne $pin) {
+    throw "Token fixtures require PowerShell $pin. See docs/oracles.md for version changes."
 }
 
 Get-ChildItem $inputs -Filter *.ps1 | ForEach-Object {
@@ -25,4 +17,3 @@ Get-ChildItem $inputs -Filter *.ps1 | ForEach-Object {
 	& (Join-Path $root 'dump-tokens.ps1') -Path $_.FullName -OutPath $out
 	Write-Host "wrote $out"
 }
-Set-Content -Path $versionFile -Value $current

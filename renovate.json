@@ -2,5 +2,33 @@
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
 	"extends": [
 		"github>kjanat/kjanat//configs/renovate/nice"
+	],
+	"customManagers": [
+		{
+			"customType": "regex",
+			"managerFilePatterns": [
+				"/^tests\\/powershell-oracle\\/fixtures\\/VERSION$/"
+			],
+			"matchStrings": [
+				"^(?<currentValue>\\d+\\.\\d+\\.\\d+)\\s*$"
+			],
+			"depNameTemplate": "PowerShell/PowerShell",
+			"datasourceTemplate": "github-releases",
+			"extractVersionTemplate": "^v(?<version>.+)$",
+			"versioningTemplate": "semver"
+		}
+	],
+	"packageRules": [
+		{
+			"matchPackageNames": [
+				"PowerShell/PowerShell"
+			],
+			"ignoreUnstable": true,
+			"automerge": false,
+			"addLabels": [
+				"oracle",
+				"dependencies: toolchain"
+			]
+		}
 	]
 }
