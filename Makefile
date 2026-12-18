@@ -24,7 +24,7 @@ FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 .PHONY: \
 	fmt fmt-check lint rust-build rust-test rust-check doc-test bench \
 	schema schema-check wasm-plugin wasm-formatter wasm \
-	dprint-e2e oracle-test oracles ast-oracle fuzz fuzz-smoke \
+	dprint-e2e oracle-test oracle-audit oracles ast-oracle fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
 	jsr-check jsr-publish \
 	build test check ci pack release clean
@@ -97,6 +97,9 @@ oracle-test:
 	$(CARGO) nextest run -p pwsh-parser --test ast_oracle
 	$(CARGO) nextest run -p pwsh-parser --test oracle
 	$(CARGO) nextest run -p pwsh-formatter --test pssa_parity
+
+oracle-audit:
+	pwsh -NoProfile -File tests/powershell-oracle/audit.ps1 -Cargo "$(CARGO)"
 
 ast-oracle:
 	pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1

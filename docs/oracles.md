@@ -72,6 +72,16 @@ covers all 63 public concrete AST classes, including kinds absent from the sampl
   update the inventory, dumper and Rust mapping together, then change
   `fixtures/VERSION` and regenerate. Review the fixture diff before committing.
 
+### Live parser audit
+
+Run `make oracle-audit` with the pinned PowerShell and cargo-nextest.
+The oracle CI job and `mise run oracles` include this step. It parses every
+token input, 87 targeted examples and 478 successive prefixes of 16 scripts.
+The Rust fixture reader checks the generated trees, tokens, diagnostics and
+UTF-16 positions. Temporary files are removed even on failure. To reproduce
+a failing case, look up its name in the output of
+`pwsh -NoProfile -File tests/powershell-oracle/audit-inputs.ps1`.
+
 ## tests/pssa-parity — the Invoke-Formatter oracle
 
 `generate.ps1` runs real `Invoke-Formatter` over every input under a matrix

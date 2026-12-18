@@ -18,7 +18,7 @@ run         = "make rust-test"
 
 [tasks.oracles]
 description = "Refresh PowerShell and PSScriptAnalyzer fixtures and run differential tests"
-run         = ["make oracles", "make oracle-test"]
+run         = ["make oracles", "make oracle-test", "make oracle-audit"]
 
 [tasks.check]
 description = "Check formatting, lint and test Rust code"
