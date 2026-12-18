@@ -161,6 +161,12 @@ fn replay(trace: &Trace) {
     }
     ids.reverse();
     let tree = builder.finish(ids[0]).unwrap();
+    for (row, &id) in trace.rows.iter().zip(&ids) {
+        assert_eq!(tree.parent(id), row.parent.map(|index| ids[index]));
+        for &child in tree.children(id) {
+            assert_eq!(tree.parent(child), Some(id));
+        }
+    }
     let mut expected = ids.iter();
     let result = tree.visit(tree.root(), Nested::Enter, |id, _| {
         assert_eq!(

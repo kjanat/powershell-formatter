@@ -166,6 +166,21 @@ jobs:
           make fuzz-smoke FUZZ_TARGET="${target}" FUZZ_SECONDS="${seconds}"
           echo "::endgroup::"
 
+  oracle-reproducibility:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: kjanat/mise-action@v6
+        with: { install_args: powershell }
+      - run: pwsh -NoProfile -File tests/powershell-oracle/reproduce.ps1
+
   powershell-oracles:
     needs: changes
     if: needs.changes.outputs.full == 'true'
@@ -197,11 +212,12 @@ jobs:
       - name: Fail if committed fixtures drifted from the pinned versions
         run: |
           git diff --exit-code --stat -- tests/powershell-oracle tests/pssa-parity
+          test -z "$(git ls-files --others --exclude-standard -- tests/powershell-oracle tests/pssa-parity)"
 
   required:
     name: CI required
     if: always() && github.event_name == 'pull_request'
-    needs: [changes, rust, schema-drift, wasm, fuzz-smoke, powershell-oracles]
+    needs: [changes, rust, schema-drift, wasm, fuzz-smoke, powershell-oracles, oracle-reproducibility]
     runs-on: ubuntu-latest
     steps:
       - name: Verify the expected CI jobs completed

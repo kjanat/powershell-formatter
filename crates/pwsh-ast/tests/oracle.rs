@@ -30,41 +30,9 @@ fn read_at(root: &Path, name: &str) -> Fixture {
     serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-// Compare projected trees without treating absent fields as explicit nulls.
-fn compare(path: &str, expected: &Value, actual: &Value) -> Result<(), String> {
-    match (expected, actual) {
-        (Value::Object(a), Value::Object(b)) => {
-            for (key, value) in a {
-                let field = format!("{path}.{key}");
-                compare(
-                    &field,
-                    value,
-                    b.get(key).ok_or_else(|| format!("{field}: missing"))?,
-                )?;
-            }
-            if let Some(extra) = b.keys().find(|k| !a.contains_key(*k)) {
-                return Err(format!("{path}.{extra}: unexpected"));
-            }
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            for (i, (left, right)) in a.iter().zip(b).enumerate() {
-                compare(&format!("{path}[{i}]"), left, right)?;
-            }
-            if a.len() != b.len() {
-                return Err(format!(
-                    "{path}: expected {} items, got {}",
-                    a.len(),
-                    b.len()
-                ));
-            }
-        }
-        _ if expected != actual => {
-            return Err(format!("{path}: expected {expected}, got {actual}"));
-        }
-        _ => {}
-    }
-    Ok(())
-}
+#[path = "../../../tests/powershell-oracle/compare.rs"]
+mod projection;
+use projection::compare;
 
 #[test]
 fn mismatch_identifies_exact_field() {
@@ -319,5 +287,43 @@ fn recovery_preserves_repeated_and_nested_eof_tokens() {
             .any(|e| e["id"] == "MissingEndParenthesisInSubexpression"
                 && e["incompleteInput"] == true
                 && e["extent"] == nested["extent"])
+    );
+}
+
+#[test]
+fn projection_preserves_empty_null_and_large_integers() {
+    let ast = read("precision").ast;
+    assert_eq!(ast["fields"]["Attributes"], json!([]));
+    assert_eq!(ast.pointer("/fields/BeginBlock"), Some(&Value::Null));
+    let value = ast.pointer("/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/Value").unwrap();
+    assert_eq!(value, &json!({"type":"Int64","value":"9007199254740993"}));
+}
+
+#[test]
+#[should_panic(expected = "assertion `left == right` failed")]
+fn rejects_corrupt_position() {
+    let mut fixture = read("arithmetic");
+    fixture.ast["extent"]["startColumn"] = json!(2);
+    check(
+        &fixture.ast,
+        &inventory(),
+        &fixture.source,
+        &LineIndex::new(&fixture.source),
+    );
+}
+
+#[test]
+#[should_panic(expected = "ScriptBlockAst:")]
+fn rejects_missing_nullable_field() {
+    let mut fixture = read("arithmetic");
+    fixture.ast["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("BeginBlock");
+    check(
+        &fixture.ast,
+        &inventory(),
+        &fixture.source,
+        &LineIndex::new(&fixture.source),
     );
 }

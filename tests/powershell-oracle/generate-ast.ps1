@@ -37,6 +37,7 @@ foreach ($name in [string[]]$classes.Keys | Sort-Object -Culture en-US) {
 
 $json = ($inventory | ConvertTo-Json -Depth 5).Replace("`r`n", "`n")
 if ($ShowInventory) { return $json }
+& "$PSScriptRoot/surface.ps1"
 if ($json -cne [IO.File]::ReadAllText("$root/inventory.json").TrimEnd()) {
     throw 'AST inventory changed. Review -ShowInventory and update the projection and Rust mapping.'
 }
