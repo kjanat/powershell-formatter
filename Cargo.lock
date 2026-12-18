@@ -255,18 +255,18 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fujo-complete"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbdeca696f4f268c17c981df34233e3bd75b451c806998917f4756348c88438c"
+checksum = "2c6a6223186907117639462f4932ad74eda4f75b8e3a1efefccc90fa6c7cfae8"
 dependencies = [
  "fujo-core",
 ]
 
 [[package]]
 name = "fujo-core"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab5623caffcad0646d4a5394649e040da474f7755874fbd676def6fdf983734b"
+checksum = "cfc75ffb8a74a2653f47584df1c75b730f3474f0d7aeaa994221cf15637e1b07"
 dependencies = [
  "fujo-error",
  "serde",
@@ -275,9 +275,9 @@ dependencies = [
 
 [[package]]
 name = "fujo-error"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2b5c0c8bdb447969f9a8c9a56f52be23a528ca86c5f5272c8201de7e3611117"
+checksum = "6024c65fac313be8c19edb8abb7511f88e4fd14ceb19cb4f4e9098b89494bac5"
 dependencies = [
  "serde",
  "serde_json",
