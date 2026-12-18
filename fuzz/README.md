@@ -12,7 +12,7 @@ Three `cargo-fuzz` (libFuzzer) targets, seeded from the real-world corpus:
 ## Running
 
 ```sh
-cargo +nightly fuzz run formatter               # indefinitely
+cargo +nightly fuzz run formatter # indefinitely
 cargo +nightly fuzz run formatter -- -max_total_time=60
 cargo +nightly fuzz run lexer -- -runs=1000000
 ```
