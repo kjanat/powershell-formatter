@@ -1,6 +1,10 @@
+[settings]
+idiomatic_version_file_enable_tools  = ["node"]
+# Keep .node-version authoritative when package.json also declares Node.
+idiomatic_version_file_disable_files = ["node:package.json"]
+
 # Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
 [tools]
-node                   = "{{ read_file(path='.node-version') | trim }}"
 npm                    = "12"
 powershell             = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
 cargo-nextest          = "latest"
