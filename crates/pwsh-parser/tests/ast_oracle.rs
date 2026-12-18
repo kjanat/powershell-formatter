@@ -92,6 +92,21 @@ struct Extent {
 }
 
 impl Extent {
+    // Recovery can emit multiple EOF tokens, including inside interpolation.
+    // Incomplete-input diagnostics can also point to a synthetic EOF position.
+    fn verify_eof(&self, source: &str, lines: &LineIndex) {
+        let end = lines.position(source, source.len());
+        let extra = self
+            .start
+            .checked_sub(source.encode_utf16().count())
+            .unwrap();
+        assert!(matches!(extra, 1 | 2));
+        assert_eq!(self.start, self.end);
+        assert_eq!((self.start_line, self.end_line), (end.line, end.line));
+        assert_eq!(self.start_column, end.column + extra as u32);
+        assert_eq!(self.end_column, self.start_column);
+    }
+
     fn verify(&self, source: &str, lines: &LineIndex) {
         // PowerShell uses an all-zero sentinel for implicit nodes without source.
         if self == &Self::default() {
@@ -132,8 +147,20 @@ fn check(value: &Value, inventory: &Value, source: &str, lines: &LineIndex) {
             if obj.contains_key("startLine") {
                 Extent::deserialize(value).unwrap().verify(source, lines);
             }
-            for child in obj.values() {
-                check(child, inventory, source, lines);
+            for (key, child) in obj {
+                if key == "extent"
+                    && (value["kind"] == "EndOfInput" || value["incompleteInput"] == true)
+                {
+                    let extent = Extent::deserialize(child).unwrap();
+                    if value["kind"] == "EndOfInput" || extent.start > source.encode_utf16().count()
+                    {
+                        extent.verify_eof(source, lines);
+                    } else {
+                        extent.verify(source, lines);
+                    }
+                } else {
+                    check(child, inventory, source, lines);
+                }
             }
         }
         _ => {}
@@ -159,31 +186,20 @@ fn offline_fixtures_match_inputs_fields_and_utf16_positions() {
         let fixture = read(&name);
         let source =
             fs::read_to_string(Path::new(ROOT).join(format!("inputs/{name}.ps1"))).unwrap();
+        // Match File.ReadAllText, which consumes one leading UTF-8 signature.
+        let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
         assert_eq!(fixture.source, source, "{name}");
-        let lines = LineIndex::new(&source);
+        let lines = LineIndex::new(source);
         assert_eq!(fixture.ast["kind"], "ScriptBlockAst");
-        check(&fixture.ast, &inventory, &source, &lines);
-        let (eof, tokens) = fixture.tokens.split_last().unwrap();
-        assert_eq!(eof["kind"], "EndOfInput");
-        // The tokenizer can read past EOF twice, e.g. for comment-only input.
-        let extent = Extent::deserialize(&eof["extent"]).unwrap();
-        let end = lines.position(&source, source.len());
-        let extra = extent
-            .start
-            .checked_sub(source.encode_utf16().count())
-            .unwrap();
-        assert!(matches!(extra, 1 | 2), "{name}");
-        assert_eq!(extent.start, extent.end);
-        assert_eq!((extent.start_line, extent.end_line), (end.line, end.line));
-        assert_eq!(extent.start_column, end.column + extra as u32);
-        assert_eq!(extent.end_column, extent.start_column);
-        for token in tokens {
+        check(&fixture.ast, &inventory, source, &lines);
+        assert_eq!(fixture.tokens.last().unwrap()["kind"], "EndOfInput");
+        for token in &fixture.tokens {
             assert!(token["kind"].is_string() && token["flags"].is_string());
-            check(token, &inventory, &source, &lines);
+            check(token, &inventory, source, &lines);
         }
         for error in &fixture.errors {
             assert!(error["id"].is_string() && error["incompleteInput"].is_boolean());
-            check(error, &inventory, &source, &lines);
+            check(error, &inventory, source, &lines);
         }
     }
 }
@@ -243,4 +259,34 @@ fn unexpected_attribute_retains_the_attribute_in_the_error_node() {
     assert_eq!(nested[0]["kind"], "AttributeAst");
     assert_eq!(nested[0]["fields"]["TypeName"]["name"], "Foo");
     assert_eq!(nested[0]["extent"], error["extent"]);
+}
+
+#[test]
+fn recovery_preserves_repeated_and_nested_eof_tokens() {
+    for name in ["incomplete-module", "incomplete-namespace"] {
+        let fixture = read(name);
+        let offsets: Vec<_> = fixture
+            .tokens
+            .iter()
+            .filter(|t| t["kind"] == "EndOfInput")
+            .map(|t| t["extent"]["start"].as_u64().unwrap())
+            .collect();
+        let end = fixture.source.encode_utf16().count() as u64;
+        assert_eq!(offsets, [end + 1, end + 2]);
+    }
+    let fixture = read("incomplete-interpolation");
+    let nested = fixture.tokens[0]["nested"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(nested["kind"], "EndOfInput");
+    assert!(
+        fixture
+            .errors
+            .iter()
+            .any(|e| e["id"] == "MissingEndParenthesisInSubexpression"
+                && e["incompleteInput"] == true
+                && e["extent"] == nested["extent"])
+    );
 }

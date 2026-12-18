@@ -58,7 +58,10 @@ covers all 63 public concrete AST classes, including kinds absent from the sampl
   Type names retain generic arguments and array ranks. Numbers carry a
   CLR type name and invariant text. Dynamic keywords retain their name.
 - Offsets are zero-based UTF-16 code units with an exclusive end.
-  The synthetic `EndOfInput` token can lie one unit beyond the source.
+  The generator and reader consume one leading UTF-8 BOM before measuring
+  offsets. Recovery can emit multiple `EndOfInput` tokens, even inside
+  interpolation. These zero-width tokens can lie one or two units beyond
+  the source. Incomplete-input diagnostics can point there too.
   Token kinds, flags and nested interpolation tokens are recorded exactly.
   Diagnostics retain the ID, extent and `incompleteInput` flag. Machine
   paths and localized messages are excluded.
