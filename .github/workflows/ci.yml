@@ -94,6 +94,7 @@ jobs:
         run: bindgen="$(yq '.workspace.dependencies.wasm-bindgen' Cargo.toml)"; echo "bindgen=${bindgen#=}" >> "${GITHUB_ENV}"
       - uses: taiki-e/install-action@v2
         with: { tool: "wasm-bindgen-cli@${{ env.bindgen }},tombi" }
+      - run: cargo build --locked -p pwsh-ast --target wasm32-unknown-unknown
       - name: dprint plugin end-to-end
         env: { DPRINT_BIN: kprint }
         run: make dprint-e2e

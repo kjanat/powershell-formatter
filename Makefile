@@ -94,7 +94,7 @@ dprint-e2e:
 	crates/dprint-plugin-pwsh/tests/e2e.sh
 
 oracle-test:
-	$(CARGO) nextest run -p pwsh-parser --test ast_oracle
+	$(CARGO) nextest run -p pwsh-ast --test oracle
 	$(CARGO) nextest run -p pwsh-parser --test oracle
 	$(CARGO) nextest run -p pwsh-formatter --test pssa_parity
 

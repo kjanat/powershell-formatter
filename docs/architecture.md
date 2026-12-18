@@ -1,7 +1,7 @@
 # Architecture
 
 ```text
-   pwsh-parser
+   pwsh-parser ◀── pwsh-ast
            ▲
            │
   pwsh-formatter
@@ -36,6 +36,46 @@ tree of delimiter groups (script block / hashtable / paren / subexpression /
 array / bracket), a symmetric open↔close match table, statement boundaries,
 and statement classification. There is deliberately no execution-grade AST:
 the formatter needs nesting and boundaries, not semantics.
+
+## pwsh-ast
+
+The typed tree is a separate consumer of `pwsh-parser`. It reuses the
+lossless token stream (including trivia), byte spans and UTF-16 line index.
+The formatter continues to call the existing `parse` and `tokenize` APIs.
+Neither crate depends on an evaluator. The AST grammar will live above
+the scanner so the parser never needs to depend back on the typed tree.
+
+The [node model](../crates/pwsh-ast/src/model.rs) maps each of the 63
+concrete PowerShell 7.5.2 AST classes to one `Node` variant. Child fields
+hold tree-local IDs. Shared supporting representations include the following.
+
+- `MemberAttributes` stores the common method and property bits. Only
+  properties use `LITERAL`. Boolean accessors such as `IsHidden` derive
+  from these bits. The sole foreach flag is `parallel`.
+- `TypeName` records the source span and full name, including any generic
+  arguments and array suffixes. The model flattens the upstream type-name
+  hierarchy and performs no CLR type resolution.
+- `ConvertExpression.type_constraint` represents both the reference
+  `Type` and its inherited alias `Attribute`, so visitors see it once.
+  A `Clause` pairs a condition with a body for both if and switch.
+- `SyntaxToken` records the reference token kind name and extent for
+  operators. `Constant` carries a type name and invariant value as text.
+  The source span retains the literal spelling.
+
+Construct trees bottom-up with `Builder` until the grammar is available.
+The builder checks span boundaries and single-parent topology. Grammar
+productions are responsible for the kinds allowed in each child role.
+Traversal visits children in field order and collection order. A flat
+arena and explicit worklist keep traversal and destruction off the call
+stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
+walks a constructed function and reports its pipeline commands, arguments
+and enclosing function.
+
+```sh
+cargo run -p pwsh-ast --example commands
+cargo test -p pwsh-ast
+cargo build -p pwsh-ast --target wasm32-unknown-unknown
+```
 
 ## pwsh-formatter
 

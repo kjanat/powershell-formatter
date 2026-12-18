@@ -16,7 +16,7 @@ try {
     }
 
     Write-Host "Checking $($cases.Count) parser inputs"
-    & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-parser --test ast_oracle extended_oracle_audit
+    & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-ast --test oracle extended_oracle_audit
     if ($LASTEXITCODE -ne 0) { throw 'Extended oracle audit failed' }
 } finally {
     [IO.Directory]::Delete($root, $true)

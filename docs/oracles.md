@@ -36,11 +36,12 @@ file as text and calls `Parser.ParseInput` without executing the script.
 The tokenizer and AST generators require the same [PowerShell version](../tests/powershell-oracle/fixtures/VERSION).
 Run these commands from the repository root using the pinned shell for
 the first command (also available as `make ast-oracle`). The Rust test
-reads committed data offline and checks the inventory, field names, diagnostics and UTF-16 coordinates.
+reads committed data offline and checks the inventory against
+`pwsh_ast::NodeKind`, field names, diagnostics and UTF-16 coordinates.
 
 ```sh
 pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1
-cargo test -p pwsh-parser --test ast_oracle
+cargo test -p pwsh-ast --test oracle
 git diff -- tests/powershell-oracle/ast
 ```
 

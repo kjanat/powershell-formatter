@@ -1,5 +1,5 @@
 //! The default tests read checked-in data. Only the explicit audit uses fresh fixtures.
-use pwsh_parser::{LineIndex, Position};
+use pwsh_ast::{LineIndex, NodeKind, Position};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -82,6 +82,19 @@ fn mismatch_identifies_exact_field() {
 
 fn inventory() -> Value {
     serde_json::from_slice(&fs::read(Path::new(ROOT).join("inventory.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn rust_kinds_match_public_inventory() {
+    let inventory = inventory();
+    let names = inventory.as_object().unwrap().keys().collect::<Vec<_>>();
+    let mut rust = NodeKind::ALL
+        .iter()
+        .map(|kind| kind.name())
+        .collect::<Vec<_>>();
+    rust.sort_unstable();
+    assert_eq!(names.len(), 63);
+    assert_eq!(names, rust);
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -194,7 +207,6 @@ fn extended_oracle_audit() {
 
 fn verify_fixtures(root: &Path, audit: bool) {
     let inventory = inventory();
-    assert_eq!(inventory.as_object().unwrap().len(), 63);
     let inputs = stems(root, "inputs", "ps1");
     assert_eq!(inputs, stems(root, "fixtures", "json"));
     if audit {
