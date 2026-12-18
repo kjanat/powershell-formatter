@@ -53,7 +53,7 @@
 		"**/{package-lock.json,Cargo.lock}"
 	],
 	"plugins": [
-		"https://plugins.dprint.dev/json-0.23.0.wasm",
+		"https://plugins.dprint.dev/json-0.28.3.wasm",
 		"https://plugins.dprint.dev/kjanat/json-schema-sort-0.1.2.wasm",
 		"https://plugins.dprint.dev/kjanat/shfmt-1.1.1.wasm",
 		"https://plugins.dprint.dev/kjanat/sortpackagejson-0.2.1.wasm",
