@@ -67,9 +67,16 @@ hold tree-local IDs. Shared supporting representations include the following.
 Construct trees bottom-up with `Builder` until the grammar is available.
 The builder checks span boundaries and single-parent topology. Grammar
 productions are responsible for the kinds allowed in each child role.
-Traversal visits children in field order and collection order. A flat
-arena and explicit worklist keep traversal and destruction off the call
-stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
+`children` exposes every structural edge. `visit` follows PowerShell 7.7.1
+`AstVisitor2` order, skipping data command allowlists and foreach throttle
+limits. `find` tests the start node as PowerShell's `Ast.Find` does and
+searches through base-constructor calls without matching the call itself.
+`Nested::Skip` stops at function definitions, traps and script block
+expressions. It skips their children, including function parameters and
+trap type constraints.
+
+A flat arena and explicit worklist keep traversal and destruction off the
+call stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
 walks a constructed function and reports its pipeline commands, arguments
 and enclosing function.
 

@@ -30,11 +30,19 @@ fn traversal_controls_parentage_and_lossless_positions() {
             },
         )
         .unwrap();
+    let expression = builder
+        .add(
+            Span::new(16, 18),
+            Node::ScriptBlockExpression {
+                script_block: block,
+            },
+        )
+        .unwrap();
     let root = builder
         .add(
             Span::new(0, source.len()),
             Node::ErrorStatement {
-                nested_ast: Some(vec![block, y]),
+                nested_ast: Some(vec![expression, y]),
                 flags: None,
                 conditions: None,
                 bodies: None,
@@ -43,8 +51,11 @@ fn traversal_controls_parentage_and_lossless_positions() {
         )
         .unwrap();
     let tree = builder.finish(root).unwrap();
-    assert_eq!(tree.children(root), &[block, y]);
-    assert_eq!(tree.ancestors(x).collect::<Vec<_>>(), [block, root]);
+    assert_eq!(tree.children(root), &[expression, y]);
+    assert_eq!(
+        tree.ancestors(x).collect::<Vec<_>>(),
+        [block, expression, root]
+    );
     assert_eq!(tree.text(x), "$x");
     assert_eq!(
         tree.positions(x),
@@ -63,6 +74,15 @@ fn traversal_controls_parentage_and_lossless_positions() {
     assert_eq!(tree.find(root, Nested::Enter, is_variable), Some(x));
     assert_eq!(tree.find(root, Nested::Skip, is_variable), Some(y));
     assert_eq!(tree.find(block, Nested::Skip, is_variable), Some(x));
+    assert_eq!(
+        tree.find(expression, Nested::Skip, |_| true),
+        Some(expression)
+    );
+    assert_eq!(
+        tree.find(expression, Nested::Skip, |n| n.kind()
+            == NodeKind::ScriptBlock),
+        None
+    );
     let mut visited = vec![];
     let result = tree.visit(root, Nested::Enter, |id, _| {
         visited.push(id);
@@ -73,7 +93,7 @@ fn traversal_controls_parentage_and_lossless_positions() {
         }
     });
     assert!(result.is_continue());
-    assert_eq!(visited, [root, block, y]);
+    assert_eq!(visited, [root, expression, block, y]);
     visited.clear();
     let result = tree.visit(root, Nested::Enter, |id, _| {
         visited.push(id);
@@ -84,7 +104,7 @@ fn traversal_controls_parentage_and_lossless_positions() {
         }
     });
     assert_eq!(result, ControlFlow::Break(x));
-    assert_eq!(visited, [root, block, x]);
+    assert_eq!(visited, [root, expression, block, x]);
 }
 
 #[test]
@@ -204,6 +224,15 @@ fn class_method_parameters_and_body_share_a_function_definition() -> Result<(), 
     assert_eq!(tree.tokens()[0].kind, TokenKind::Keyword(Keyword::Class));
     assert_eq!(tree.children(member), &[definition]);
     assert_eq!(tree.children(definition), &[parameter, body]);
+    assert_eq!(
+        tree.find(member, Nested::Skip, |n| n.kind() == NodeKind::Parameter),
+        None
+    );
+    assert_eq!(
+        tree.find(definition, Nested::Enter, |n| n.kind()
+            == NodeKind::Parameter),
+        Some(parameter)
+    );
     for child in [parameter, body] {
         assert_eq!(
             tree.ancestors(child).collect::<Vec<_>>(),
@@ -248,7 +277,15 @@ fn blocks_visit_traps_before_statements_even_when_written_last() -> Result<(), B
         let root = builder.add(Span::new(0, source.len()), block)?;
         let tree = builder.finish(root)?;
         assert_eq!(tree.children(root), &[trap, statement]);
-        assert_eq!(tree.find(root, Nested::Enter, |_| true), Some(trap));
+        assert_eq!(tree.find(root, Nested::Enter, |_| true), Some(root));
+        assert_eq!(
+            tree.find(root, Nested::Skip, |n| n.kind() == NodeKind::TrapStatement),
+            Some(trap)
+        );
+        assert_eq!(
+            tree.find(trap, Nested::Skip, |n| n.kind() == NodeKind::StatementBlock),
+            None
+        );
         let mut order = vec![];
         let result = tree.visit(root, Nested::Enter, |id, _| {
             order.push(id);
@@ -258,4 +295,138 @@ fn blocks_visit_traps_before_statements_even_when_written_last() -> Result<(), B
         assert_eq!(order, [root, trap, body, statement]);
     }
     Ok(())
+}
+
+// Give each role a distinct leaf so ordering checks are independent of grammar.
+fn check_roles<const N: usize>(
+    build: impl FnOnce([pwsh_ast::NodeId; N]) -> Node,
+    expected: &[usize],
+) {
+    let mut builder = Builder::new("x".repeat(N));
+    let roles = std::array::from_fn(|i| builder.add(Span::new(i, i + 1), variable("x")).unwrap());
+    let root = builder.add(Span::new(0, N), build(roles)).unwrap();
+    let tree = builder.finish(root).unwrap();
+    assert_eq!(tree.children(root).len(), N);
+    for role in roles {
+        assert_eq!(tree.parent(role), Some(root));
+        assert!(tree.children(root).contains(&role));
+    }
+    let mut order = vec![];
+    let result = tree.visit(root, Nested::Enter, |id, _| {
+        order.push(id);
+        Visit::Continue
+    });
+    assert!(result.is_continue());
+    let expected_ids = std::iter::once(root)
+        .chain(expected.iter().map(|&i| roles[i]))
+        .collect::<Vec<_>>();
+    assert_eq!(order, expected_ids);
+    assert_eq!(
+        tree.find(root, Nested::Enter, |node| node.kind()
+            == NodeKind::VariableExpression),
+        Some(roles[expected[0]])
+    );
+}
+
+#[test]
+fn do_loops_visit_condition_before_body() {
+    check_roles(
+        |[body, condition]| Node::DoWhileStatement {
+            body,
+            condition,
+            label: None,
+        },
+        &[1, 0],
+    );
+    check_roles(
+        |[body, condition]| Node::DoUntilStatement {
+            body,
+            condition,
+            label: None,
+        },
+        &[1, 0],
+    );
+}
+
+#[test]
+fn property_type_precedes_attributes_and_initializer() {
+    check_roles(
+        |[attr, ty, value]| Node::PropertyMember {
+            attributes: vec![attr],
+            property_type: Some(ty),
+            initial_value: Some(value),
+            name: "x".into(),
+            property_attributes: pwsh_ast::MemberAttributes::PUBLIC,
+        },
+        &[1, 0, 2],
+    );
+}
+
+#[test]
+fn data_and_foreach_retain_unvisited_children() {
+    check_roles(
+        |[a, b, body]| Node::DataStatement {
+            commands_allowed: vec![a, b],
+            body,
+            variable: None,
+        },
+        &[2],
+    );
+    check_roles(
+        |[limit, variable, condition, body]| Node::ForEachStatement {
+            throttle_limit: Some(limit),
+            variable,
+            condition,
+            body,
+            label: None,
+            parallel: true,
+        },
+        &[1, 2, 3],
+    );
+    check_roles(
+        |[variable, condition, body]| Node::ForEachStatement {
+            throttle_limit: None,
+            variable,
+            condition,
+            body,
+            label: None,
+            parallel: false,
+        },
+        &[0, 1, 2],
+    );
+}
+
+#[test]
+fn base_constructor_is_visited_but_search_starts_with_receiver() {
+    let mut builder = Builder::new("");
+    let span = Span::new(0, 0);
+    let expression = builder.add(span, variable("this")).unwrap();
+    let member = builder
+        .add(
+            span,
+            Node::StringConstantExpression {
+                value: ".ctor".into(),
+                string_constant_type: pwsh_ast::StringConstantType::BareWord,
+            },
+        )
+        .unwrap();
+    let call = builder
+        .add(
+            span,
+            Node::BaseCtorInvokeMemberExpression {
+                expression,
+                member,
+                arguments: None,
+                generic_type_arguments: None,
+                is_static: false,
+                null_conditional: false,
+            },
+        )
+        .unwrap();
+    let tree = builder.finish(call).unwrap();
+    assert_eq!(
+        tree.visit(call, Nested::Enter, |_, _| Visit::Stop),
+        ControlFlow::Break(call)
+    );
+    assert_eq!(tree.find(call, Nested::Enter, |_| true), Some(expression));
 }

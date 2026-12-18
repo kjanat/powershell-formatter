@@ -164,6 +164,7 @@ impl Ast {
         )
     }
 
+    /// All structural children, including fields PowerShell does not visit.
     pub fn children(&self, id: NodeId) -> &[NodeId] {
         &self.edges[self.entries[id.index()].children.clone()]
     }
@@ -177,8 +178,8 @@ impl Ast {
         std::iter::successors(self.parent(id), |&parent| self.parent(parent))
     }
 
-    /// Visit the start node and its descendants in depth-first pre-order,
-    /// following child fields in declaration order. Return the stopping ID.
+    /// Depth-first pre-order matching PowerShell's AstVisitor2. Return the
+    /// stopping ID. Use [Self::children] to inspect unvisited structural edges.
     pub fn visit(
         &self,
         start: NodeId,
@@ -193,23 +194,42 @@ impl Ast {
                 Visit::Skip => continue,
                 Visit::Continue => {}
             }
-            if nested == Nested::Skip && id != start && node.kind() == NodeKind::ScriptBlock {
+            if nested == Nested::Skip
+                && matches!(
+                    node.kind(),
+                    NodeKind::FunctionDefinition
+                        | NodeKind::TrapStatement
+                        | NodeKind::ScriptBlockExpression
+                )
+            {
                 continue;
             }
-            pending.extend(self.children(id).iter().rev());
+            // These fields have parents but are omitted by InternalVisit in ast.cs.
+            let children = self.children(id);
+            let visited = match node {
+                Node::DataStatement { body, .. } => std::slice::from_ref(body),
+                Node::ForEachStatement {
+                    throttle_limit: Some(_),
+                    ..
+                } => &children[1..],
+                _ => children,
+            };
+            pending.extend(visited.iter().rev());
         }
         ControlFlow::Continue(())
     }
 
-    /// Find a matching descendant in visitor order, excluding the starting node.
+    /// Match PowerShell's Ast.Find, including the starting node.
+    /// AstSearcher inherits the default base-constructor callback, so it
+    /// searches the arguments and receiver without testing the call itself.
     pub fn find(
         &self,
         start: NodeId,
         nested: Nested,
         mut predicate: impl FnMut(&Node) -> bool,
     ) -> Option<NodeId> {
-        self.visit(start, nested, |id, node| {
-            if id != start && predicate(node) {
+        self.visit(start, nested, |_, node| {
+            if node.kind() != NodeKind::BaseCtorInvokeMemberExpression && predicate(node) {
                 Visit::Stop
             } else {
                 Visit::Continue
@@ -219,7 +239,8 @@ impl Ast {
     }
 }
 
-/// Whether to enter descendant script blocks. The block itself is always visited.
+/// PowerShell's searchNestedScriptBlocks option. With [Nested::Skip], visit
+/// functions, traps and script block expressions without entering their children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nested {
     Enter,

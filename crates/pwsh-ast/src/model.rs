@@ -179,8 +179,8 @@ macro_rules! nodes {
 
 nodes! {
     ErrorStatement {
-        flags: Option<Vec<ErrorFlag>>, conditions: Option<Vec<NodeId>>, bodies: Option<Vec<NodeId>>,
-        nested_ast: Option<Vec<NodeId>>,
+        nested_ast: Option<Vec<NodeId>>, flags: Option<Vec<ErrorFlag>>,
+        conditions: Option<Vec<NodeId>>, bodies: Option<Vec<NodeId>>,
     } (kind: Option<SyntaxToken>),
     ErrorExpression { nested_ast: Option<Vec<NodeId>> },
     ScriptBlock {
@@ -200,10 +200,10 @@ nodes! {
     TypeDefinition { attributes: Vec<NodeId>, base_types: Vec<NodeId>, members: Vec<NodeId> } (
         name: String, type_attributes: TypeAttributes,
     ),
-    UsingStatement { name: Option<NodeId>, alias: Option<NodeId>, module_specification: Option<NodeId> } (
+    UsingStatement { name: Option<NodeId>, module_specification: Option<NodeId>, alias: Option<NodeId> } (
         using_kind: UsingKind,
     ),
-    PropertyMember { attributes: Vec<NodeId>, property_type: Option<NodeId>, initial_value: Option<NodeId> } (
+    PropertyMember { property_type: Option<NodeId>, attributes: Vec<NodeId>, initial_value: Option<NodeId> } (
         name: String, property_attributes: MemberAttributes,
     ),
     FunctionMember {
@@ -220,8 +220,8 @@ nodes! {
     ForStatement {
         initializer: Option<NodeId>, condition: Option<NodeId>, iterator: Option<NodeId>, body: NodeId,
     } (label: Option<String>),
-    DoWhileStatement { body: NodeId, condition: NodeId } (label: Option<String>),
-    DoUntilStatement { body: NodeId, condition: NodeId } (label: Option<String>),
+    DoWhileStatement { condition: NodeId, body: NodeId } (label: Option<String>),
+    DoUntilStatement { condition: NodeId, body: NodeId } (label: Option<String>),
     WhileStatement { condition: NodeId, body: NodeId } (label: Option<String>),
     SwitchStatement { condition: NodeId, clauses: Vec<Clause>, default: Option<NodeId> } (
         label: Option<String>, flags: SwitchFlags,
