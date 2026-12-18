@@ -80,7 +80,7 @@ fn inventory() -> Value {
     serde_json::from_slice(&fs::read(Path::new(ROOT).join("inventory.json")).unwrap()).unwrap()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Extent {
     start: usize,
@@ -93,6 +93,10 @@ struct Extent {
 
 impl Extent {
     fn verify(&self, source: &str, lines: &LineIndex) {
+        // PowerShell uses an all-zero sentinel for implicit nodes without source.
+        if self == &Self::default() {
+            return;
+        }
         assert!(self.start <= self.end);
         for (offset, line, column) in [
             (self.start, self.start_line, self.start_column),
@@ -160,10 +164,19 @@ fn offline_fixtures_match_inputs_fields_and_utf16_positions() {
         assert_eq!(fixture.ast["kind"], "ScriptBlockAst");
         check(&fixture.ast, &inventory, &source, &lines);
         let (eof, tokens) = fixture.tokens.split_last().unwrap();
-        // PowerShell places this synthetic token one code unit beyond the input.
         assert_eq!(eof["kind"], "EndOfInput");
-        assert_eq!(eof["extent"]["start"], source.encode_utf16().count() + 1);
-        assert_eq!(eof["extent"]["end"], eof["extent"]["start"]);
+        // The tokenizer can read past EOF twice, e.g. for comment-only input.
+        let extent = Extent::deserialize(&eof["extent"]).unwrap();
+        let end = lines.position(&source, source.len());
+        let extra = extent
+            .start
+            .checked_sub(source.encode_utf16().count())
+            .unwrap();
+        assert!(matches!(extra, 1 | 2), "{name}");
+        assert_eq!(extent.start, extent.end);
+        assert_eq!((extent.start_line, extent.end_line), (end.line, end.line));
+        assert_eq!(extent.start_column, end.column + extra as u32);
+        assert_eq!(extent.end_column, extent.start_column);
         for token in tokens {
             assert!(token["kind"].is_string() && token["flags"].is_string());
             check(token, &inventory, &source, &lines);
