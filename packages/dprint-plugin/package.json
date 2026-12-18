@@ -44,10 +44,10 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"devDependencies": {
-		"@dprint/formatter": "^0.5.1",
-		"@types/node": "^26.2.0",
-		"runner-run": "^0.25.1",
-		"typescript": "^7.0.2"
+		"@dprint/formatter": "^0.6.0",
+		"@types/node": "^26.6.12",
+		"runner-run": "^0.28.0",
+		"typescript": "^7.1.2"
 	},
 	"engines": {
 		"node": ">=18.19"

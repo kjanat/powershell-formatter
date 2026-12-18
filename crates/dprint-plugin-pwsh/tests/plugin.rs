@@ -3,6 +3,7 @@
 //! lives in `tests/e2e.sh`.
 
 use dprint_core::configuration::{ConfigKeyMap, ConfigKeyValue, GlobalConfiguration};
+use dprint_core::formatting::ArenaPool;
 use dprint_core::plugins::{
     FileMatchingInfo, NullCancellationToken, SyncFormatRequest, SyncPluginHandler,
 };
@@ -30,6 +31,7 @@ fn format_text(config_entries: &[(&str, ConfigKeyValue)], source: &str) -> Optio
                 file_bytes: source.as_bytes().to_vec(),
                 config: &resolved.config,
                 range: None,
+                arena_pool: &ArenaPool::new(),
                 token: &token,
             },
             |_| Ok(None),
@@ -113,6 +115,7 @@ fn invalid_utf8_is_an_error_not_a_panic() {
             file_bytes: vec![0xFF, 0xFE, 0x00],
             config: &resolved.config,
             range: None,
+            arena_pool: &ArenaPool::new(),
             token: &token,
         },
         |_| Ok(None),
@@ -132,6 +135,7 @@ fn malformed_powershell_is_an_error_with_location() {
             file_bytes: b"function f {\n 'x'\n".to_vec(),
             config: &resolved.config,
             range: None,
+            arena_pool: &ArenaPool::new(),
             token: &token,
         },
         |_| Ok(None),
