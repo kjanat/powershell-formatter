@@ -8,5 +8,7 @@ mod model;
 mod tree;
 
 pub use model::*;
-pub use pwsh_parser::{LineIndex, Position, Span, Token};
+pub use pwsh_parser::{
+    Keyword, LineIndex, OperatorKind, Position, Span, Token, TokenFlags, TokenKind,
+};
 pub use tree::*;

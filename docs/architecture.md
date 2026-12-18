@@ -49,6 +49,8 @@ The [node model](../crates/pwsh-ast/src/model.rs) maps each of the 63
 concrete PowerShell 7.7.1 AST classes to one `Node` variant. Child fields
 hold tree-local IDs. Shared supporting representations include the following.
 
+- `FunctionMember.definition` points to a `FunctionDefinition`. The definition
+  owns the parameters and body, preserving the parent chain of class methods.
 - `MemberAttributes` stores the common method and property bits. Only
   properties use `LITERAL`. Boolean accessors such as `IsHidden` derive
   from these bits. The sole foreach flag is `parallel`.

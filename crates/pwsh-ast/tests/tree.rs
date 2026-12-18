@@ -147,3 +147,68 @@ fn deep_build_walk_and_drop_on_small_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn class_method_parameters_and_body_share_a_function_definition() -> Result<(), BuildError> {
+    use pwsh_ast::{Keyword, MemberAttributes, TokenKind};
+
+    // PowerShell 7.7.1 reports the same extent for the member and definition.
+    let mut builder = Builder::new("class C { M($p) {} }");
+    let parameter_span = Span::new(12, 14);
+    let name = builder.add(parameter_span, variable("p"))?;
+    let parameter = builder.add(
+        parameter_span,
+        Node::Parameter {
+            attributes: vec![],
+            name,
+            default_value: None,
+        },
+    )?;
+    let body = builder.add(
+        Span::new(16, 18),
+        Node::ScriptBlock {
+            using_statements: vec![],
+            attributes: vec![],
+            param_block: None,
+            dynamic_param_block: None,
+            begin_block: None,
+            process_block: None,
+            end_block: None,
+            clean_block: None,
+            requirements: None,
+        },
+    )?;
+    let method = Span::new(10, 18);
+    let definition = builder.add(
+        method,
+        Node::FunctionDefinition {
+            name: "M".into(),
+            parameters: Some(vec![parameter]),
+            body,
+            is_filter: false,
+            is_workflow: false,
+        },
+    )?;
+    let member = builder.add(
+        method,
+        Node::FunctionMember {
+            attributes: vec![],
+            return_type: None,
+            definition,
+            name: "M".into(),
+            method_attributes: MemberAttributes::PUBLIC,
+            is_constructor: false,
+        },
+    )?;
+    let tree = builder.finish(member)?;
+    assert_eq!(tree.tokens()[0].kind, TokenKind::Keyword(Keyword::Class));
+    assert_eq!(tree.children(member), &[definition]);
+    assert_eq!(tree.children(definition), &[parameter, body]);
+    for child in [parameter, body] {
+        assert_eq!(
+            tree.ancestors(child).collect::<Vec<_>>(),
+            [definition, member]
+        );
+    }
+    Ok(())
+}

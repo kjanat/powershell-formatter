@@ -207,7 +207,7 @@ nodes! {
         name: String, property_attributes: MemberAttributes,
     ),
     FunctionMember {
-        attributes: Vec<NodeId>, return_type: Option<NodeId>, parameters: Vec<NodeId>, body: NodeId,
+        attributes: Vec<NodeId>, return_type: Option<NodeId>, definition: NodeId,
     } (name: String, method_attributes: MemberAttributes, is_constructor: bool),
     FunctionDefinition { parameters: Option<Vec<NodeId>>, body: NodeId } (
         name: String, is_filter: bool, is_workflow: bool,
