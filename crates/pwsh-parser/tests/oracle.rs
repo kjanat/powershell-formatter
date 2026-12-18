@@ -6,9 +6,12 @@
 //! `(category, text)` sequences must match, which pins token boundaries and
 //! classifications simultaneously.
 
-use pwsh_parser::{OperatorKind, TokenKind, tokenize};
+#[path = "../../../tests/powershell-oracle/token_categories.rs"]
+mod token_categories;
+use pwsh_parser::tokenize;
 use serde::Deserialize;
 use std::path::PathBuf;
+use token_categories::normalize;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -25,44 +28,6 @@ struct OracleToken {
 
 fn oracle_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/powershell-oracle")
-}
-
-/// Normalize a Rust-side token to the oracle categories, or None to skip.
-fn normalize(kind: TokenKind) -> Option<&'static str> {
-    Some(match kind {
-        TokenKind::Whitespace | TokenKind::Newline => return None,
-        TokenKind::LineComment | TokenKind::BlockComment => "comment",
-        TokenKind::StringLiteral => "string1",
-        TokenKind::StringExpandable => "string2",
-        TokenKind::HereStringLiteral => "herestring1",
-        TokenKind::HereStringExpandable => "herestring2",
-        TokenKind::Variable => "variable",
-        TokenKind::SplattedVariable => "splat",
-        TokenKind::Number => "number",
-        TokenKind::Parameter => "parameter",
-        TokenKind::Identifier | TokenKind::Generic | TokenKind::RawArgument => "word",
-        TokenKind::Keyword(_) => "keyword",
-        TokenKind::Label => "label",
-        // `--%` lexes as a Generic token in PowerShell.
-        TokenKind::Operator(OperatorKind::StopParsing) => "word",
-        TokenKind::Operator(_) => "op",
-        TokenKind::LCurly => "lcurly",
-        TokenKind::RCurly => "rcurly",
-        TokenKind::AtCurly => "atcurly",
-        TokenKind::LParen => "lparen",
-        TokenKind::RParen => "rparen",
-        TokenKind::AtParen => "atparen",
-        TokenKind::DollarParen => "dollarparen",
-        TokenKind::LBracket => "lbracket",
-        TokenKind::RBracket => "rbracket",
-        TokenKind::Comma => "comma",
-        TokenKind::Semicolon => "semi",
-        TokenKind::Pipe => "pipe",
-        TokenKind::AndAnd => "andand",
-        TokenKind::OrOr => "oror",
-        TokenKind::Unknown => "unknown",
-        _ => "op",
-    })
 }
 
 fn compare_file(name: &str) {

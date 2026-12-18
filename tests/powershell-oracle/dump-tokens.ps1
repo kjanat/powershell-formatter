@@ -13,7 +13,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Path,
-    [string] $OutPath
+    [string] $OutPath,
+    [switch] $IncludeOffsets
 )
 
 Set-StrictMode -Version 3
@@ -75,7 +76,12 @@ function Normalize([System.Management.Automation.Language.Token] $t) {
 $stream = foreach ($t in $tokens) {
     $cat = Normalize $t
     if ($null -ne $cat) {
-        [pscustomobject]@{ k = $cat; t = $t.Text }
+        $item = [ordered]@{ k = $cat; t = $t.Text }
+        if ($IncludeOffsets) {
+            $item.start = $t.Extent.StartOffset
+            $item.end = $t.Extent.EndOffset
+        }
+        [pscustomobject]$item
     }
 }
 

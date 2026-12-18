@@ -167,13 +167,42 @@ and preserve integer digits above JavaScript's safe integer range.
 
 ## Executable invariants
 
-| Property | Evidence and scope |
-| --- | --- |
-| Lossless scanner and coordinates | `pwsh-formatter/tests/properties.rs` reconstructs bounded arbitrary UTF-8 input from contiguous spans and checks every character boundary against UTF-16. CRLF has no separate editor position between its two code units. |
-| Deterministic formatting | The same tests compare complete results including diagnostics, preserve declined input and require a stable second pass on success. |
-| Tree integrity | `pwsh-ast/src/audit.rs` compares parents and ordered identities against live traces. `pwsh-ast/tests/tree.rs` exercises rollback, skipping, early exit and deep traversal and drop on a small stack. |
-| Syntax and recovery | `pwsh-formatter/tests/differential.rs` compares PowerShell projections before and after default formatting on valid and incomplete inputs. It removes source extents and error positions while retaining child order, scalar fields, error IDs and incomplete-input flags. |
+- **Lossless scanner and coordinates** — `pwsh-formatter/tests/properties.rs`
+  reconstructs bounded arbitrary UTF-8 input from contiguous spans and checks every
+  character boundary against UTF-16. CRLF has no separate editor position between
+  its two code units.
+- **Deterministic formatting** — The same tests compare complete results including
+  diagnostics, preserve declined input and require a stable second pass on success.
+- **Tree integrity** — `pwsh-ast/src/audit.rs` compares parents and ordered
+  identities against live traces. `pwsh-ast/tests/tree.rs` exercises rollback,
+  skipping, early exit and deep traversal and drop on a small stack.
+- **Syntax and recovery** — `pwsh-formatter/tests/differential.rs` compares
+  PowerShell projections before and after default formatting on valid and incomplete
+  inputs. It removes source extents and error positions while retaining child order,
+  scalar fields, error IDs and incomplete-input flags.
 
 Run `make rust-check` for offline properties and `make oracle-audit` for
 live comparisons. These bounded tests give evidence for exercised cases.
 Full Rust grammar equivalence remains part of #24.
+
+## Replaying a differential failure
+
+The fixed CI budget is 96 programs with seed 771. The generator expands
+expressions to depths 1–3 inside assignments, commands, pipelines, conditionals
+and arrays. It also emits incomplete input and verifies the reference parser
+reports errors on those cases. The checker compares normalized token categories,
+text and UTF-16 boundaries before checking formatting and recovery. No generated
+program is executed.
+
+Run `PWSH_CASE_SEED=771 make oracle-audit` from Bash to reproduce that run.
+A failure prints its seed, case index, original source, mismatch and a reduced
+source. Reduction tries up to 128 deletions at Unicode scalar boundaries and
+keeps only candidates in the same failure class. This bounds work without
+guaranteeing a globally minimal example. The live negative control introduces
+a token category mismatch and requires reduction to `42`.
+
+Recheck the reduced input, save its exact bytes under
+`tests/powershell-oracle/inputs/` for scanner failures or `ast/inputs/` for
+structure and diagnostic failures, then run `make oracles`. Inspect the JSON
+diff and add a focused assertion for the behavior. Run `make oracle-test`
+and `make oracle-audit` before committing the input, expectation and test.
