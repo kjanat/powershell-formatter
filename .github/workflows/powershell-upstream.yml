@@ -21,13 +21,13 @@ jobs:
           pin="v$(cat tests/powershell-oracle/fixtures/VERSION)"
           upstream=$(gh api repos/PowerShell/PowerShell/commits/master --jq .sha)
           echo "Comparing ${pin} to ${upstream}"
-          echo "[PowerShell ${pin} vs master ($upstream)](https://github.com/PowerShell/PowerShell/compare/${pin}...${upstream})" >>"${GITHUB_STEP_SUMMARY}"
+          echo "[PowerShell ${pin} vs master (${upstream})](https://github.com/PowerShell/PowerShell/compare/${pin}...${upstream})" >>"${GITHUB_STEP_SUMMARY}"
           cd "${RUNNER_TEMP}"
           for ref in "${pin}" "${upstream}"; do
             mkdir "${ref}"
             for file in Parser.cs ast.cs tokenizer.cs; do
               curl --fail --silent --show-error --retry 3 \
-                "https://raw.githubusercontent.com/PowerShell/PowerShell/$ref/src/System.Management.Automation/engine/parser/${file}" \
+                "https://raw.githubusercontent.com/PowerShell/PowerShell/${ref}/src/System.Management.Automation/engine/parser/${file}" \
                 -o "${ref}/${file}"
             done
           done
