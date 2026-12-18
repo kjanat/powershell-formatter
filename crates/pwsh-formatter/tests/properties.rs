@@ -4,7 +4,7 @@
 
 use proptest::prelude::*;
 use pwsh_formatter::{FormatOptions, format};
-use pwsh_parser::tokenize;
+use pwsh_parser::{LineIndex, tokenize};
 
 /// Generator for PowerShell-ish token soup that exercises the lexer's modes.
 fn ps_fragment() -> impl Strategy<Value = String> {
@@ -73,6 +73,16 @@ proptest! {
     #[test]
     fn tokenize_never_panics_and_is_lossless(src in "(?s).{0,400}") {
         let out = tokenize(&src);
+        let lines = LineIndex::new(&src);
+        for offset in src.char_indices().map(|(i, _)| i).chain([src.len()]) {
+            // The interior of CRLF has no separate editor position.
+            if src[..offset].ends_with('\r') && src[offset..].starts_with('\n') {
+                continue;
+            }
+            prop_assert_eq!(lines.offset(&src, lines.position(&src, offset)), offset);
+        }
+        let rebuilt: String = out.tokens.iter().map(|t| t.text(&src)).collect();
+        prop_assert_eq!(&rebuilt, &src);
         let mut prev = 0;
         for t in &out.tokens {
             prop_assert_eq!(t.span.start, prev);
@@ -88,7 +98,7 @@ proptest! {
         let opts = FormatOptions::default();
         let once = format(&src, &opts);
         let again = format(&src, &opts);
-        prop_assert_eq!(&once.text, &again.text);
+        prop_assert_eq!(&once, &again);
         if once.formatted {
             let twice = format(&once.text, &opts);
             prop_assert_eq!(&once.text, &twice.text, "src: {:?}", src);

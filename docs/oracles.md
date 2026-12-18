@@ -164,3 +164,16 @@ SHA-256 hashes against the checkout. CI runs this on Linux, macOS and Windows.
 Use the normal generation commands to review an intentional change first.
 The offline tests reject missing nullable fields and incorrect coordinates
 and preserve integer digits above JavaScript's safe integer range.
+
+## Executable invariants
+
+| Property | Evidence and scope |
+| --- | --- |
+| Lossless scanner and coordinates | `pwsh-formatter/tests/properties.rs` reconstructs bounded arbitrary UTF-8 input from contiguous spans and checks every character boundary against UTF-16. CRLF has no separate editor position between its two code units. |
+| Deterministic formatting | The same tests compare complete results including diagnostics, preserve declined input and require a stable second pass on success. |
+| Tree integrity | `pwsh-ast/src/audit.rs` compares parents and ordered identities against live traces. `pwsh-ast/tests/tree.rs` exercises rollback, skipping, early exit and deep traversal and drop on a small stack. |
+| Syntax and recovery | `pwsh-formatter/tests/differential.rs` compares PowerShell projections before and after default formatting on valid and incomplete inputs. It removes source extents and error positions while retaining child order, scalar fields, error IDs and incomplete-input flags. |
+
+Run `make rust-check` for offline properties and `make oracle-audit` for
+live comparisons. These bounded tests give evidence for exercised cases.
+Full Rust grammar equivalence remains part of #24.

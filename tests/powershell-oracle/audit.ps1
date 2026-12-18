@@ -41,6 +41,9 @@ try {
     Write-Host "Checking $($trees.Count) PowerShell visitor and search traces"
     & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-ast --lib traversal_oracle_audit
     if ($LASTEXITCODE -ne 0) { throw 'Traversal oracle audit failed' }
+
+    & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-formatter --test differential
+    if ($LASTEXITCODE -ne 0) { throw 'Formatter differential audit failed' }
 } finally {
     [IO.Directory]::Delete($root, $true)
 }
