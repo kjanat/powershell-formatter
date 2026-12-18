@@ -21,7 +21,7 @@ jobs:
     outputs:
       full: ${{ steps.paths.outputs.full }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with: { persist-credentials: false, fetch-depth: 2 }
       - id: paths
@@ -52,11 +52,11 @@ jobs:
         os: ${{ github.event.repository.visibility == 'public' && fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') || fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy,rustfmt" }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with: { tool: "cargo-nextest,tombi" }
       - uses: kjanat/kprint@action/v1/check
@@ -69,10 +69,10 @@ jobs:
     name: schema drift
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@v2
       - run: make schema-check
 
   wasm:
@@ -81,12 +81,12 @@ jobs:
     name: wasm builds + dprint e2e + node package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: wasm32-unknown-unknown }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - uses: kjanat/kprint@action/v1/install
@@ -134,10 +134,10 @@ jobs:
     runs-on: ubuntu-latest
     env: { target: "${{ matrix.target }}", seconds: "${{ matrix.seconds }}" }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@v2
         with: { workspaces: ".\nfuzz" }
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-fuzz }
@@ -171,13 +171,13 @@ jobs:
     name: PowerShell + PSScriptAnalyzer oracles
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-nextest }
-      - uses: kjanat/mise-action@f60f3913dadcd73bd6bc07982ece93d705bf74bc # v6
+      - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
       - name: Install the pinned PSScriptAnalyzer
         shell: pwsh
