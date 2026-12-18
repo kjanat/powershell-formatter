@@ -103,7 +103,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: wasm32-unknown-unknown }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version-file: .node-version }
+        with: { node-version-file: .node-version, package-manager-cache: false }
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - uses: kjanat/kprint@action/v1/install
       - name: Get wasm-bindgen-cli version
@@ -202,7 +202,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version-file: .node-version, registry-url: https://registry.npmjs.org }
+        with: { node-version-file: .node-version, package-manager-cache: false, registry-url: https://registry.npmjs.org }
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - uses: actions/download-artifact@v8
         with: { name: npm-tarballs, path: npm-tarballs }
@@ -238,7 +238,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version-file: .node-version }
+        with: { node-version-file: .node-version, package-manager-cache: false }
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - uses: actions/download-artifact@v8
         with: { name: jsr-assets, path: packages }
