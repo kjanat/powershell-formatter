@@ -8,7 +8,7 @@ endif
 .DEFAULT_GOAL := check
 
 CARGO ?= cargo
-DPRINT ?= $(shell command -v dprint >/dev/null 2>&1 && printf dprint || printf 'npx -y dprint')
+KPRINT ?= $(shell command -v kprint >/dev/null 2>&1 && printf kprint || printf '$(NPM) exec --yes --package=@kprint/kprint -- kprint')
 JSR ?= $(shell command -v jsr >/dev/null 2>&1 && printf jsr || printf 'npx -y jsr')
 JSR_PACKAGES := packages/formatter packages/dprint-plugin
 NPM ?= npm
@@ -30,10 +30,10 @@ FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 	build test check ci pack release clean
 
 fmt:
-	$(DPRINT) fmt
+	$(KPRINT) fmt
 
 fmt-check:
-	$(DPRINT) check
+	$(KPRINT) check
 
 lint:
 	$(CARGO) lint
