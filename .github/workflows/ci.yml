@@ -5,7 +5,6 @@ on:
     branches: [master]
     paths-ignore: ["**/*.md", "**/LICENSE", "docs/**", .coderabbit.yaml, .editorconfig]
   pull_request:
-    paths-ignore: ["**/*.md", "**/LICENSE", "docs/**", .coderabbit.yaml, .editorconfig]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -16,7 +15,36 @@ env: { CARGO_TERM_COLOR: always }
 defaults: { run: { shell: bash } }
 
 jobs:
+  changes:
+    name: Classify CI changes
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.paths.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with: { persist-credentials: false, fetch-depth: 2 }
+      - id: paths
+        shell: pwsh
+        env: { EVENT_NAME: "${{ github.event_name }}" }
+        run: |
+          $full = "true"
+          if ($env:EVENT_NAME -eq "pull_request") {
+            git diff --quiet --no-renames "HEAD^1" HEAD -- . `
+              ':(exclude,glob)**/*.md' ':(exclude,glob)**/LICENSE' `
+              ':(exclude,glob)docs/**' ':(exclude,top).coderabbit.yaml' ':(exclude,top).editorconfig'
+            switch ($LASTEXITCODE) {
+              0 { $full = "false" }
+              1 { }
+              default { exit $LASTEXITCODE }
+            }
+          }
+          "full=$full" >> $env:GITHUB_OUTPUT
+          exit 0
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -36,6 +64,8 @@ jobs:
       - run: make rust-test
 
   schema-drift:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     name: schema drift
     runs-on: ubuntu-latest
     steps:
@@ -46,6 +76,8 @@ jobs:
       - run: make schema-check
 
   wasm:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     name: wasm builds + dprint e2e + node package
     runs-on: ubuntu-latest
     steps:
@@ -88,6 +120,8 @@ jobs:
           done
 
   fuzz-smoke:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     name: fuzz smoke (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -132,6 +166,8 @@ jobs:
           echo "::endgroup::"
 
   powershell-oracles:
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     name: PowerShell + PSScriptAnalyzer oracles
     runs-on: ubuntu-latest
     steps:
@@ -158,3 +194,27 @@ jobs:
           git diff --exit-code --stat -- \
             tests/powershell-oracle/fixtures tests/pssa-parity/expected \
             ':(exclude)tests/powershell-oracle/fixtures/VERSION'
+
+  required:
+    name: CI required
+    if: always() && github.event_name == 'pull_request'
+    needs: [changes, rust, schema-drift, wasm, fuzz-smoke, powershell-oracles]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the expected CI jobs completed
+        shell: pwsh
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          $jobs = $env:JOBS | ConvertFrom-Json -AsHashtable
+          if ($jobs.changes.result -ne "success") { throw "Could not classify PR changes." }
+          $expected = switch ($jobs.changes.outputs.full) {
+            "true" { "success" }
+            "false" { "skipped" }
+            default { throw "Invalid CI change classification." }
+          }
+          foreach ($job in $jobs.Keys) {
+            if ($job -ne "changes" -and $jobs[$job].result -ne $expected) {
+              throw "${job}: expected $expected, got $($jobs[$job].result)."
+            }
+          }
