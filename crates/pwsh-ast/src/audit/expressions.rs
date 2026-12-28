@@ -11,7 +11,13 @@ const ROOT: &str = concat!(
 
 pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
-    if !name.starts_with("expr-") && !matches!(name, "arithmetic" | "precision" | "argument") {
+    if !name.starts_with("expr-")
+        && !name.starts_with("pipeline-")
+        && !matches!(
+            name,
+            "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
+        )
+    {
         return None;
     }
     let file = Path::new(ROOT).join(format!("{name}.json"));
@@ -89,6 +95,30 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             pipeline_elements,
             background,
         } => json!({"PipelineElements":list(pipeline_elements),"Background":background}),
+        PipelineChain {
+            lhs_pipeline_chain,
+            rhs_pipeline,
+            operator,
+            background,
+        } => json!({"LhsPipelineChain":child(lhs_pipeline_chain),"RhsPipeline":child(rhs_pipeline),
+                "Operator":operator.kind,"Background":background}),
+        CommandParameter {
+            argument,
+            parameter_name,
+            error_position,
+        } => json!({"ParameterName":parameter_name,"Argument":argument.as_ref().map(child),
+                "ErrorPosition":extent(tree,*error_position)}),
+        FileRedirection {
+            location,
+            from_stream,
+            append,
+        } => {
+            json!({"FromStream":format!("{from_stream:?}"),"Location":child(location),"Append":append})
+        }
+        MergingRedirection {
+            from_stream,
+            to_stream,
+        } => json!({"FromStream":format!("{from_stream:?}"),"ToStream":format!("{to_stream:?}")}),
         CommandExpression {
             expression,
             redirections,
@@ -188,13 +218,17 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         }
         ErrorExpression { nested_ast } => json!({"NestedAst":nested_ast.as_ref().map(list)}),
         ErrorStatement {
-            kind: None,
+            kind,
             flags: None,
             bodies,
             conditions,
             nested_ast,
         } => {
-            json!({"Kind":null,"Flags":null,"Bodies":bodies.as_ref().map(list),
+            let token = kind.as_ref().map(|t| {
+                assert!(matches!(t.kind.as_str(), "AndAnd" | "OrOr"));
+                json!({"kind":t.kind,"extent":extent(tree,t.extent),"flags":"ParseModeInvariant","nested":null})
+            });
+            json!({"Kind":token,"Flags":null,"Bodies":bodies.as_ref().map(list),
                 "Conditions":conditions.as_ref().map(list),"NestedAst":nested_ast.as_ref().map(list)})
         }
         other => panic!("unmapped expression node: {other:?}"),

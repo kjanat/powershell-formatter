@@ -106,6 +106,13 @@ impl<'src> Cursor<'src> {
         }
     }
 
+    /// A `--%` consumed as a filename or parameter value is an ordinary
+    /// word. Cancel the pending verbatim tail before reading the next word.
+    pub fn cancel_verbatim(&mut self) {
+        self.discard_lookahead();
+        self.lexer.verbatim = false;
+    }
+
     fn scan(&mut self) -> Option<Token> {
         while self.lexer.pos < self.lexer.src.len() {
             self.lexer.step();

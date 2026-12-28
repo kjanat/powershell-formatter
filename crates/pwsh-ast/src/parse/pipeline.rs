@@ -1,0 +1,224 @@
+//! Assignments enclose the entire right-hand statement. Pipelines bind
+//! tighter than && and ||, which group left to right at the same precedence.
+use super::{K, Mode, Node, NodeId, Op, Parser, Span, Token};
+use crate::{Keyword, OperatorKind};
+
+impl Parser<'_> {
+    pub(super) fn statement(&mut self, rhs: bool) -> NodeId {
+        let at = self.input.position();
+        if rhs {
+            self.newlines();
+        }
+        self.try_statement(rhs).unwrap_or_else(|| {
+            let span = self.missing("ExpectedValueExpression", at);
+            self.error_statement(span, None, None)
+        })
+    }
+
+    pub(super) fn try_statement(&mut self, rhs: bool) -> Option<NodeId> {
+        self.input.set_mode(Mode::StatementStart);
+        if self.kind() == Some(K::Keyword(Keyword::If)) {
+            return Some(self.nested(Self::if_statement));
+        }
+        let mark = self.checkpoint();
+        let mut first = self.stage_expression();
+        if let Some(left) = first
+            && let Some(t) = self.take(K::Operator(OperatorKind::Assignment))
+        {
+            self.check_target(left, t.operator(self.source) == Some(Op::Equals), false);
+            let right = self.nested(|p| p.statement(true));
+            return Some(self.add(
+                self.span(left).join(&self.span(right)),
+                Node::AssignmentStatement {
+                    left,
+                    right,
+                    operator: self.syntax(t),
+                    error_position: t.span,
+                },
+            ));
+        }
+
+        let mut chain: Option<(NodeId, Token)> = None;
+        loop {
+            let start = self.input.peek();
+            let pipeline_elements = self.pipeline_elements(first.take());
+            if pipeline_elements.is_empty() {
+                let (lhs, op) = chain?;
+                if let Some(t) = start {
+                    if t.kind != K::Operator(OperatorKind::Invocation) {
+                        self.error("EmptyPipelineChainElement", op.span.join(&t.span));
+                    }
+                    let span = self.span(lhs).join(&op.span);
+                    return Some(self.error_statement(span, Some(op), Some(lhs)));
+                }
+                return Some(lhs);
+            }
+            let span = self.range(&pipeline_elements);
+            let background = self.operator() == Some(Op::Ampersand);
+            if background {
+                self.input.advance();
+                if matches!(self.kind(), Some(K::AndAnd | K::OrOr)) {
+                    let end = self.input.advance().unwrap().span;
+                    let start = chain.map_or(span, |(lhs, _)| self.span(lhs));
+                    self.error("BackgroundOperatorInPipelineChain", end);
+                    self.rewind(mark);
+                    return Some(self.error_statement(start.join(&end), None, None));
+                }
+            }
+            let next = if matches!(self.kind(), Some(K::AndAnd | K::OrOr)) {
+                let op = self.input.advance().unwrap();
+                self.newlines();
+                if self.kind().is_none() {
+                    self.missing("EmptyPipelineChainElement", op.span.end);
+                    None
+                } else {
+                    Some(op)
+                }
+            } else {
+                None
+            };
+            // Assignment RHSs omit the wrapper only for a lone foreground
+            // expression. A command, chain or background job retains it.
+            if rhs
+                && !background
+                && next.is_none()
+                && chain.is_none()
+                && pipeline_elements.len() == 1
+                && matches!(
+                    self.tree.node(pipeline_elements[0]),
+                    Node::CommandExpression { .. }
+                )
+            {
+                return Some(pipeline_elements[0]);
+            }
+            let pipeline = self.add(
+                span,
+                Node::Pipeline {
+                    pipeline_elements,
+                    background: background && chain.is_none(),
+                },
+            );
+            let lhs = match chain {
+                Some((lhs_pipeline_chain, op)) => self.add(
+                    self.span(lhs_pipeline_chain).join(&span),
+                    Node::PipelineChain {
+                        lhs_pipeline_chain,
+                        rhs_pipeline: pipeline,
+                        operator: self.syntax(op),
+                        background,
+                    },
+                ),
+                None => pipeline,
+            };
+            let Some(op) = next else { return Some(lhs) };
+            chain = Some((lhs, op));
+            first = self.stage_expression();
+        }
+    }
+
+    fn stage_expression(&mut self) -> Option<NodeId> {
+        self.input.set_mode(Mode::StatementStart);
+        (self.can_start_operand() || self.kind() == Some(K::Comma)).then(|| self.expression(true))
+    }
+
+    fn pipeline_elements(&mut self, mut expression: Option<NodeId>) -> Vec<NodeId> {
+        let mut elements = Vec::new();
+        let mut pipe: Option<Token> = None;
+        loop {
+            if let Some(expr) = expression.take() {
+                if !elements.is_empty() {
+                    self.error("ExpressionsMustBeFirstInPipeline", self.span(expr));
+                }
+                let mut redirections = Vec::new();
+                let mut span = self.span(expr);
+                while self.kind() == Some(K::Operator(OperatorKind::Redirection)) {
+                    let input = self.operator() == Some(Op::RedirectInStd);
+                    self.redirection(&mut redirections);
+                    span.end = if input {
+                        self.span(expr).end
+                    } else {
+                        self.input.position()
+                    };
+                }
+                elements.push(self.add(
+                    span,
+                    Node::CommandExpression {
+                        expression: expr,
+                        redirections,
+                    },
+                ));
+            } else if let Some(command) = self.command() {
+                elements.push(command);
+            } else if let Some(previous) = pipe
+                && (!elements.is_empty() || self.kind() == Some(K::Pipe))
+            {
+                self.missing("EmptyPipeElement", previous.span.end);
+            }
+            let Some(next) = self.continuation() else {
+                break;
+            };
+            if elements.is_empty() && pipe.is_none() {
+                let incomplete_input = self.input.peek().is_none();
+                self.errors.push(super::ParseError {
+                    id: "EmptyPipeElement",
+                    span: next.span,
+                    incomplete_input,
+                });
+            }
+            self.newlines();
+            if self.kind().is_none() {
+                self.missing("EmptyPipeElement", next.span.end);
+                break;
+            }
+            pipe = Some(next);
+            expression = self.stage_expression();
+        }
+        elements
+    }
+
+    // A pipe at the start of the next line continues a pipeline across
+    // comments, but a blank line separates statements. Rewind all trivia
+    // when this turns out to be a statement boundary.
+    fn continuation(&mut self) -> Option<Token> {
+        if self.kind() != Some(K::Newline) {
+            return self.take(K::Pipe);
+        }
+        self.input.checkpoint();
+        self.input.advance();
+        while self.kind() == Some(K::Newline)
+            && self
+                .input
+                .leading_trivia()
+                .iter()
+                .any(|t| t.kind.is_comment())
+        {
+            self.input.advance();
+        }
+        // A leading || also continues the statement, at chain precedence.
+        if matches!(self.kind(), Some(K::Pipe | K::OrOr)) {
+            self.input.commit();
+            self.take(K::Pipe)
+        } else {
+            self.input.rewind();
+            None
+        }
+    }
+
+    fn error_statement(
+        &mut self,
+        span: Span,
+        kind: Option<Token>,
+        child: Option<NodeId>,
+    ) -> NodeId {
+        self.add(
+            span,
+            Node::ErrorStatement {
+                nested_ast: child.map(|id| vec![id]),
+                kind: kind.map(|t| self.syntax(t)),
+                flags: None,
+                conditions: None,
+                bodies: None,
+            },
+        )
+    }
+}

@@ -1,7 +1,7 @@
 //! Statement boundaries needed by expression lists, script blocks and hash
 //! values. Each production leaves the next separator to its caller.
 use super::{K, Mode, Node, NodeId, Op, Parser, Span};
-use crate::{BlockKind, Clause, InvocationOperator, KeyValue, Keyword, OperatorKind};
+use crate::{BlockKind, Clause, KeyValue, Keyword};
 
 impl Parser<'_> {
     pub(super) fn newlines_before(&mut self, kind: K) {
@@ -67,8 +67,8 @@ impl Parser<'_> {
             if Some(k) == stop {
                 break;
             }
-            if k.is_close_delimiter() {
-                if stop.is_some() {
+            if k.is_close_delimiter() || matches!(k, K::AndAnd | K::OrOr) {
+                if k.is_close_delimiter() && stop.is_some() {
                     break;
                 }
                 let t = self.input.advance().unwrap();
@@ -76,10 +76,39 @@ impl Parser<'_> {
                 continue;
             }
             let start = self.input.position();
-            statements.push(self.statement(false));
+            let Some(mut statement) = self.try_statement(false) else {
+                if let Some(t) = self.input.peek()
+                    && Some(t.kind) != stop
+                {
+                    self.error("UnexpectedToken", t.span);
+                    self.input.advance();
+                }
+                continue;
+            };
+            statements.push(statement);
+            // A closing statement block is itself a boundary, even on
+            // the right of an assignment: $x = if ($a) { 1 } & cmd
+            while let Node::AssignmentStatement { right, .. } = self.tree.node(statement) {
+                statement = *right;
+            }
+            if matches!(self.tree.node(statement), Node::IfStatement { .. }) {
+                continue;
+            }
+            // A background job can be followed directly by a new statement.
+            if self.input.position() > start
+                && matches!(
+                    self.input
+                        .tokens()
+                        .last()
+                        .and_then(|t| t.operator(self.source)),
+                    Some(Op::Ampersand | Op::AndAnd | Op::OrOr)
+                )
+            {
+                continue;
+            }
             if let Some(next) = self.input.peek()
                 && Some(next.kind) != stop
-                && !matches!(next.kind, K::Semicolon | K::Newline)
+                && !matches!(next.kind, K::Semicolon | K::Newline | K::AndAnd | K::OrOr)
             {
                 self.error("UnexpectedToken", next.span);
                 if self.input.position() == start {
@@ -88,122 +117,6 @@ impl Parser<'_> {
             }
         }
         statements
-    }
-
-    // Assignments associate right to left. A single RHS expression is a
-    // CommandExpression, without the Pipeline wrapper of a standalone one.
-    pub(super) fn statement(&mut self, rhs: bool) -> NodeId {
-        self.input.set_mode(Mode::StatementStart);
-        if self.kind() == Some(K::Keyword(Keyword::If)) {
-            return self.nested(Self::if_statement);
-        }
-        let first = if matches!(self.kind(), Some(K::Generic | K::Identifier)) {
-            self.command()
-        } else {
-            let expression = self.expression(true);
-            if let Some(t) = self.take(K::Operator(OperatorKind::Assignment)) {
-                self.check_target(
-                    expression,
-                    t.operator(self.source) == Some(Op::Equals),
-                    false,
-                );
-                self.newlines();
-                let right = self.nested(|p| p.statement(true));
-                return self.add(
-                    self.span(expression).join(&self.span(right)),
-                    Node::AssignmentStatement {
-                        left: expression,
-                        right,
-                        operator: self.syntax(t),
-                        error_position: t.span,
-                    },
-                );
-            }
-            self.add(
-                self.span(expression),
-                Node::CommandExpression {
-                    expression,
-                    redirections: vec![],
-                },
-            )
-        };
-        if rhs
-            && matches!(self.tree.node(first), Node::CommandExpression { .. })
-            && self.kind() != Some(K::Pipe)
-        {
-            return first;
-        }
-        let mut pipeline_elements = vec![first];
-        while self.take(K::Pipe).is_some() {
-            self.newlines();
-            self.input.set_mode(Mode::StatementStart);
-            if !matches!(self.kind(), Some(K::Generic | K::Identifier)) {
-                self.missing("EmptyPipeElement", self.input.position());
-                break;
-            }
-            pipeline_elements.push(self.command());
-        }
-        self.add(
-            self.range(&pipeline_elements),
-            Node::Pipeline {
-                pipeline_elements,
-                background: false,
-            },
-        )
-    }
-
-    // Keep bare words and splatted arguments in command mode. A parenthesis
-    // inside an argument enters the expression grammar again.
-    fn command(&mut self) -> NodeId {
-        let name = self.input.advance().unwrap();
-        let mut command_elements = vec![self.bareword(name)];
-        loop {
-            self.input.set_mode(Mode::CommandArgs);
-            let Some(t) = self.input.peek() else { break };
-            let arg = match t.kind {
-                K::Identifier | K::Generic => {
-                    self.input.advance();
-                    self.bareword(t)
-                }
-                K::Parameter => {
-                    self.input.advance();
-                    self.add(
-                        t.span,
-                        Node::CommandParameter {
-                            argument: None,
-                            parameter_name: t.text(self.source).chars().skip(1).collect(),
-                            error_position: t.span,
-                        },
-                    )
-                }
-                K::Variable
-                | K::SplattedVariable
-                | K::Number
-                | K::LParen
-                | K::DollarParen
-                | K::AtParen
-                | K::AtCurly
-                | K::LCurly
-                | K::StringLiteral
-                | K::StringExpandable
-                | K::HereStringLiteral
-                | K::HereStringExpandable => {
-                    let arg = self.primary(true);
-                    self.postfix(arg)
-                }
-                _ => break,
-            };
-            command_elements.push(arg);
-        }
-        self.add(
-            self.range(&command_elements),
-            Node::Command {
-                command_elements,
-                redirections: vec![],
-                invocation_operator: InvocationOperator::Unknown,
-                defining_keyword: None,
-            },
-        )
     }
 
     pub(super) fn hashtable(&mut self, open: Span) -> NodeId {
@@ -230,7 +143,7 @@ impl Parser<'_> {
             if let Some(value) = literal
                 && !keys.insert(value)
             {
-                self.error("DuplicateKeyInHashLiteral", self.span(key));
+                self.semantic_error("DuplicateKeyInHashLiteral", self.span(key));
             }
             self.input.set_mode(Mode::ExprOperator);
             let value = if self.operator() == Some(Op::Equals) {
@@ -272,7 +185,7 @@ impl Parser<'_> {
         )
     }
 
-    fn if_statement(&mut self) -> NodeId {
+    pub(super) fn if_statement(&mut self) -> NodeId {
         let mut clauses = Vec::new();
         let mut else_clause = None;
         let begin = self.input.peek().unwrap().span;

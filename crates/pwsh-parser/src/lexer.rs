@@ -629,9 +629,12 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         // expression-operand position the number wins and the `>` is lexed
         // separately (PowerShell "undoes" the redirection there).
         if c.is_ascii_digit() && self.mode() != Mode::ExprOperator {
-            let redirection_here = !self.mode().number_expression_rules()
-                && ('1'..='7').contains(&c)
-                && self.byte(self.pos + 1) == Some(b'>');
+            // A merge (2>&1) can name a command at a stage boundary,
+            // while 2>file redirects the result of the number 2.
+            let redirection_here = self.byte(self.pos + 1) == Some(b'>')
+                && ((!self.mode().number_expression_rules() && ('1'..='7').contains(&c))
+                    || (self.mode() == Mode::StatementStart
+                        && redirection_len(&self.src[start..]) == Some(4)));
             if !redirection_here && self.try_scan_number(start, false) {
                 return;
             }
@@ -1028,6 +1031,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         }
         match self.peek() {
             None => false,
+            Some(':') if self.peek_at(1) == Some(':') => false,
             Some(c) => !(force_start_new_token(c) || matches!(c, '.' | '[' | '=')),
         }
     }
@@ -1200,7 +1204,12 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         if after.is_some_and(is_dash) {
             let second_len = after.map_or(1, char::len_utf8);
             let third = self.peek_at(dlen + second_len);
-            if mode == Mode::CommandArgs && third == Some('%') {
+            if mode == Mode::CommandArgs
+                && third == Some('%')
+                && self
+                    .peek_at(dlen + second_len + 1)
+                    .is_none_or(force_start_new_token)
+            {
                 // `--%` stop-parsing: verbatim to end of line, or an
                 // unquoted `|` / `&&`.
                 self.pos += dlen + second_len + 1;

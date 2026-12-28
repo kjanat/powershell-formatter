@@ -94,6 +94,20 @@ impl Builder {
         self.entries[id.index()].span
     }
 
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Undo a discarded production, including links to earlier children.
+    pub(crate) fn rewind(&mut self, mark: usize) {
+        if let Some(first) = self.entries.get(mark) {
+            for child in self.edges.drain(first.children.start..) {
+                self.entries[child.index()].parent = None;
+            }
+            self.entries.truncate(mark);
+        }
+    }
+
     pub fn finish(self, root: NodeId) -> Result<Ast, BuildError> {
         let tokens = pwsh_parser::tokenize(&self.source).tokens;
         self.finish_with_tokens(root, tokens)
