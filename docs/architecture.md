@@ -19,6 +19,9 @@ reproduces the source. Spans are UTF-8 byte offsets; `LineIndex` translates
 them to the 1-based line / UTF-16-column positions PowerShell extents use
 (verified differentially — an astral emoji advances a pwsh column by two).
 
+[Kani checks](kani.md) cover span arithmetic, UTF-8 boundaries, UTF-16
+positions and small AST arenas.
+
 The scanner is mode-driven, approximating the decisions PowerShell's
 parser-driven tokenizer makes: command-name position, command-argument
 position, expression positions, hash-key position, signature bodies

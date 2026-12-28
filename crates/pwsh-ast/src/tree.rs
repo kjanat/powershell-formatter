@@ -286,3 +286,6 @@ pub enum Visit {
     /// End the entire traversal immediately.
     Stop,
 }
+
+#[cfg(kani)]
+mod proofs;
