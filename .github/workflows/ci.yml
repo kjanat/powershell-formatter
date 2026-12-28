@@ -230,6 +230,13 @@ jobs:
         run: |
           git diff --exit-code --stat -- tests/powershell-oracle tests/pssa-parity
           test -z "$(git ls-files --others --exclude-standard -- tests/powershell-oracle tests/pssa-parity)"
+      - name: Summarize coverage
+        run: cat "${SYNTAX_COVERAGE}/matrix.md" >>"${GITHUB_STEP_SUMMARY}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: syntax-coverage
+          path: ${{ env.SYNTAX_COVERAGE }}
+          if-no-files-found: error
 
   required:
     name: CI required
