@@ -53,7 +53,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 2 }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy,rustfmt" }
       - uses: Swatinem/rust-cache@v2
@@ -67,8 +67,15 @@ jobs:
         with: { node-version-file: .node-version, package-manager-cache: false }
       - name: Check corpus/parser output
         if: runner.os == 'Linux'
-        run: node --test tests/corpus/check.test.mjs;
+        run: |
+          node --test tests/corpus/check.test.mjs
           node tests/corpus/check.mjs
+      - name: Verify changed corpus pins against upstream
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- tests/corpus/manifest.json; then
+            node tests/corpus/check.mjs --restore
+          fi
 
   schema-drift:
     needs: changes

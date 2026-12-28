@@ -24,19 +24,17 @@ The table counts files per project and per primary syntax feature. A feature lab
 The independent totals exclude the five local [reductions](reductions/).
 The formatter's [separate invariants](../../crates/pwsh-formatter/tests/corpus.rs) still include `files/pathological.ps1` (locally authored), oracle inputs and PSScriptAnalyzer parity cases.
 
-## Reviewing differences
+## Regression cases
 
-The initial baseline has four mismatching upstream files and seven differing Rust tokens.
+CI compares every normalized token and UTF-16 span against the pinned PowerShell projection. Any difference fails.
 
-- Pester, PowerShellEditorServices and DSC expose a class inheritance colon classified as a word. For a colon adjacent to the class name, the scanner also merges two tokens. See [class.ps1](reductions/class.ps1) and [adjacent.ps1](reductions/adjacent.ps1).
-- Azure PowerShell uses `Foreach` as a command after a pipe. Rust classifies it as a keyword. See [alias.ps1](reductions/alias.ps1).
-- [truncated.ps1](reductions/truncated.ps1) is intentionally invalid. Both parsers must diagnose it. [unresolved.ps1](reductions/unresolved.ps1) needs an external base type. PowerShell reports `TypeNotFound` and the structural parser performs no type resolution. The report keeps those controls separate from valid inputs.
+- [class.ps1](reductions/class.ps1) and [adjacent.ps1](reductions/adjacent.ps1) cover inheritance colons with and without a preceding space.
+- [alias.ps1](reductions/alias.ps1) uses `Foreach` as a command after a pipe.
+- [truncated.ps1](reductions/truncated.ps1) is intentionally invalid. Both parsers must diagnose it.
+- [unresolved.ps1](reductions/unresolved.ps1) needs an external base type. PowerShell reports `TypeNotFound` and the structural parser performs no type resolution.
 
-Each row in [known.json](known.json) contains one exact Rust token followed by its expected PowerShell token(s).
-The check first verifies the Rust triple, substitutes only that row and compares the entire resulting stream to the oracle digest.
-New differences and stale exceptions both fail. A fix should remove the corresponding rows for the upstream source and reductions.
-For a new mismatch, inspect the normalized reference with `pwsh -NoProfile -File tests/powershell-oracle/dump-tokens.ps1 -Path <verified-file> -IncludeOffsets`.
-Reduce a copy by deleting unrelated statements while retaining the difference and diagnostic status. Link the small reproducer to its source through `reductions` in the manifest, then review any exception with the reproducer.
+Inspect a mismatch with `pwsh -NoProfile -File tests/powershell-oracle/dump-tokens.ps1 -Path <verified-file> -IncludeOffsets`.
+Reduce a copy by deleting unrelated statements while retaining the difference and diagnostic status. Link the reproducer to its source through `reductions` in the manifest.
 
 ## Provenance and selection
 
@@ -75,8 +73,10 @@ node tests/corpus/check.mjs
 git diff -- tests/corpus
 ```
 
-For an upstream update, select a full commit, inspect its source and license files and compare their SHA-256 digests with `sha256sum` or `Get-FileHash`.
-Replace the reviewed files and update the corresponding manifest fields together.
-Run `--restore` to compare against the pinned raw URLs. It refuses to overwrite a differing local file.
-The oracle records a digest of the shared version string, so changing the pin requires a fresh projection.
-Regeneration never rewrites reviewed exceptions or source checksums.
+Renovate reads each project revision from `manifest.json` and proposes updates to its default branch HEAD.
+It tracks the PowerShell release in `fixtures/VERSION` separately. Both kinds of updates require review.
+
+On PRs that change the manifest, Linux CI checks each sample and license against its pinned upstream URL after offline verification.
+A revision-only change passes when upstream bytes still match. If they differ, inspect the new source and license, update the vendored files and SHA-256 digests together, and run `--refresh` followed by the offline comparison.
+`--restore` refuses to overwrite a differing local file. A PowerShell pin change also requires a fresh projection.
+Regeneration never rewrites source checksums.

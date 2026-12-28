@@ -3,6 +3,12 @@
 	"extends": [
 		"github>kjanat/kjanat//configs/renovate/nice"
 	],
+	"regex": {
+		"ignorePaths": []
+	},
+	"jsonata": {
+		"ignorePaths": []
+	},
 	"customManagers": [
 		{
 			"customType": "regex",
@@ -16,6 +22,18 @@
 			"datasourceTemplate": "github-releases",
 			"extractVersionTemplate": "^v(?<version>.+)$",
 			"versioningTemplate": "semver"
+		},
+		{
+			"customType": "jsonata",
+			"fileFormat": "json",
+			"managerFilePatterns": [
+				"tests/corpus/manifest.json"
+			],
+			"matchStrings": [
+				"$each(projects, function($project, $repo) { {\"depName\": $repo, \"currentDigest\": $project.revision} })"
+			],
+			"packageNameTemplate": "https://github.com/{{{depName}}}.git",
+			"datasourceTemplate": "git-refs"
 		}
 	],
 	"packageRules": [
@@ -29,6 +47,16 @@
 				"oracle",
 				"dependencies: toolchain"
 			]
+		},
+		{
+			"matchFileNames": [
+				"tests/corpus/manifest.json"
+			],
+			"matchDatasources": [
+				"git-refs"
+			],
+			"automerge": false,
+			"minimumReleaseAgeBehaviour": "timestamp-optional"
 		}
 	]
 }
