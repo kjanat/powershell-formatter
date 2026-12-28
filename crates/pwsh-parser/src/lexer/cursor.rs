@@ -67,6 +67,12 @@ impl<'src> Cursor<'src> {
         Some(Self::at(&self.lexer.src[..span.end], span.start))
     }
 
+    /// Exclusive byte limit of this scanner, including for nested input.
+    #[must_use]
+    pub fn end_offset(&self) -> usize {
+        self.lexer.src.len()
+    }
+
     /// Byte offset before any pending lookahead or its leading trivia.
     #[must_use]
     pub fn position(&self) -> usize {

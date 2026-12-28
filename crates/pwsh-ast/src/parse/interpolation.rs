@@ -180,6 +180,7 @@ impl Parser<'_> {
 
     fn incomplete(&mut self, id: &'static str, span: Span) {
         self.errors.push(ParseError {
+            phase: super::DiagnosticPhase::Lexical,
             id,
             span,
             incomplete_input: true,

@@ -30,10 +30,22 @@ fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
 
 const MAX_DEPTH: usize = 64;
 
-/// A syntax diagnostic. Spans are half-open UTF-8 byte offsets, including
+/// Which part of parsing produced a diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticPhase {
+    /// Scanning tokens, including substitutions in expandable strings.
+    Lexical,
+    /// Recognizing grammar productions.
+    Syntax,
+    /// Host-independent checks on the surviving tree.
+    Semantic,
+}
+
+/// A parser diagnostic. Spans are half-open UTF-8 byte offsets, including
 /// empty spans where an operand or delimiter should have appeared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
+    pub phase: DiagnosticPhase,
     pub id: &'static str,
     pub span: Span,
     pub incomplete_input: bool,
@@ -45,6 +57,30 @@ pub struct ParseError {
 pub struct ParseResult {
     pub ast: Ast,
     pub errors: Vec<ParseError>,
+}
+
+impl ParseResult {
+    /// Reject lexical, syntactic and semantic errors, including balanced
+    /// but invalid input. Success does not resolve names, types or commands
+    /// in a host, or guarantee that the program will run.
+    ///
+    /// ```
+    /// assert!(!pwsh_ast::parse("1 = 2").is_valid());
+    /// assert!(pwsh_ast::parse("$x = 2").is_valid());
+    /// ```
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+            && self
+                .ast
+                .find(self.ast.root(), crate::Nested::Enter, |node| {
+                    matches!(
+                        node,
+                        Node::ErrorStatement { .. } | Node::ErrorExpression { .. }
+                    )
+                })
+                .is_none()
+    }
 }
 
 /// Parse statements and pipelines, retaining trivia and partial nodes on error.
@@ -175,6 +211,7 @@ impl Parser<'_> {
 
     fn error(&mut self, id: &'static str, span: Span) {
         self.errors.push(ParseError {
+            phase: DiagnosticPhase::Syntax,
             id,
             span,
             synthetic_eof: false,
@@ -184,6 +221,7 @@ impl Parser<'_> {
 
     fn semantic_error(&mut self, id: &'static str, span: Span) {
         self.semantic_errors.push(ParseError {
+            phase: DiagnosticPhase::Semantic,
             id,
             span,
             synthetic_eof: false,
@@ -195,12 +233,44 @@ impl Parser<'_> {
         let span = Span::new(at, at);
         let incomplete_input = self.input.position() == at && self.input.peek().is_none();
         self.errors.push(ParseError {
+            phase: DiagnosticPhase::Syntax,
             id,
             span,
             synthetic_eof: false,
             incomplete_input,
         });
         span
+    }
+
+    // Report the token blocking a closing delimiter without consuming it.
+    // PowerShell represents its virtual end token one column beyond EOF.
+    fn expected_token(&mut self, id: &'static str) {
+        let next = self.input.peek();
+        let end = self.input.end_offset();
+        let span = next.map_or(Span::new(end, end), |t| t.span);
+        self.errors.push(ParseError {
+            phase: DiagnosticPhase::Syntax,
+            id,
+            span,
+            synthetic_eof: next.is_none(),
+            incomplete_input: span.end == end,
+        });
+    }
+
+    // A missing block terminator points back to its opener. Exclude
+    // trailing separators from the recovered block extent.
+    fn block_end(&mut self, open: Span, content: Span) -> Span {
+        if let Some(close) = self.take(K::RCurly) {
+            return close.span;
+        }
+        self.errors.push(ParseError {
+            phase: DiagnosticPhase::Syntax,
+            id: "MissingEndCurlyBrace",
+            span: open,
+            incomplete_input: true,
+            synthetic_eof: false,
+        });
+        Span::new(open.start, open.end.max(content.end))
     }
 
     fn close(&mut self, token: K, error: &'static str) -> Span {
@@ -243,7 +313,7 @@ fn scan_errors(
         let id = match d.code {
             DiagnosticCode::UnterminatedString => "TerminatorExpectedAtEndOfString",
             DiagnosticCode::UnterminatedVariable => "IncompleteDollarVariableReference",
-            DiagnosticCode::UnterminatedComment => "MissingEndMultiLineComment",
+            DiagnosticCode::UnterminatedComment => "MissingTerminatorMultiLineComment",
             // The grammar reports missing and unexpected delimiters at the
             // production which owns them, including insertions before EOF.
             DiagnosticCode::UnbalancedOpenDelimiter | DiagnosticCode::UnbalancedCloseDelimiter => {
@@ -252,6 +322,7 @@ fn scan_errors(
             _ => d.code.as_str(),
         };
         let error = ParseError {
+            phase: DiagnosticPhase::Lexical,
             id,
             // PowerShell starts the diagnostic at the opening brace.
             span: if d.code == DiagnosticCode::UnterminatedVariable {
@@ -271,7 +342,13 @@ fn scan_errors(
         {
             errors.insert(i + 1, error);
         } else {
-            errors.push(error);
+            // An unterminated token is scanned before its enclosing
+            // productions unwind and diagnose missing delimiters.
+            let index = errors
+                .iter()
+                .rposition(|e| !e.incomplete_input || e.phase == DiagnosticPhase::Lexical)
+                .map_or(0, |i| i + 1);
+            errors.insert(index, error);
         }
     }
 }

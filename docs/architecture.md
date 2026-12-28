@@ -88,6 +88,13 @@ hold tree-local IDs. Shared supporting representations include the following.
 
 Call `pwsh_ast::parse(source)` to parse [scripts and functions](syntax-coverage.md)
 and inspect diagnostics, or construct trees bottom-up with `Builder`.
+Editors can traverse surviving children of `ErrorExpression` and
+`ErrorStatement`. Execution clients should reject a parse when
+`ParseResult::is_valid()` returns false. It checks diagnostics and recovery
+nodes across nested scripts. The formatter's structural `is_incomplete`
+flag can be false for invalid input such as `$x = 1 +`.
+Host-specific type, symbol and command resolution remain separate checks.
+
 An assignment owns its whole right-hand statement. A pipeline keeps
 expression and command stages in source order with redirections on each
 stage. Chains group left to right and carry the background flag on the

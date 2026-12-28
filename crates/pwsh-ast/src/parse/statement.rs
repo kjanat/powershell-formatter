@@ -69,6 +69,7 @@ impl Parser<'_> {
             if matches!(
                 self.tree.node(statement),
                 Node::IfStatement { .. }
+                    | Node::ErrorStatement { .. }
                     | Node::TypeDefinition { .. }
                     | Node::ConfigurationDefinition { .. }
                     | Node::BlockStatement { .. }
@@ -169,28 +170,75 @@ impl Parser<'_> {
                 },
             );
         };
-        let (_, traps, statements) = self.statements(Some(K::RCurly));
-        let end = self.close(K::RCurly, "MissingEndCurlyBrace");
+        let (extent, traps, statements) = self.statements(Some(K::RCurly));
+        let end = self.block_end(open.span, extent);
         self.add(
             open.span.join(&end),
             Node::StatementBlock { statements, traps },
         )
     }
 
+    fn partial_if(
+        &mut self,
+        span: Span,
+        clauses: Vec<Clause>,
+        condition: Option<NodeId>,
+    ) -> NodeId {
+        let children = clauses
+            .into_iter()
+            .flat_map(|c| [c.condition, c.body])
+            .chain(condition)
+            .collect();
+        self.partial(span, children)
+    }
+
     pub(super) fn if_statement(&mut self) -> NodeId {
         let mut clauses = Vec::new();
-        let mut else_clause = None;
         let begin = self.input.peek().unwrap().span;
         loop {
             let keyword = self.input.advance().unwrap();
-            self.newlines();
-            if self.take(K::LParen).is_none() {
+            self.newlines_before(K::LParen);
+            let Some(open) = self.take(K::LParen) else {
                 self.missing("MissingOpenParenthesisInIfStatement", keyword.span.end);
-            }
+                return self.partial_if(begin.join(&keyword.span), clauses, None);
+            };
             self.newlines();
-            let condition = self.statement(false);
-            self.newlines_before(K::RParen);
-            self.close(K::RParen, "MissingEndParenthesisAfterStatement");
+            let condition = if let Some(condition) = self.try_statement(false) {
+                condition
+            } else {
+                let span = self.missing("IfStatementMissingCondition", open.span.end);
+                if self.kind() != Some(K::RParen) {
+                    return self.partial_if(begin.join(&open.span), clauses, None);
+                }
+                self.partial(span, vec![])
+            };
+            let newline = self.kind() == Some(K::Newline);
+            self.newlines();
+            let Some(close) = self.take(K::RParen) else {
+                if !newline
+                    && let Some(next) = self.input.peek()
+                    && !matches!(next.kind, K::Semicolon | K::RCurly | K::RBracket)
+                {
+                    self.error("UnexpectedToken", next.span);
+                }
+                self.expected_token("MissingEndParenthesisAfterStatement");
+                return self.partial_if(
+                    begin.join(&self.span(condition)),
+                    clauses,
+                    Some(condition),
+                );
+            };
+            self.newlines_before(K::LCurly);
+            if self.kind() != Some(K::LCurly) {
+                self.errors.push(super::ParseError {
+                    phase: super::DiagnosticPhase::Syntax,
+                    id: "MissingStatementBlock",
+                    span: close.span,
+                    incomplete_input: self.input.peek().is_none(),
+                    synthetic_eof: false,
+                });
+                return self.partial_if(begin.join(&close.span), clauses, Some(condition));
+            }
             let body = self.block();
             clauses.push(Clause { condition, body });
             self.input.set_mode(Mode::StatementStart);
@@ -199,7 +247,13 @@ impl Parser<'_> {
                 continue;
             }
             self.newlines_before(K::Keyword(Keyword::Else));
-            if self.take(K::Keyword(Keyword::Else)).is_some() {
+            let mut else_clause = None;
+            if let Some(t) = self.take(K::Keyword(Keyword::Else)) {
+                self.newlines_before(K::LCurly);
+                if self.kind() != Some(K::LCurly) {
+                    self.missing("MissingStatementBlockAfterElse", t.span.end);
+                    return self.partial_if(begin.join(&t.span), clauses, None);
+                }
                 else_clause = Some(self.block())
             }
             let end = self.span(else_clause.unwrap_or(body));
