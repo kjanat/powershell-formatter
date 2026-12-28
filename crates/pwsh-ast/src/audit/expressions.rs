@@ -25,6 +25,10 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         return None;
     }
     let file = Path::new(ROOT).join(format!("{name}.json"));
+    Some(compare_source(&file))
+}
+
+fn compare_source(file: &Path) -> (Value, Value) {
     let mut fixture: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let source = fixture["source"].as_str().unwrap();
     let result = parse(source);
@@ -47,7 +51,20 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         .collect();
     let actual = json!({"ast":node(tree,tree.root()),"errors":errors});
     let expected = json!({"ast":fixture["ast"].take(),"errors":fixture["errors"].take()});
-    Some((expected, actual))
+    (expected, actual)
+}
+
+#[test]
+fn configuration_recovery_without_dsc() {
+    let dir = Path::new(ROOT).parent().unwrap().join("linux");
+    let file = dir.join("decl-configuration.json");
+    let fixture: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        fixture["source"],
+        fs::read_to_string(dir.join("decl-configuration.ps1")).unwrap()
+    );
+    let (expected, actual) = compare_source(&file);
+    super::coverage::projection::compare("decl-configuration", &expected, &actual).unwrap();
 }
 
 fn extent(tree: &Ast, s: Span) -> Value {

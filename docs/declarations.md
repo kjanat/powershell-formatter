@@ -29,6 +29,10 @@ treats unregistered command-style keywords as ordinary commands.
 Legacy workflows retain their function and block nodes along with the
 unsupported-workflow diagnostic.
 
+The [Linux configuration fixture](../tests/powershell-oracle/ast/linux) is
+checked offline on every platform and regenerated under both test cultures
+on Linux. PowerShell produces different output on Windows and macOS.
+
 A caller with explicit metadata can opt into a configuration kind and
 command-style dynamic keywords for one parse.
 

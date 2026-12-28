@@ -70,7 +70,7 @@ fn keyword_metadata_is_local_to_one_parse() {
 fn malformed_contextual_declarations_keep_all_source_bytes() {
     for source in [
         include_str!("../../../tests/powershell-oracle/ast/inputs/decl-workflow.ps1"),
-        include_str!("../../../tests/powershell-oracle/ast/inputs/decl-configuration.ps1"),
+        include_str!("../../../tests/powershell-oracle/ast/linux/decl-configuration.ps1"),
         include_str!("../../../tests/powershell-oracle/ast/inputs/decl-class.ps1"),
         include_str!("../../../tests/powershell-oracle/ast/inputs/decl-using-errors.ps1"),
         include_str!("../../../tests/powershell-oracle/ast/inputs/decl-data.ps1"),
