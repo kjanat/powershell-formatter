@@ -1,20 +1,26 @@
 using namespace System.Management.Automation.Language
 
 # Parse text only. Never invoke the input or resolve type names.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Fixture')]
 param(
-    [Parameter(Mandatory)] [string] $Path,
-    [string] $OutPath
+    [Parameter(Mandatory, ParameterSetName = 'Fixture')] [string] $Path,
+    [Parameter(ParameterSetName = 'Fixture')] [string] $OutPath,
+    [Parameter(Mandatory, ParameterSetName = 'Probe')] [switch] $Probe
 )
 
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop' # ConvertTo-Json must never truncate a tree.
 $pin = [IO.File]::ReadAllText("$PSScriptRoot/fixtures/VERSION").Trim()
-if ($PSVersionTable.PSVersion.ToString() -ne $pin) {
+if (!$Probe -and $PSVersionTable.PSVersion.ToString() -ne $pin) {
     throw "AST fixtures require PowerShell $pin. See docs/oracles.md for version changes."
 }
-$inventory = Get-Content "$PSScriptRoot/ast/inventory.json" -Raw | ConvertFrom-Json -AsHashtable
+if ($Probe) {
+    . "$PSScriptRoot/visitor.ps1"
+    $inventory = & "$PSScriptRoot/generate-ast.ps1" -ShowInventory | ConvertFrom-Json -AsHashtable
+} else {
+    $inventory = Get-Content "$PSScriptRoot/ast/inventory.json" -Raw | ConvertFrom-Json -AsHashtable
+}
 
 function Get-Extent($Extent) {
     return [ordered]@{
@@ -106,21 +112,47 @@ function Convert-Field($Value) {
     throw "Unexpected field type: $($Value.GetType().FullName)"
 }
 
-$source = [IO.File]::ReadAllText($Path)
-$tokens = $errors = $null
-$tree = [Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
-$result = [ordered]@{
-    source = $source
-    ast = Convert-Field $tree
-    tokens = Convert-Field $tokens
-    errors = @(foreach ($e in $errors) {
-        [ordered]@{
-            id = $e.ErrorId
-            extent = Get-Extent $e.Extent
-            incompleteInput = $e.IncompleteInput
-        }
-    })
+function Get-Projection([string] $source) {
+    $tokens = $errors = $null
+    $tree = [Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+    $result = [ordered]@{
+        source = $source
+        ast = Convert-Field $tree
+        tokens = Convert-Field $tokens
+        errors = @(foreach ($e in $errors) {
+            [ordered]@{
+                id = $e.ErrorId
+                extent = Get-Extent $e.Extent
+                incompleteInput = $e.IncompleteInput
+            }
+        })
+    }
+    if ($Probe) {
+        $result.trace = Get-Trace $tree
+    }
+    return $result
 }
+
+# Read-only probe for comparisons between runtimes. Fixture generation
+# always checks the pin and cannot be combined with this parameter set.
+if ($Probe) {
+    $metadata = @{
+        version = $PSVersionTable.PSVersion.ToString()
+        commit = $PSVersionTable.GitCommitId
+        assemblySha256 = (Get-FileHash -LiteralPath ([Parser].Assembly.Location)).Hash
+        inventory = $inventory
+        cases = @(& "$PSScriptRoot/audit-inputs.ps1")
+    }
+    [Console]::WriteLine((ConvertTo-Json -InputObject $metadata -Depth 8 -Compress))
+    while ($null -ne ($line = [Console]::ReadLine())) {
+        $source = ConvertFrom-Json -InputObject $line -DateKind String
+        $result = Get-Projection $source
+        [Console]::WriteLine((ConvertTo-Json -InputObject $result -Depth 100 -Compress))
+    }
+    return
+}
+
+$result = Get-Projection ([IO.File]::ReadAllText($Path))
 $json = ConvertTo-Json -InputObject $result -Depth 100 -Compress
 if ($OutPath) {
     [IO.File]::WriteAllText($OutPath, "$json`n")

@@ -3,6 +3,8 @@
 mod projection;
 #[path = "../../../tests/powershell-oracle/token_categories.rs"]
 mod token_categories;
+#[path = "differential/upstream.rs"]
+mod upstream;
 use pwsh_formatter::{FormatOptions, format};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
@@ -15,12 +17,13 @@ struct Reference {
 
 impl Reference {
     fn start() -> Self {
-        let mut child = Command::new("pwsh")
-            .args([
-                "-NoProfile",
-                "-File",
-                "../../tests/powershell-oracle/reference.ps1",
-            ])
+        Self::worker("pwsh", &["../../tests/powershell-oracle/reference.ps1"])
+    }
+
+    fn worker(executable: &str, args: &[&str]) -> Self {
+        let mut child = Command::new(executable)
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -29,18 +32,28 @@ impl Reference {
         Self { child, reader }
     }
 
-    fn parse(&mut self, source: &str) -> Value {
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        if self.reader.read_line(&mut line).unwrap() == 0 {
+            panic!(
+                "PowerShell probe exited early: {}",
+                self.child.wait().unwrap()
+            );
+        }
+        serde_json::from_str(&line).expect("invalid PowerShell response")
+    }
+
+    fn project(&mut self, source: &str) -> Value {
         let input = self.child.stdin.as_mut().unwrap();
         writeln!(input, "{}", serde_json::to_string(source).unwrap()).unwrap();
-        let mut line = String::new();
-        self.reader.read_line(&mut line).unwrap();
-        let result: Value = serde_json::from_str(&line)
-            .unwrap_or_else(|e| panic!("PowerShell response for {source:?}: {e}"));
+        let result = self.read();
         assert_eq!(result["source"], source);
-        let mut result = result;
-        line.clear();
-        self.reader.read_line(&mut line).unwrap();
-        let mut stream: Value = serde_json::from_str(&line).unwrap();
+        result
+    }
+
+    fn parse(&mut self, source: &str) -> Value {
+        let mut result = self.project(source);
+        let mut stream = self.read();
         result["normalized"] = stream["tokens"].take();
         result
     }
@@ -241,10 +254,14 @@ fn generation_and_reduction_are_reproducible() {
     assert_eq!(reduce("🎉 bad 2+2 tail", |s| s.contains("2+2")), "2+2");
 }
 
+fn case_seed() -> u64 {
+    std::env::var("PWSH_CASE_SEED").map_or(SEED, |v| v.parse().unwrap())
+}
+
 #[test]
 #[ignore = "run make oracle-audit"]
 fn generated_scanner_and_formatter_parity() {
-    let seed = std::env::var("PWSH_CASE_SEED").map_or(SEED, |v| v.parse().unwrap());
+    let seed = case_seed();
     let mut generator = Generator(seed);
     let mut reference = Reference::start();
     for index in 0..CASES {

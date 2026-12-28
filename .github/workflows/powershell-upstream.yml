@@ -6,25 +6,38 @@ on:
   workflow_dispatch:
 
 permissions: { contents: read }
+defaults: { run: { shell: "bash -euo pipefail {0}" } }
 
 jobs:
-  compare:
+  resolve:
     runs-on: ubuntu-slim
-    timeout-minutes: 10
+    outputs:
+      pin: ${{ steps.refs.outputs.pin }}
+      upstream: ${{ steps.refs.outputs.upstream }}
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - name: Compare pinned PowerShell parser sources with master
+      - id: refs
         env: { GH_TOKEN: "${{ github.token }}" }
-        shell: bash -euo pipefail {0}
         run: |
-          pin="v$(cat tests/powershell-oracle/fixtures/VERSION)"
-          upstream=$(gh api repos/PowerShell/PowerShell/commits/master --jq .sha)
-          echo "Comparing ${pin} to ${upstream}"
-          echo "[PowerShell ${pin} vs master (${upstream})](https://github.com/PowerShell/PowerShell/compare/${pin}...${upstream})" >>"${GITHUB_STEP_SUMMARY}"
+          tag="v$(cat tests/powershell-oracle/fixtures/VERSION)"
+          pin="$(gh api "repos/PowerShell/PowerShell/commits/${tag}" --jq .sha)"
+          upstream="$(gh api repos/PowerShell/PowerShell/commits/master --jq .sha)"
+          echo "pin=${pin}" >>"${GITHUB_OUTPUT}"
+          echo "upstream=${upstream}" >>"${GITHUB_OUTPUT}"
+          echo "[PowerShell ${tag} vs master (${upstream})](https://github.com/PowerShell/PowerShell/compare/${pin}...${upstream})" >>"${GITHUB_STEP_SUMMARY}"
+
+  sources:
+    needs: resolve
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - env:
+          ${{ insert }}: ${{ needs.resolve.outputs }}
+        run: |
           cd "${RUNNER_TEMP}"
           for ref in "${pin}" "${upstream}"; do
-            mkdir "${ref}"
+            mkdir -p "${ref}"
             for file in Parser.cs ast.cs tokenizer.cs; do
               curl --fail --silent --show-error --retry 3 \
                 "https://raw.githubusercontent.com/PowerShell/PowerShell/${ref}/src/System.Management.Automation/engine/parser/${file}" \
@@ -32,3 +45,81 @@ jobs:
             done
           done
           git diff --no-index -- "${pin}" "${upstream}"
+
+  behavior:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, upstream]
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - env:
+          ${{ insert }}: ${{ needs.resolve.outputs }}
+        run: |
+          mkdir report
+          echo "checkout=${GITHUB_SHA}" >>report/source.txt
+          echo "pin=${pin}" >>report/source.txt
+          echo "upstream=${upstream}" >>report/source.txt
+      - run: rustup install
+      - uses: kjanat/mise-action@v6
+        with: { install_args: powershell }
+      - uses: kjanat/mise-action@v6
+        if: matrix.channel == 'stable'
+        id: stable
+        env: { MISE_POWERSHELL_VERSION: latest }
+        with: { install_args: powershell, cache: false, env: false }
+      - if: matrix.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          version: ${{ steps.stable.outputs.powershell }}
+          install_dir: ${{ fromJSON(steps.stable.outputs.versions).powershell[0].install_path }}
+        run: |
+          gh api "repos/PowerShell/PowerShell/commits/v${version}" --jq '"stable=" + .sha' >>report/source.txt
+          echo "PWSH_CANDIDATE=${install_dir}/pwsh" >>"${GITHUB_ENV}"
+      - uses: actions/checkout@v7
+        if: matrix.channel == 'upstream'
+        with:
+          repository: PowerShell/PowerShell
+          ref: ${{ needs.resolve.outputs.upstream }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        if: matrix.channel == 'upstream'
+        with: { global-json-file: upstream/global.json }
+      - if: matrix.channel == 'upstream'
+        shell: pwsh
+        working-directory: upstream
+        run: |
+          "sdk=$(dotnet --version)" >> ../report/source.txt
+          Import-Module ./build.psm1
+          Start-PSBuild -Configuration Release -UseNuGetOrg -NoPSModuleRestore -SkipExperimentalFeatureGeneration -Output "$env:RUNNER_TEMP/candidate"
+          if (!(Test-Path "$env:RUNNER_TEMP/candidate/pwsh" -PathType Leaf)) { throw "No upstream pwsh produced." }
+          "PWSH_CANDIDATE=$env:RUNNER_TEMP/candidate/pwsh" >> $env:GITHUB_ENV
+      - id: compare
+        env:
+          PWSH_DRIFT_REPORT: ${{ github.workspace }}/report/behavior.json
+        run: cargo test --locked -p pwsh-formatter --test differential -- --ignored --exact upstream::parser_behavior
+      - if: ${{ !cancelled() }}
+        run: |
+          if [[ -f report/behavior.json ]]; then
+            jq -r '"PowerShell \(.baseline.version) vs \(.candidate.version) · \(.cases) cases · seed \(.seed)",
+              (if .inventory then "Inventory changed" else empty end),
+              (.changes | to_entries[] | "\n- \(.key) · \(.value | length) changes · first case \(.value[0].case)")' \
+              report/behavior.json >>"${GITHUB_STEP_SUMMARY}"
+          elif [[ '${{ steps.compare.outcome }}' == 'skipped' ]]; then
+            echo "PowerShell setup or build failed." >>"${GITHUB_STEP_SUMMARY}"
+          else
+            echo "Parser probe failed before comparison completed." >>"${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: parser-${{ matrix.channel }}
+          path: report/
+          if-no-files-found: error
