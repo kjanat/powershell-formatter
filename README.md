@@ -139,5 +139,5 @@ casing data is injected as JSON — never obtained from a live shell. See
 
 ## License
 
-MIT. Test fixtures derived from MIT-licensed upstream projects record their
-provenance in [`tests/corpus/README.md`](tests/corpus/README.md).
+[MIT](LICENSE). The [test corpus](tests/corpus/README.md) includes fixtures from other projects.
+See [third-party notices](THIRD_PARTY_NOTICES.md) for their licenses and attribution.

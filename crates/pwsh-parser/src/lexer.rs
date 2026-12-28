@@ -485,8 +485,14 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                 if matches!(self.frame_kind(), FrameKind::Block | FrameKind::Hash)
                     && self.frames.len() > 1
                 {
+                    let type_body = self.in_signature_body();
                     self.pop_frame();
-                    self.operand_consumed();
+                    if type_body {
+                        // A type declaration completes a statement.
+                        self.set_mode(self.base_mode());
+                    } else {
+                        self.operand_consumed();
+                    }
                 } else {
                     self.report_unbalanced(start);
                 }
@@ -542,6 +548,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                 // Inside a type literal, nested brackets are generic type
                 // argument lists / array ranks, not indexing.
                 let index = self.mode() == Mode::ExprOperator
+                    && !self.pending_signature_body
                     && !matches!(self.frame_kind(), FrameKind::Bracket { index: false });
                 self.pos += 1;
                 self.emit(TokenKind::LBracket, start, TokenFlags::empty());
@@ -694,7 +701,8 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                     && self
                         .last_significant()
                         .is_some_and(|k| matches!(k, TokenKind::Operator(_) | TokenKind::Comma));
-                if !pending_operand {
+                // A type header can break before its name, colon or base.
+                if !pending_operand && !self.pending_signature_body {
                     let base = self.base_mode();
                     self.set_mode(base);
                 }
@@ -1742,11 +1750,11 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
             return;
         }
 
-        // Type-name scanning inside `[ ... ]` type literals: dots, nested
-        // type separators, and arity backticks stay in one identifier
-        // (`System.Collections.Generic.Dictionary`, ``List`1``).
-        if matches!(self.frame_kind(), FrameKind::Bracket { index: false })
-            && mode == Mode::ExprOperand
+        // Qualified names in type literals and base lists keep dots, nested
+        // type separators and arity backticks in one identifier.
+        if mode == Mode::ExprOperand
+            && (self.pending_signature_body
+                || matches!(self.frame_kind(), FrameKind::Bracket { index: false }))
         {
             let mut end = self.pos;
             for ch in self.src[self.pos..].chars() {
@@ -1782,7 +1790,16 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         match mode {
             Mode::StatementStart => {
                 let glued = next.is_some_and(|c| !force_start_new_token(c));
-                if !glued && let Some(kw) = Keyword::lookup(word) {
+                // After a pipe or chain operator even a reserved word names a
+                // command (`1 | foreach { $_ }`). Comments and newlines can
+                // intervene before the next stage.
+                if !glued
+                    && let Some(kw) = Keyword::lookup(word)
+                    && !matches!(
+                        self.last_significant(),
+                        Some(TokenKind::Pipe | TokenKind::AndAnd | TokenKind::OrOr)
+                    )
+                {
                     self.pos = end;
                     let mut flags = TokenFlags::empty();
                     if word != kw.canonical() {
@@ -1801,15 +1818,16 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                 }
                 self.set_mode(Mode::CommandArgs);
             }
-            Mode::HashKey => {
+            Mode::DefinitionName if !self.pending_signature_body => {
+                // A function name can include a scope prefix (`script:Name`).
+                self.scan_generic(start);
+                self.set_mode(Mode::CommandArgs);
+            }
+            Mode::DefinitionName | Mode::HashKey => {
+                // Class and enum names end before an adjacent base-type colon.
                 self.pos = end;
                 self.emit(TokenKind::Identifier, start, TokenFlags::empty());
                 self.set_mode(Mode::ExprOperator);
-            }
-            Mode::DefinitionName => {
-                // Function/class names may contain dashes, dots, etc.
-                self.scan_generic(start);
-                self.set_mode(Mode::CommandArgs);
             }
             Mode::ExprOperand
             | Mode::ExprOperator
@@ -2007,6 +2025,28 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_commands_can_have_keyword_names() {
+        for source in [
+            "1 | Foreach { $_ }",
+            "1 | # continue\r\nforeach -Process { $_ }",
+            "a && <# comment #> if -Flag",
+            "a || return 1",
+        ] {
+            let out = tokenize(source);
+            let command = out
+                .tokens
+                .iter()
+                .filter(|t| !t.kind.is_trivia())
+                .nth(2)
+                .unwrap();
+            assert_eq!(command.kind, TokenKind::Generic, "{source}");
+            assert!(command.flags.contains(TokenFlags::COMMAND_NAME));
+        }
+        let tokens = kinds("1 | foreach { $_ }; foreach ($x in $xs) {}");
+        assert_eq!(tokens[7], TokenKind::Keyword(Keyword::Foreach));
+    }
+
+    #[test]
     fn generic_fallback_for_numbers() {
         assert_eq!(texts("echo 77z.exe"), ["echo", "77z.exe"]);
         assert_eq!(texts("echo 2+2"), ["echo", "2+2"]);
@@ -2039,6 +2079,35 @@ mod tests {
                 TokenKind::Number,
             ]
         );
+    }
+
+    #[test]
+    fn type_headers_distinguish_base_colons_from_argument_text() {
+        for source in [
+            "class C : B {}",
+            "class C:B {}",
+            "class\nC # c\n:B {}",
+            "enum C:byte {}",
+        ] {
+            let tokens = tokenize(source).tokens;
+            let mut header = tokens.iter().filter(|t| !t.kind.is_trivia()).skip(1);
+            assert_eq!(header.next().unwrap().kind, TokenKind::Identifier);
+            let colon = header.next().unwrap();
+            assert_eq!(colon.kind, TokenKind::Operator(OperatorKind::TernaryColon));
+            assert_eq!(colon.text(source), ":");
+            assert_eq!(header.next().unwrap().kind, TokenKind::Identifier);
+        }
+        let generic = texts("class C: System.Collections.Generic.List[System.String] {}");
+        assert_eq!(
+            generic[3..7],
+            ["System.Collections.Generic.List", "[", "System.String", "]"]
+        );
+        assert_eq!(
+            kinds("class B {} class C:B {}")[4],
+            TokenKind::Keyword(Keyword::Class)
+        );
+        assert_eq!(texts("function script:Name {}")[1], "script:Name");
+        assert_eq!(texts("echo C:B :B"), ["echo", "C:B", ":B"]);
     }
 
     #[test]
