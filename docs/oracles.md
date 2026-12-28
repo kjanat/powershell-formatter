@@ -137,8 +137,9 @@ Each run resolves PowerShell's `master` once. Read-only jobs run independently.
 
 - `sources` fails on a diff in `Parser.cs`, `ast.cs` or `tokenizer.cs` from
   the pinned tag to that revision. A source change may have no observable effect.
-- `behavior (stable)` verifies the latest stable Linux archive against the
-  release asset's SHA-256 digest.
+- `behavior (stable)` installs the latest stable PowerShell with mise. The
+  action reports its version and install path, leaving the pin on `PATH`.
+  The job resolves the release tag to a commit and probes that installation.
 - `behavior (upstream)` builds the same revision used by `sources`, with the
   SDK from PowerShell's `global.json` and public NuGet packages.
 
@@ -149,7 +150,7 @@ They never evaluate a sample or refresh a fixture. Setup, build and probe
 failures are reported separately from completed comparisons.
 
 Download `parser-stable` or `parser-upstream` for checkout and source revisions,
-release asset metadata or SDK version, and `behavior.json`. The JSON records
+the build SDK version when applicable, and `behavior.json`. The JSON records
 runtime versions, parser assembly hashes, seed, inventory differences and
 the first differing field per case and category. For each changed category,
 it also gives the first original input and a bounded reduction. Review the

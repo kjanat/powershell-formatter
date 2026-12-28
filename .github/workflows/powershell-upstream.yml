@@ -32,9 +32,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
-      - env:
-          pin: ${{ needs.resolve.outputs.pin }}
-          upstream: ${{ needs.resolve.outputs.upstream }}
+      - env: ${{ needs.resolve.outputs }}
         run: |
           cd "${RUNNER_TEMP}"
           for ref in "${pin}" "${upstream}"; do
@@ -58,9 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - env:
-          pin: ${{ needs.resolve.outputs.pin }}
-          upstream: ${{ needs.resolve.outputs.upstream }}
+      - env: ${{ needs.resolve.outputs }}
         run: |
           mkdir report
           echo "checkout=${GITHUB_SHA}" >>report/source.txt
@@ -69,24 +65,19 @@ jobs:
       - run: rustup install
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
+      - uses: kjanat/mise-action@v6
+        if: matrix.channel == 'stable'
+        id: stable
+        env: { MISE_POWERSHELL_VERSION: latest }
+        with: { install_args: powershell, cache: false, env: false }
       - if: matrix.channel == 'stable'
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: ${{ github.token }}
+          version: ${{ steps.stable.outputs.powershell }}
+          install_dir: ${{ fromJSON(steps.stable.outputs.versions).powershell[0].install_path }}
         run: |
-          gh api repos/PowerShell/PowerShell/releases/latest >"${RUNNER_TEMP}/release.json"
-          tag="$(jq -er '.tag_name' "${RUNNER_TEMP}/release.json")"
-          revision="$(gh api "repos/PowerShell/PowerShell/commits/${tag}" --jq .sha)"
-          echo "stable=${revision}" >>report/source.txt
-          jq -e --arg name "powershell-${tag#v}-linux-x64.tar.gz" '
-            .assets[] | select(.name == $name) | {id, browser_download_url, digest}
-          ' "${RUNNER_TEMP}/release.json" >report/asset.json
-          url="$(jq -er .browser_download_url report/asset.json)"
-          digest="$(jq -er .digest report/asset.json)"
-          cd "${RUNNER_TEMP}"
-          curl -fsSL --retry 3 "${url}" -o pwsh.tar.gz
-          echo "${digest#sha256:}  pwsh.tar.gz" | sha256sum -c -
-          mkdir candidate
-          tar -xzf pwsh.tar.gz -C candidate
-          chmod +x candidate/pwsh
+          gh api "repos/PowerShell/PowerShell/commits/v${version}" --jq '"stable=" + .sha' >>report/source.txt
+          echo "PWSH_CANDIDATE=${install_dir}/pwsh" >>"${GITHUB_ENV}"
       - uses: actions/checkout@v7
         if: matrix.channel == 'upstream'
         with:
@@ -104,11 +95,11 @@ jobs:
         run: |
           "sdk=$(dotnet --version)" >> ../report/source.txt
           Import-Module ./build.psm1
-          Start-PSBuild -UseNuGetOrg -NoPSModuleRestore -Output "$env:RUNNER_TEMP/candidate"
+          Start-PSBuild -Configuration Release -UseNuGetOrg -NoPSModuleRestore -SkipExperimentalFeatureGeneration -Output "$env:RUNNER_TEMP/candidate"
           if (!(Test-Path "$env:RUNNER_TEMP/candidate/pwsh" -PathType Leaf)) { throw "No upstream pwsh produced." }
+          "PWSH_CANDIDATE=$env:RUNNER_TEMP/candidate/pwsh" >> $env:GITHUB_ENV
       - id: compare
         env:
-          PWSH_CANDIDATE: ${{ runner.temp }}/candidate/pwsh
           PWSH_DRIFT_REPORT: ${{ github.workspace }}/report/behavior.json
         run: cargo test --locked -p pwsh-formatter --test differential -- --ignored --exact upstream::parser_behavior
       - if: ${{ !cancelled() }}
