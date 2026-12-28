@@ -29,18 +29,6 @@
 				"oracle",
 				"dependencies: toolchain"
 			]
-		},
-		{
-			"matchManagers": [
-				"cargo"
-			],
-			"matchPackageNames": [
-				"fujo",
-				"fujo-*"
-			],
-			"groupName": "Fujo",
-			"groupSingleUpdates": true,
-			"separateMajorMinor": false
 		}
 	]
 }
