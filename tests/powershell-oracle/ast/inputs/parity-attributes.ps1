@@ -1,0 +1,1 @@
+[ValidateNotNull()]$x = 1

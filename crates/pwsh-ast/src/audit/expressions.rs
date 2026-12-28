@@ -11,26 +11,6 @@ const ROOT: &str = concat!(
 
 pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
-    if !name.starts_with("expr-")
-        && !name.starts_with("decl-")
-        && !name.starts_with("recovery-")
-        && !matches!(
-            name,
-            "incomplete" | "incomplete-array" | "incomplete-subexpression" | "unexpected-attribute"
-        )
-        && !matches!(name, "incomplete-module" | "incomplete-namespace")
-        && !name.starts_with("pipeline-")
-        && !name.starts_with("block-")
-        && !name.starts_with("flow-")
-        && !name.starts_with("interpolation")
-        && name != "incomplete-interpolation"
-        && !matches!(
-            name,
-            "comment-only" | "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
-        )
-    {
-        return None;
-    }
     let file = Path::new(ROOT).join(format!("{name}.json"));
     Some(compare_source(&file))
 }
@@ -38,8 +18,26 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
 fn compare_source(file: &Path) -> (Value, Value) {
     let mut fixture: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let source = fixture["source"].as_str().unwrap();
-    let result = parse(source);
-    let tree = &result.ast;
+    let actual = project(source);
+    let expected = json!({"ast":fixture["ast"].take(),"errors":fixture["errors"].take()});
+    (expected, actual)
+}
+
+fn project(source: &str) -> Value {
+    project_result(parse(source))
+}
+
+fn project_result(result: crate::ParseResult) -> Value {
+    let source = result.ast.source();
+    // Avoid recounting every preceding UTF-16 unit at each node.
+    let mut offsets = vec![0; source.len() + 1];
+    for (at, c) in source.char_indices() {
+        offsets[at + c.len_utf8()] = offsets[at] + c.len_utf16();
+    }
+    let tree = &Projection {
+        ast: &result.ast,
+        offsets,
+    };
     assert_eq!(
         tree.tokens()
             .iter()
@@ -62,9 +60,41 @@ fn compare_source(file: &Path) -> (Value, Value) {
             })
         })
         .collect();
-    let actual = json!({"ast":node(tree,tree.root()),"errors":errors});
-    let expected = json!({"ast":fixture["ast"].take(),"errors":fixture["errors"].take()});
-    (expected, actual)
+    json!({"ast":node(tree,tree.root()),"errors":errors})
+}
+
+#[test]
+fn context_fields_match_inventory() {
+    let source = "configuration Demo { Node localhost {} }";
+    let context = crate::ParseContext {
+        configuration: Some(crate::ConfigurationType::Resource),
+        dynamic_keywords: &["Node"],
+    };
+    let projection = project_result(crate::parse_with_context(source, context));
+    assert_eq!(projection["errors"], json!([]));
+    let config = &projection["ast"]["fields"]["EndBlock"]["fields"]["Statements"][0];
+    let keyword = &config["fields"]["Body"]["fields"]["ScriptBlock"]["fields"]["EndBlock"]["fields"]
+        ["Statements"][0];
+    let inventory: Value = serde_json::from_slice(include_bytes!(
+        "../../../../tests/powershell-oracle/ast/inventory.json"
+    ))
+    .unwrap();
+    for (item, kind) in [
+        (config, "ConfigurationDefinitionAst"),
+        (keyword, "DynamicKeywordStatementAst"),
+    ] {
+        assert_eq!(item["kind"], kind);
+        let fields = item["fields"].as_object().unwrap();
+        let schema = inventory[kind].as_object().unwrap();
+        assert_eq!(fields.len(), schema.len());
+        assert!(schema.keys().all(|key| fields.contains_key(key)));
+    }
+    assert_eq!(config["fields"]["ConfigurationType"], "Resource");
+    assert_eq!(config["fields"]["InstanceName"]["fields"]["Value"], "Demo");
+    assert_eq!(
+        keyword["fields"]["CommandElements"][0]["fields"]["Value"],
+        "Node"
+    );
 }
 
 #[test]
@@ -80,9 +110,21 @@ fn configuration_recovery_without_dsc() {
     super::coverage::projection::compare("decl-configuration", &expected, &actual).unwrap();
 }
 
-fn extent(tree: &Ast, s: Span) -> Value {
+struct Projection<'a> {
+    ast: &'a Ast,
+    offsets: Vec<usize>,
+}
+
+impl std::ops::Deref for Projection<'_> {
+    type Target = Ast;
+    fn deref(&self) -> &Ast {
+        self.ast
+    }
+}
+
+fn extent(tree: &Projection<'_>, s: Span) -> Value {
     let position = |at| tree.line_index().position(tree.source(), at);
-    let offset = |at| tree.source()[..at].encode_utf16().count();
+    let offset = |at: usize| tree.offsets[at];
     let (a, b) = (position(s.start), position(s.end));
     json!({"start":offset(s.start),"end":offset(s.end),
         "startLine":a.line, "startColumn":a.column, "endLine":b.line, "endColumn":b.column})
@@ -109,13 +151,30 @@ fn member_flags(fields: &mut Value, key: &str, flags: crate::MemberAttributes) {
     fields[key] = json!(names.join(", "));
 }
 
-fn node(tree: &Ast, id: NodeId) -> Value {
+fn type_name(tree: &Projection<'_>, t: &TypeName) -> Value {
+    let mut value = json!({"name":t.name,"fullName":t.full_name,
+        "assemblyName":t.assembly_name,"extent":extent(tree,t.extent)});
+    if let Some(parts) = &t.components {
+        if let Some(rank) = t.array_rank {
+            value["element"] = type_name(tree, &parts.base);
+            value["rank"] = json!(rank);
+        } else {
+            assert!(t.is_generic);
+            value["typeName"] = type_name(tree, &parts.base);
+            value["arguments"] = parts
+                .arguments
+                .iter()
+                .map(|arg| type_name(tree, arg))
+                .collect();
+        }
+    }
+    value
+}
+
+fn node(tree: &Projection<'_>, id: NodeId) -> Value {
     let child = |id: &NodeId| node(tree, *id);
     let list = |ids: &Vec<NodeId>| ids.iter().map(child).collect::<Vec<_>>();
-    let ty = |t: &TypeName| {
-        json!({"name":t.name,"fullName":t.full_name,
-        "assemblyName":t.assembly_name,"extent":extent(tree,t.extent)})
-    };
+    let ty = |t: &TypeName| type_name(tree, t);
     use Node::*;
     let fields = match &tree[id] {
         ScriptBlock {
@@ -432,8 +491,12 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             value,
             string_constant_type,
             nested_expressions,
-            ..
+            literal_segments,
         } => {
+            assert_eq!(literal_segments.len(), nested_expressions.len() + 1);
+            for segment in literal_segments {
+                assert!(value.get(segment.clone()).is_some());
+            }
             json!({"StringConstantType":format!("{string_constant_type:?}"),"Value":value,"NestedExpressions":list(nested_expressions)})
         }
         StringConstantExpression {
@@ -495,19 +558,41 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         ErrorExpression { nested_ast } => json!({"NestedAst":nested_ast.as_ref().map(list)}),
         ErrorStatement {
             kind,
-            flags: None,
+            flags,
             bodies,
             conditions,
             nested_ast,
         } => {
-            let token = kind.as_ref().map(|t| {
-                assert!(matches!(t.kind.as_str(), "AndAnd" | "OrOr"));
-                json!({"kind":t.kind,"extent":extent(tree,t.extent),"flags":"ParseModeInvariant","nested":null})
+            let token = |t: &crate::SyntaxToken| {
+                let traits = match t.kind.as_str() {
+                    "AndAnd" | "OrOr" => "ParseModeInvariant",
+                    "Switch" => "Keyword, StatementDoesntSupportAttributes",
+                    "Parameter" => "None",
+                    other => panic!("unmapped recovery token {other}"),
+                };
+                json!({"kind":t.kind,"extent":extent(tree,t.extent),"flags":traits,"nested":null})
+            };
+            let flags = flags.as_ref().map(|items| {
+                let mut fields = serde_json::Map::new();
+                for item in items {
+                    let pair = json!({"Item1":token(&item.token),"Item2":item.argument.as_ref().map(child)});
+                    assert!(fields.insert(item.name.clone(), pair).is_none());
+                }
+                fields
             });
-            json!({"Kind":token,"Flags":null,"Bodies":bodies.as_ref().map(list),
+            json!({"Kind":kind.as_ref().map(token),"Flags":flags,"Bodies":bodies.as_ref().map(list),
                 "Conditions":conditions.as_ref().map(list),"NestedAst":nested_ast.as_ref().map(list)})
         }
-        other => panic!("unmapped expression node: {other:?}"),
+        ConfigurationDefinition {
+            body,
+            instance_name,
+            configuration_type,
+        } => {
+            json!({"Body":child(body),"InstanceName":child(instance_name),"ConfigurationType":format!("{configuration_type:?}")})
+        }
+        DynamicKeywordStatement { command_elements } => {
+            json!({"CommandElements":list(command_elements)})
+        }
     };
     let span = tree.span(id);
     let location = if span == Span::default()
@@ -540,4 +625,20 @@ fn expression_fixtures_match_powershell() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// The offline corpus driver verifies the source hashes before requesting
+// projections. Keep serde and the reference format out of production builds.
+#[test]
+#[ignore = "run by node tests/corpus/check.mjs"]
+fn project_corpus() {
+    let dir = std::env::var_os("PWSH_CORPUS_DIR").expect("run the corpus driver");
+    let dir = Path::new(&dir);
+    let sources: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&fs::read(dir.join("sources.json")).unwrap()).unwrap();
+    let mut results = serde_json::Map::new();
+    for (name, source) in sources {
+        results.insert(name, project(&source));
+    }
+    fs::write(dir.join("ast.json"), serde_json::to_vec(&results).unwrap()).unwrap();
 }

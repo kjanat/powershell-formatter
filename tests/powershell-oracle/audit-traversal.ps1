@@ -49,7 +49,7 @@ for ($i = 0; $i -lt $examples.Count; $i++) {
     Write-SourceTree "visitor-$i" $examples[$i]
 }
 
-# Construct the four classes absent from the parsed samples using public APIs.
+# Exercise public constructors, including the two host-dependent classes.
 $tokens = $null
 $sample = [Parser]::ParseInput('parallel { break }; [int]$x', [ref]$tokens, [ref]$null)
 $extent = $sample.Extent

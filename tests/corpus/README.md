@@ -2,7 +2,7 @@
 
 The compatibility check compares 17 verbatim upstream files from seven projects with the [shared PowerShell pin](../powershell-oracle/fixtures/VERSION).
 It measures normalized token kinds, UTF-16 spans and whether the structural parser reports an error.
-Full AST and diagnostic parity belong to [#24](https://github.com/kjanat/powershell-formatter/issues/24).
+The standalone AST comparison also checks child roles, scalar values, flags, extents and ordered diagnostics.
 
 ## Run offline
 
@@ -20,13 +20,20 @@ Both sides use the [existing token oracle](../powershell-oracle/dump-tokens.ps1)
 Each [oracle entry](oracle.json) records diagnostic IDs, token count and a SHA-256 digest of the ordered JSON triples `[category, start, end]`.
 Matching spans over verified source bytes also fixes the source text of each token.
 
+The [Rust AST projection](../../crates/pwsh-ast/src/audit/expressions.rs) runs in a test binary to keep JSON support out of the library.
+The driver compares its complete tree with the SHA-256 digest of the [pinned AST projection](../powershell-oracle/dump-ast.ps1).
+It sorts object keys before hashing and preserves array order, numeric type and spelling, nulls and empty lists.
+Diagnostic IDs, UTF-16 extents and incomplete-input flags are stored directly.
+The only host exception is the single `TypeNotFound` in `unresolved.ps1`. Both trees must match and Rust must emit no diagnostic for the unresolved symbol.
+The local formatter stress file `pathological.ps1` participates in the Rust span and traversal tests separately.
+
 The table counts files per project and per primary syntax feature. A feature labels the reason for selecting a file. A mismatch can occur anywhere in that file.
 The independent totals exclude the five local [reductions](reductions/).
 The formatter's [separate invariants](../../crates/pwsh-formatter/tests/corpus.rs) still include `files/pathological.ps1` (locally authored), oracle inputs and PSScriptAnalyzer parity cases.
 
 ## Regression cases
 
-CI compares every normalized token and UTF-16 span against the pinned PowerShell projection. Any difference fails.
+CI compares tokens and syntax trees against the pinned PowerShell projections. Any unexplained difference fails.
 
 - [class.ps1](reductions/class.ps1) and [adjacent.ps1](reductions/adjacent.ps1) cover inheritance colons with and without a preceding space.
 - [alias.ps1](reductions/alias.ps1) uses `Foreach` as a command after a pipe.

@@ -153,10 +153,10 @@ impl Parser<'_> {
             self.error("UnexpectedToken", start);
             return self.partial(start, vec![]);
         };
-        self.input.advance();
+        let keyword = self.input.advance().unwrap().span;
         self.newlines();
         if kind == Keyword::Switch {
-            return self.switch_statement(start, label);
+            return self.switch_statement(start, keyword, label);
         }
         let mut until = false;
         let do_body = if kind == Keyword::Do {
@@ -269,7 +269,9 @@ impl Parser<'_> {
         self.add(start.join(&self.span(body)), node)
     }
 
-    fn switch_statement(&mut self, start: Span, label: Option<String>) -> NodeId {
+    fn switch_statement(&mut self, start: Span, keyword: Span, label: Option<String>) -> NodeId {
+        // Keep the last spelling of each flag for a partial switch header.
+        let mut header = std::collections::BTreeMap::new();
         let mut flags = SwitchFlags::empty();
         // Only the last -File argument belongs to the tree. No other
         // header flags create nodes, so a repeated -File can rewind here.
@@ -291,6 +293,9 @@ impl Parser<'_> {
                     "-file",
                 ],
             );
+            if let Some(name) = option {
+                header.insert(&name[1..], t.span);
+            }
             match option {
                 Some(pattern @ ("-regex" | "-wildcard" | "-exact")) => {
                     // Exact matching is the absence of either pattern flag.
@@ -343,8 +348,31 @@ impl Parser<'_> {
         };
         self.newlines_before(K::LCurly);
         if self.take(K::LCurly).is_none() {
-            let end = self.missing("MissingSwitchStatementClause", self.input.position());
-            return self.partial(start.join(&end), vec![condition]);
+            let end = self.missing("MissingCurlyBraceInSwitchStatement", self.input.position());
+            let flags = header
+                .into_iter()
+                .map(|(name, extent)| crate::ErrorFlag {
+                    name: name.into(),
+                    token: crate::SyntaxToken {
+                        kind: "Parameter".into(),
+                        extent,
+                    },
+                    argument: (name == "file").then_some(condition),
+                })
+                .collect::<Vec<_>>();
+            return self.add(
+                start.join(&end),
+                Node::ErrorStatement {
+                    kind: Some(crate::SyntaxToken {
+                        kind: "Switch".into(),
+                        extent: keyword,
+                    }),
+                    nested_ast: None,
+                    flags: (!flags.is_empty()).then_some(flags),
+                    conditions: filename.is_none().then(|| vec![condition]),
+                    bodies: None,
+                },
+            );
         }
         let mut clauses = vec![];
         let mut default = None;

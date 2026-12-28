@@ -88,9 +88,15 @@ impl Parser<'_> {
             let (mut extent, traps, mut statements) = self.statements(open.map(|_| K::RCurly));
             if extent == Span::default()
                 && let Some(start) = open
-                && !self.source[start.end..].starts_with('}')
+                && let Some(close) = self.input.peek()
+                && close.kind == K::RCurly
+                && let Some((last, _)) = self.source[start.end..close.span.start]
+                    .char_indices()
+                    .next_back()
             {
-                extent = Span::new(start.end, start.end);
+                // The reference empty block ends just before the final
+                // character of trivia. Keep the byte offset UTF-8 aligned.
+                extent = Span::new(start.end, start.end + last);
             }
             if let Some(id) = param_block {
                 extent = if statements.is_empty() && traps.is_none() {

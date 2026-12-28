@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = import.meta.dirname;
@@ -100,6 +101,33 @@ function inputs(files) {
 
 export const digest = tokens => sha(JSON.stringify(tokens));
 
+// Sort object keys only. Child order, nulls, scalar types and all extents
+// participate in the digest. The oracle encodes numeric literals as strings.
+export function treeDigest(ast) {
+    return sha(JSON.stringify(ast, (_, value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+        return Object.fromEntries(keys(value).map(key => [key, value[key]]));
+    }));
+}
+
+function project(sources) {
+    const dir = mkdtempSync(join(tmpdir(), "pwsh-corpus-"));
+    try {
+        writeFileSync(join(dir, "sources.json"), JSON.stringify(sources));
+        execFileSync("cargo", [
+            "test", "--offline", "--locked", "-p", "pwsh-ast", "--lib",
+            "audit::expressions::project_corpus", "--", "--exact", "--ignored",
+        ], {
+            cwd: join(root, "../.."),
+            env: { ...process.env, PWSH_CORPUS_DIR: dir },
+            stdio: "inherit",
+        });
+        return JSON.parse(readFileSync(join(dir, "ast.json")));
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
 function oracle(cases) {
     const output = execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", join(root, "reference.ps1")], {
         input: Object.values(cases).map(c => c.local + "\n").join(""),
@@ -107,11 +135,18 @@ function oracle(cases) {
         maxBuffer: 16 * 1024 * 1024,
     });
     const result = {};
-    for (const line of output.trimEnd().split(/\r?\n/)) {
-        const { file, tokens, errors } = JSON.parse(line);
+    const lines = output.trimEnd().split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 2) {
+        const { file, tokens, errors } = JSON.parse(lines[i]);
+        const projection = JSON.parse(lines[i + 1]);
+        assert.equal(projection.source, cases[file].source);
+        assert.deepEqual(projection.errors.map(e => e.id), errors);
         assert(!Object.hasOwn(result, file), file);
         const stream = tokens.map(({ k, start, end }) => [k, start, end]);
-        result[file] = { errors, count: tokens.length, sha256: digest(stream) };
+        result[file] = {
+            errors, count: tokens.length, sha256: digest(stream),
+            astSha256: treeDigest(projection.ast), diagnostics: projection.errors,
+        };
     }
     assert.deepEqual(keys(result), keys(cases));
     return { pinSha256: sha(pin), samples: result };
@@ -127,7 +162,17 @@ export function compare(actual, reference, status = "valid") {
     assert.equal(digest(actual.tokens), reference.sha256, "token kind or span mismatch");
 }
 
-function report(cases, samples, actual) {
+export function compareTree(actual, reference, status) {
+    assert.equal(treeDigest(actual.ast), reference.astSha256, "AST field, role or extent mismatch");
+    const expected = reference.diagnostics;
+    assert.deepEqual(expected.map(e => e.id), reference.errors);
+    // Only host resolution of the external base type is outside the parser.
+    if (status === "context") assert.deepEqual(reference.errors, ["TypeNotFound"]);
+    assert.deepEqual(actual.errors, status === "context" ? [] : expected, "parse diagnostics");
+}
+
+function report(cases, samples, actual, trees) {
+    assert.deepEqual(keys(trees), keys(cases));
     assert.deepEqual(keys(samples), keys(cases));
     assert.deepEqual(keys(actual), keys(cases));
     const totals = new Map();
@@ -136,6 +181,7 @@ function report(cases, samples, actual) {
         let failed = false;
         try {
             compare(actual[name], samples[name], status);
+            compareTree(trees[name], samples[name], status);
         } catch (error) {
             failures++;
             failed = true;
@@ -178,7 +224,7 @@ async function main(mode) {
         input: JSON.stringify(sources),
         maxBuffer: 16 * 1024 * 1024,
     });
-    report(cases, samples, JSON.parse(result));
+    report(cases, samples, JSON.parse(result), project(sources));
 }
 
 if (import.meta.filename === process.argv[1]) await main(process.argv[2] ?? "--check");

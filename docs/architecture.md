@@ -117,11 +117,14 @@ trap type constraints.
 
 A flat arena and explicit worklist keep traversal and destruction off the
 call stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
-walks a constructed function and reports its pipeline commands, arguments
-and enclosing function.
+parses a function, prints each command and its enclosing function, and
+uses `Nested::Enter` to reach `Get-Date` inside a string substitution.
+The example also reports a later missing operand at line 5, UTF-16 column
+15. The source includes an emoji so a byte column would be incorrect.
+It runs with cached Cargo dependencies and requires no PowerShell or .NET.
 
 ```sh
-cargo run -p pwsh-ast --example commands
+cargo run --offline --locked -p pwsh-ast --example commands
 cargo test -p pwsh-ast
 cargo build -p pwsh-ast --target wasm32-unknown-unknown
 ```

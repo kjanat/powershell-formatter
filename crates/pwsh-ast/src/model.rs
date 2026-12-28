@@ -4,7 +4,7 @@ use crate::{NodeId, Span};
 use bitflags::bitflags;
 
 /// Type spelling and resolution-independent information for an ITypeName.
-/// Full names retain generic arguments and array suffixes without recursive ownership.
+/// Parsed type components are bounded by the grammar nesting limit.
 #[derive(Debug, Clone)]
 pub struct TypeName {
     pub extent: Span,
@@ -13,6 +13,26 @@ pub struct TypeName {
     pub assembly_name: Option<String>,
     pub is_generic: bool,
     pub array_rank: Option<usize>,
+    /// The type before the final array or generic suffix, and its arguments.
+    pub components: Option<Box<TypeComponents>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeComponents {
+    pub base: TypeName,
+    pub arguments: Vec<TypeName>,
+}
+
+impl TypeName {
+    pub(crate) fn remap(&mut self, map: &impl Fn(Span) -> Span) {
+        self.extent = map(self.extent);
+        if let Some(parts) = &mut self.components {
+            parts.base.remap(map);
+            for arg in &mut parts.arguments {
+                arg.remap(map);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

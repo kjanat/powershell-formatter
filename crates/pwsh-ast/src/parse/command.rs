@@ -28,6 +28,19 @@ impl Parser<'_> {
                 continue;
             }
             let element = match t.kind {
+                K::Unknown
+                    if t.text(self.source) == "`" && t.span.end == self.input.end_offset() =>
+                {
+                    self.input.advance();
+                    self.errors.push(super::ParseError {
+                        phase: super::DiagnosticPhase::Lexical,
+                        id: "IncompleteString",
+                        span: Span::new(t.span.end, t.span.end),
+                        synthetic_eof: true,
+                        incomplete_input: true,
+                    });
+                    break;
+                }
                 K::Comma => {
                     self.input.advance();
                     self.error("MissingArgument", t.span);

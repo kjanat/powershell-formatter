@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { assets, compare, decode, digest, verify } from "./check.mjs";
+import { assets, compare, compareTree, decode, digest, treeDigest, verify } from "./check.mjs";
 
 const manifest = () => JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url)));
 
@@ -77,4 +77,17 @@ test("syntax errors and resolution failures stay distinct from valid cases", () 
     assert.throws(() => compare(clean, invalid, "invalid"));
     assert.throws(() => compare(clean, context));
     assert.throws(() => compare(clean, invalid, "context"));
+});
+
+test("AST parity preserves roles, scalar fields, extents and ordered diagnostics", () => {
+    const ast = { kind: "PipelineAst", fields: { Background: false, PipelineElements: [] }, extent: { start: 0, end: 1 } };
+    const diagnostic = { id: "MissingEndCurlyBrace", incompleteInput: true };
+    const expected = { astSha256: treeDigest(ast), errors: [diagnostic.id], diagnostics: [diagnostic] };
+    const check = (tree, errors = [diagnostic]) => compareTree({ ast: tree, errors }, expected, "invalid");
+    check({ extent: ast.extent, fields: ast.fields, kind: ast.kind });
+    assert.throws(() => check({ ...ast, fields: { Background: false } }));
+    assert.throws(() => check({ ...ast, fields: { ...ast.fields, Background: true } }));
+    assert.throws(() => check({ ...ast, extent: { start: 0, end: 2 } }));
+    assert.throws(() => check(ast, [{ ...diagnostic, incompleteInput: false }]));
+    assert.throws(() => compareTree({ ast, errors: [] }, expected, "context"));
 });

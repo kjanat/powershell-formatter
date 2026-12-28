@@ -31,8 +31,16 @@ name  = "formatter"
 path  = "fuzz_targets/formatter.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "ast"
+path  = "fuzz_targets/ast.rs"
+test  = false
+
 [dependencies]
 libfuzzer-sys  = "0.4"
+pwsh-ast       = { path = "../crates/pwsh-ast" }
 pwsh-formatter = { path = "../crates/pwsh-formatter" }
 pwsh-parser    = { path = "../crates/pwsh-parser" }
 
