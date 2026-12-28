@@ -1069,14 +1069,10 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         let hex_or_binary = if bytes.get(i) == Some(&b'0') {
             match bytes.get(i + 1) {
                 Some(b'x' | b'X') => {
+                    // PowerShell prepends a zero hex digit, so even `0x` is zero.
                     i += 2;
-                    let s = i;
                     while bytes.get(i).is_some_and(u8::is_ascii_hexdigit) {
                         i += 1;
-                    }
-                    if i == s {
-                        self.pos = saved;
-                        return false;
                     }
                     true
                 }
@@ -1086,7 +1082,9 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                     while bytes.get(i).is_some_and(|b| matches!(b, b'0' | b'1')) {
                         i += 1;
                     }
-                    if i == s {
+                    // Bare `0b` is generic. A sign keeps it numeric so the
+                    // parser can report BadNumericConstant for `-0b`.
+                    if i == s && !signed {
                         self.pos = saved;
                         return false;
                     }
@@ -1118,8 +1116,10 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
             }
             if matches!(bytes.get(i), Some(b'e' | b'E')) {
                 let mut j = i + 1;
-                if matches!(bytes.get(j), Some(b'+' | b'-')) {
-                    j += 1;
+                if let Some(sign) = self.char_at(j)
+                    && (sign == '+' || is_dash(sign))
+                {
+                    j += sign.len_utf8();
                 }
                 if bytes.get(j).is_some_and(u8::is_ascii_digit) {
                     i = j;
@@ -2061,6 +2061,16 @@ mod tests {
         assert_eq!(texts("echo 1kb")[1], "1kb");
         assert_eq!(kinds("echo 1kb")[1], TokenKind::Number);
         assert_eq!(kinds("echo 2k")[1], TokenKind::Generic);
+    }
+
+    #[test]
+    fn radix_prefixes_and_exponent_signs() {
+        for src in ["0x", "-0X", "0xkb", "-0b", "1e–2", "1e—2", "1.5E―2d"] {
+            assert_eq!(kinds(src), [TokenKind::Number], "{src}");
+        }
+        for src in ["0b", "0B", "0xg", "1e−2", "1e—"] {
+            assert_eq!(kinds(src), [TokenKind::Generic], "{src}");
+        }
     }
 
     #[test]

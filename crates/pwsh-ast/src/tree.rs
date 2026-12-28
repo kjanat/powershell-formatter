@@ -86,7 +86,24 @@ impl Builder {
         Ok(id)
     }
 
+    pub(crate) fn node(&self, id: NodeId) -> &Node {
+        &self.entries[id.index()].node
+    }
+
+    pub(crate) fn span(&self, id: NodeId) -> Span {
+        self.entries[id.index()].span
+    }
+
     pub fn finish(self, root: NodeId) -> Result<Ast, BuildError> {
+        let tokens = pwsh_parser::tokenize(&self.source).tokens;
+        self.finish_with_tokens(root, tokens)
+    }
+
+    pub(crate) fn finish_with_tokens(
+        self,
+        root: NodeId,
+        tokens: Vec<Token>,
+    ) -> Result<Ast, BuildError> {
         let entry = self
             .entries
             .get(root.index())
@@ -103,7 +120,7 @@ impl Builder {
         }
         Ok(Ast {
             lines: LineIndex::new(&self.source),
-            tokens: pwsh_parser::tokenize(&self.source).tokens,
+            tokens,
             source: self.source,
             entries: self.entries,
             edges: self.edges,
