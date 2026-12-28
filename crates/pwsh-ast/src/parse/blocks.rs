@@ -15,12 +15,22 @@ fn named(kind: Option<K>) -> Option<BlockKind> {
 
 impl Parser<'_> {
     pub(super) fn script(&mut self, open: Option<Span>) -> NodeId {
-        self.script_body(open, false)
+        self.script_body(open, false, None)
     }
 
-    fn script_body(&mut self, open: Option<Span>, filter: bool) -> NodeId {
+    pub(super) fn script_body(
+        &mut self,
+        open: Option<Span>,
+        filter: bool,
+        base_call: Option<NodeId>,
+    ) -> NodeId {
         self.input.set_mode(Mode::StatementStart);
         self.newlines();
+        let using_statements = if open.is_none() {
+            self.using_directives()
+        } else {
+            vec![]
+        };
         let param_block = self.param_block();
         self.input.set_mode(Mode::StatementStart);
         self.separators();
@@ -29,7 +39,7 @@ impl Parser<'_> {
         let mut process_block = None;
         let mut end_block = None;
         let mut clean_block = None;
-        if named(self.kind()).is_some() {
+        if base_call.is_none() && named(self.kind()).is_some() {
             while let Some(block_kind) = named(self.kind()) {
                 let mark = self.checkpoint();
                 let start = self.input.advance().unwrap().span;
@@ -75,7 +85,7 @@ impl Parser<'_> {
                 self.rewind(mark);
             }
         } else {
-            let (mut extent, traps, statements) = self.statements(open.map(|_| K::RCurly));
+            let (mut extent, traps, mut statements) = self.statements(open.map(|_| K::RCurly));
             if extent == Span::default()
                 && let Some(start) = open
                 && !self.source[start.end..].starts_with('}')
@@ -88,6 +98,11 @@ impl Parser<'_> {
                 } else {
                     self.span(id).join(&extent)
                 };
+            }
+            // A base constructor invocation precedes the written statements
+            // in the tree, but its span lies outside the method body.
+            if let Some(call) = base_call {
+                statements.insert(0, call);
             }
             let block_kind = if filter {
                 BlockKind::Process
@@ -125,7 +140,7 @@ impl Parser<'_> {
         self.add(
             span,
             Node::ScriptBlock {
-                using_statements: vec![],
+                using_statements,
                 attributes: vec![],
                 param_block,
                 dynamic_param_block,
@@ -162,7 +177,16 @@ impl Parser<'_> {
             let end = self.missing("MissingFunctionBody", self.input.position());
             return self.partial(keyword.span.join(&end), parameters.unwrap_or_default());
         };
-        let body = self.script_body(Some(open.span), is_filter);
+        let is_workflow = keyword.kind == K::Keyword(Keyword::Workflow);
+        let outer = std::mem::replace(&mut self.in_workflow, is_workflow);
+        let body = self.script_body(Some(open.span), is_filter, None);
+        self.in_workflow = outer;
+        if is_workflow {
+            self.semantic_error(
+                "WorkflowNotSupportedInPowerShellCore",
+                keyword.span.join(&self.span(body)),
+            );
+        }
         if parameters.is_some()
             && let Node::ScriptBlock {
                 param_block: Some(id),
@@ -176,11 +200,30 @@ impl Parser<'_> {
             Node::FunctionDefinition {
                 name,
                 is_filter,
-                is_workflow: false,
+                is_workflow,
                 parameters,
                 body,
             },
         )
+    }
+
+    // Look past attribute lists without building nodes or diagnosing a
+    // possible cast. The caller owns the scanner checkpoint.
+    pub(super) fn skip_attributes(&mut self) {
+        while self.take(K::LBracket).is_some() {
+            let mut depth = 1;
+            while depth > 0
+                && let Some(t) = self.input.advance()
+            {
+                match t.kind {
+                    K::LBracket => depth += 1,
+                    K::RBracket => depth -= 1,
+                    _ => {}
+                }
+            }
+            self.input.set_mode(Mode::StatementStart);
+            self.newlines();
+        }
     }
 
     fn param_block(&mut self) -> Option<NodeId> {
@@ -190,20 +233,7 @@ impl Parser<'_> {
         }
         {
             self.input.checkpoint();
-            while self.take(K::LBracket).is_some() {
-                let mut depth = 1;
-                while depth > 0
-                    && let Some(t) = self.input.advance()
-                {
-                    match t.kind {
-                        K::LBracket => depth += 1,
-                        K::RBracket => depth -= 1,
-                        _ => {}
-                    }
-                }
-                self.input.set_mode(Mode::StatementStart);
-                self.newlines();
-            }
+            self.skip_attributes();
             let param = self.take(K::Keyword(Keyword::Param)).is_some() && {
                 self.newlines();
                 self.kind() == Some(K::LParen)
@@ -239,7 +269,7 @@ impl Parser<'_> {
         ))
     }
 
-    fn parameters(&mut self) -> Vec<NodeId> {
+    pub(super) fn parameters(&mut self) -> Vec<NodeId> {
         let mut parameters = vec![];
         loop {
             self.input.set_mode(Mode::ExprOperand);
@@ -286,71 +316,76 @@ impl Parser<'_> {
         parameters
     }
 
-    fn attributes(&mut self) -> Vec<NodeId> {
+    pub(super) fn attributes(&mut self) -> Vec<NodeId> {
         let mut attributes = vec![];
-        while let Some(open) = self.take(K::LBracket) {
-            self.newlines();
-            let Some(type_name) = self.type_name(0, true) else {
-                self.missing("MissingTypename", open.span.end);
-                break;
-            };
-            let node = if self.take(K::LParen).is_some() {
-                let mut positional_arguments = vec![];
-                let mut named_arguments = vec![];
-                loop {
-                    self.input.set_mode(Mode::ExprOperand);
-                    self.newlines();
-                    if matches!(self.kind(), None | Some(K::RParen | K::RBracket)) {
-                        break;
-                    }
-                    if let Some(t) = self.take(K::Identifier) {
-                        self.input.set_mode(Mode::ExprOperator);
-                        let expression_omitted = self.operator() != Some(Op::Equals);
-                        let argument = if expression_omitted {
-                            self.add(
-                                t.span,
-                                Node::ConstantExpression {
-                                    value: Constant {
-                                        type_name: "System.Boolean".into(),
-                                        value: "True".into(),
-                                    },
-                                },
-                            )
-                        } else {
-                            self.input.advance();
-                            self.newlines();
-                            self.expression(false)
-                        };
-                        named_arguments.push(self.add(
-                            t.span.join(&self.span(argument)),
-                            Node::NamedAttributeArgument {
-                                argument_name: t.text(self.source).into(),
-                                argument,
-                                expression_omitted,
-                            },
-                        ));
-                    } else {
-                        positional_arguments.push(self.expression(false));
-                    }
-                    self.newlines();
-                    if self.take(K::Comma).is_none() {
-                        break;
-                    }
-                }
-                self.close(K::RParen, "MissingEndParenthesisInAttribute");
-                Node::Attribute {
-                    type_name,
-                    positional_arguments,
-                    named_arguments,
-                }
-            } else {
-                Node::TypeConstraint { type_name }
-            };
-            let end = self.close(K::RBracket, "EndSquareBracketExpectedAtEndOfAttribute");
-            attributes.push(self.add(open.span.join(&end), node));
-            self.newlines();
+        while let Some(attribute) = self.attribute() {
+            attributes.push(attribute);
         }
         attributes
+    }
+
+    pub(super) fn attribute(&mut self) -> Option<NodeId> {
+        let open = self.take(K::LBracket)?;
+        self.newlines();
+        let Some(type_name) = self.type_name(0, true) else {
+            self.missing("MissingTypename", open.span.end);
+            return None;
+        };
+        let node = if self.take(K::LParen).is_some() {
+            let mut positional_arguments = vec![];
+            let mut named_arguments = vec![];
+            loop {
+                self.input.set_mode(Mode::ExprOperand);
+                self.newlines();
+                if matches!(self.kind(), None | Some(K::RParen | K::RBracket)) {
+                    break;
+                }
+                if let Some(t) = self.take(K::Identifier) {
+                    self.input.set_mode(Mode::ExprOperator);
+                    let expression_omitted = self.operator() != Some(Op::Equals);
+                    let argument = if expression_omitted {
+                        self.add(
+                            t.span,
+                            Node::ConstantExpression {
+                                value: Constant {
+                                    type_name: "System.Boolean".into(),
+                                    value: "True".into(),
+                                },
+                            },
+                        )
+                    } else {
+                        self.input.advance();
+                        self.newlines();
+                        self.expression(false)
+                    };
+                    named_arguments.push(self.add(
+                        t.span.join(&self.span(argument)),
+                        Node::NamedAttributeArgument {
+                            argument_name: t.text(self.source).into(),
+                            argument,
+                            expression_omitted,
+                        },
+                    ));
+                } else {
+                    positional_arguments.push(self.expression(false));
+                }
+                self.newlines();
+                if self.take(K::Comma).is_none() {
+                    break;
+                }
+            }
+            self.close(K::RParen, "MissingEndParenthesisInAttribute");
+            Node::Attribute {
+                type_name,
+                positional_arguments,
+                named_arguments,
+            }
+        } else {
+            Node::TypeConstraint { type_name }
+        };
+        let end = self.close(K::RBracket, "EndSquareBracketExpectedAtEndOfAttribute");
+        self.newlines();
+        Some(self.add(open.span.join(&end), node))
     }
 }
 

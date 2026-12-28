@@ -11,7 +11,7 @@ mod parse;
 mod tree;
 
 pub use model::*;
-pub use parse::{ParseError, ParseResult, parse};
+pub use parse::{ParseContext, ParseError, ParseResult, parse, parse_with_context};
 pub use pwsh_parser::{
     Keyword, LineIndex, OperatorKind, Position, Span, Token, TokenFlags, TokenKind,
 };

@@ -20,7 +20,32 @@ impl Parser<'_> {
         use Keyword::*;
         match self.kind() {
             Some(K::Keyword(If)) => return Some(self.nested(Self::if_statement)),
-            Some(K::Keyword(Function | Filter)) => return Some(self.nested(Self::function)),
+            Some(K::Keyword(Configuration)) => {
+                if let Some(kind) = self.context.configuration {
+                    return Some(self.nested(|p| p.configuration(kind)));
+                }
+                self.unavailable_configuration();
+                return None;
+            }
+            Some(K::Generic | K::Identifier) if self.is_dynamic_keyword() => {
+                return Some(self.nested(Self::dynamic_keyword));
+            }
+            Some(K::Keyword(Data)) => return Some(self.nested(Self::data_statement)),
+            Some(K::Keyword(Using)) => return Some(self.nested(Self::misplaced_using)),
+            Some(K::Keyword(Parallel | Sequence)) => return Some(self.nested(Self::legacy_block)),
+            Some(K::Keyword(Class | Enum)) => {
+                return Some(self.nested(|p| p.type_definition(vec![])));
+            }
+            Some(K::LBracket) if self.starts_type_definition() => {
+                return Some(self.nested(|p| {
+                    let attributes = p.attributes();
+                    p.input.set_mode(Mode::StatementStart);
+                    p.type_definition(attributes)
+                }));
+            }
+            Some(K::Keyword(Function | Filter | Workflow)) => {
+                return Some(self.nested(Self::function));
+            }
             Some(K::Keyword(Try | Trap)) => return Some(self.nested(Self::exception)),
             Some(K::Keyword(Break | Continue | Throw | Return | Exit)) => {
                 return Some(self.nested(Self::jump));

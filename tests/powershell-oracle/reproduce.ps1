@@ -9,6 +9,9 @@ if ($Culture) {
     [cultureinfo]::CurrentUICulture = $Culture
     & "$PSScriptRoot/generate-ast.ps1"
     & "$PSScriptRoot/generate.ps1"
+    if ($IsLinux) {
+        & "$PSScriptRoot/dump-ast.ps1" -Path "$PSScriptRoot/ast/linux/decl-configuration.ps1" -OutPath "$PSScriptRoot/ast/linux/decl-configuration.json"
+    }
     return
 }
 
@@ -35,9 +38,17 @@ try {
         Copy-Item "$PSScriptRoot/inputs" $dir -Recurse
         Copy-Item "$PSScriptRoot/ast/inputs" "$dir/ast" -Recurse
         Copy-Item "$PSScriptRoot/ast/inventory.json", "$PSScriptRoot/ast/surface.txt" "$dir/ast"
+        # DSC availability changes the recovery tree. Replay the pinned
+        # Linux environment separately from portable parser fixtures.
+        $paths = @('fixtures', 'ast/fixtures')
+        if ($IsLinux) {
+            [void][IO.Directory]::CreateDirectory("$dir/ast/linux")
+            Copy-Item "$PSScriptRoot/ast/linux/*.ps1" "$dir/ast/linux"
+            $paths += 'ast/linux'
+        }
         & pwsh -NoProfile -File "$dir/reproduce.ps1" -Culture $locale
         if ($LASTEXITCODE) { throw "Regeneration failed under $locale" }
-        foreach ($path in 'fixtures', 'ast/fixtures') {
+        foreach ($path in $paths) {
             Assert-Fixtures "$PSScriptRoot/$path" "$dir/$path"
         }
     }

@@ -206,6 +206,8 @@ impl Parser<'_> {
         let mark = self.tree.checkpoint();
         let mut nested = Parser::new(&scan.decoded);
         nested.depth = self.depth;
+        nested.context = self.context;
+        nested.in_workflow = self.in_workflow;
         self.tree.swap_arena(&mut nested.tree);
         let id = nested.parse_substitution(scan.decoded.len(), scan.complete);
         let map = |at| scan.offset(at) + span.start;

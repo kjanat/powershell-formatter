@@ -69,6 +69,10 @@ impl Parser<'_> {
             if matches!(
                 self.tree.node(statement),
                 Node::IfStatement { .. }
+                    | Node::TypeDefinition { .. }
+                    | Node::ConfigurationDefinition { .. }
+                    | Node::BlockStatement { .. }
+                    | Node::DataStatement { .. }
                     | Node::FunctionDefinition { .. }
                     | Node::DoWhileStatement { .. }
                     | Node::DoUntilStatement { .. }
@@ -94,6 +98,7 @@ impl Parser<'_> {
             }
             if let Some(next) = self.input.peek()
                 && Some(next.kind) != stop
+                && !next.kind.is_close_delimiter()
                 && !matches!(next.kind, K::Semicolon | K::Newline | K::AndAnd | K::OrOr)
             {
                 self.error("UnexpectedToken", next.span);

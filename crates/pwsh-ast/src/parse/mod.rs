@@ -1,9 +1,12 @@
 //! PowerShell grammar over the same lossless scanner as the formatter.
 mod blocks;
+mod classes;
 mod command;
+mod directives;
 mod expression;
 mod flow;
 mod interpolation;
+mod legacy;
 mod number;
 mod pipeline;
 mod redirection;
@@ -59,7 +62,24 @@ pub struct ParseResult {
 /// ```
 #[must_use]
 pub fn parse(source: &str) -> ParseResult {
+    parse_with_context(source, ParseContext::default())
+}
+
+/// Optional grammar supplied by the caller, independent of any host runspace.
+/// Names are matched case-insensitively at statement boundaries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ParseContext<'a> {
+    /// Enable configuration definitions of the selected kind.
+    pub configuration: Option<crate::ConfigurationType>,
+    /// Command-style dynamic keywords. No command lookup or schema loading occurs.
+    pub dynamic_keywords: &'a [&'a str],
+}
+
+/// Parse with explicit keyword metadata. The tree owns its source and values.
+#[must_use]
+pub fn parse_with_context(source: &str, context: ParseContext<'_>) -> ParseResult {
     let mut p = Parser::new(source);
+    p.context = context;
     let root = p.script(None);
     let scan = p.input.finish();
     scan_errors(&mut p.errors, scan.diagnostics, source.len());
@@ -75,17 +95,21 @@ pub fn parse(source: &str) -> ParseResult {
 }
 
 struct Parser<'a> {
+    context: ParseContext<'a>,
     source: &'a str,
     input: Cursor<'a>,
     tree: Builder,
     errors: Vec<ParseError>,
     semantic_errors: Vec<ParseError>,
     depth: usize,
+    in_workflow: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
+            context: ParseContext::default(),
+            in_workflow: false,
             source,
             input: Cursor::new(source),
             tree: Builder::new(source),

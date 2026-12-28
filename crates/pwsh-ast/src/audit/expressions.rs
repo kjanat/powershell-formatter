@@ -12,6 +12,8 @@ const ROOT: &str = concat!(
 pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
     if !name.starts_with("expr-")
+        && !name.starts_with("decl-")
+        && !matches!(name, "incomplete-module" | "incomplete-namespace")
         && !name.starts_with("pipeline-")
         && !name.starts_with("block-")
         && !name.starts_with("flow-")
@@ -25,6 +27,10 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         return None;
     }
     let file = Path::new(ROOT).join(format!("{name}.json"));
+    Some(compare_source(&file))
+}
+
+fn compare_source(file: &Path) -> (Value, Value) {
     let mut fixture: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let source = fixture["source"].as_str().unwrap();
     let result = parse(source);
@@ -53,7 +59,20 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         .collect();
     let actual = json!({"ast":node(tree,tree.root()),"errors":errors});
     let expected = json!({"ast":fixture["ast"].take(),"errors":fixture["errors"].take()});
-    Some((expected, actual))
+    (expected, actual)
+}
+
+#[test]
+fn configuration_recovery_without_dsc() {
+    let dir = Path::new(ROOT).parent().unwrap().join("linux");
+    let file = dir.join("decl-configuration.json");
+    let fixture: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        fixture["source"],
+        fs::read_to_string(dir.join("decl-configuration.ps1")).unwrap()
+    );
+    let (expected, actual) = compare_source(&file);
+    super::coverage::projection::compare("decl-configuration", &expected, &actual).unwrap();
 }
 
 fn extent(tree: &Ast, s: Span) -> Value {
@@ -62,6 +81,27 @@ fn extent(tree: &Ast, s: Span) -> Value {
     let (a, b) = (position(s.start), position(s.end));
     json!({"start":offset(s.start),"end":offset(s.end),
         "startLine":a.line, "startColumn":a.column, "endLine":b.line, "endColumn":b.column})
+}
+
+fn member_flags(fields: &mut Value, key: &str, flags: crate::MemberAttributes) {
+    use crate::MemberAttributes as M;
+    let mut names = vec![];
+    for (flag, name) in [
+        (M::PUBLIC, "Public"),
+        (M::PRIVATE, "Private"),
+        (M::STATIC, "Static"),
+        (M::LITERAL, "Literal"),
+        (M::HIDDEN, "Hidden"),
+    ] {
+        let present = flags.contains(flag);
+        if flag != M::LITERAL {
+            fields[format!("Is{name}")] = json!(present);
+        }
+        if present {
+            names.push(name);
+        }
+    }
+    fields[key] = json!(names.join(", "));
 }
 
 fn node(tree: &Ast, id: NodeId) -> Value {
@@ -103,6 +143,82 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         }
         StatementBlock { traps, statements } => {
             json!({"Traps":traps.as_ref().map(list),"Statements":list(statements)})
+        }
+        UsingStatement {
+            name,
+            module_specification,
+            alias,
+            using_kind,
+        } => json!({
+            "Name":name.as_ref().map(child),"ModuleSpecification":module_specification.as_ref().map(child),
+            "Alias":alias.as_ref().map(child),"UsingStatementKind":format!("{using_kind:?}")
+        }),
+        DataStatement {
+            variable,
+            commands_allowed,
+            body,
+        } => json!({
+            "Variable":variable,"CommandsAllowed":list(commands_allowed),"Body":child(body)
+        }),
+        BlockStatement { kind, body } => json!({
+            "Kind":{"kind":kind.kind,"extent":extent(tree,kind.extent),"flags":"Keyword, StatementDoesntSupportAttributes","nested":null},
+            "Body":child(body)
+        }),
+        TypeDefinition {
+            attributes,
+            base_types,
+            members,
+            name,
+            type_attributes,
+        } => {
+            use crate::TypeAttributes as T;
+            let kind = match *type_attributes {
+                T::CLASS => "Class",
+                T::ENUM => "Enum",
+                T::INTERFACE => "Interface",
+                other => panic!("unsupported type flags {other:?}"),
+            };
+            json!({"Attributes":list(attributes),"BaseTypes":list(base_types),"Members":list(members),"Name":name,
+                "TypeAttributes":kind,"IsClass":type_attributes.contains(T::CLASS),
+                "IsEnum":type_attributes.contains(T::ENUM),"IsInterface":type_attributes.contains(T::INTERFACE)})
+        }
+        PropertyMember {
+            attributes,
+            property_type,
+            initial_value,
+            name,
+            property_attributes,
+        } => {
+            let mut fields = json!({"Name":name,"Attributes":list(attributes),
+                "PropertyType":property_type.as_ref().map(child),"InitialValue":initial_value.as_ref().map(child)});
+            member_flags(&mut fields, "PropertyAttributes", *property_attributes);
+            fields
+        }
+        FunctionMember {
+            attributes,
+            return_type,
+            definition,
+            name,
+            method_attributes,
+            is_constructor,
+        } => {
+            // PowerShell exposes parameters and body directly as well as
+            // visiting their owning FunctionDefinitionAst.
+            let FunctionDefinition {
+                parameters,
+                body,
+                name: inner,
+                is_filter: false,
+                is_workflow: false,
+            } = &tree[*definition]
+            else {
+                panic!("expected method definition")
+            };
+            assert_eq!(name, inner);
+            let mut fields = json!({"Name":name,"Attributes":list(attributes),"IsConstructor":is_constructor,
+                "ReturnType":return_type.as_ref().map(child),"Body":child(body),"Parameters":parameters.as_ref().map(list).unwrap_or_default()});
+            member_flags(&mut fields, "MethodAttributes", *method_attributes);
+            fields
         }
         FunctionDefinition {
             name,
@@ -328,7 +444,15 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         } => {
             json!({"Expression":child(expression),"Member":child(member),"Static":is_static,"NullConditional":null_conditional})
         }
-        InvokeMemberExpression {
+        BaseCtorInvokeMemberExpression {
+            expression,
+            member,
+            is_static,
+            null_conditional,
+            arguments,
+            generic_type_arguments,
+        }
+        | InvokeMemberExpression {
             expression,
             member,
             is_static,

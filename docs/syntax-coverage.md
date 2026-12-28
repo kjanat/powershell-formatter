@@ -52,6 +52,10 @@ can itself be well formed.
 - `visitor-*` and constructor cases come from
   [audit-traversal.ps1](../tests/powershell-oracle/audit-traversal.ps1).
 
+The `decl-*` fixtures and incomplete module and namespace cases also compare
+source projections. See [declaration parsing](declarations.md) for the boundary
+between source evidence and constructed keyword examples.
+
 ## Reviewing the baseline before #24
 
 The [baseline](../tests/powershell-oracle/ast/syntax-baseline.json) records
