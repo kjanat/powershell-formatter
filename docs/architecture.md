@@ -64,8 +64,12 @@ hold tree-local IDs. Shared supporting representations include the following.
   operators. `Constant` carries a type name and invariant value as text.
   The source span retains the literal spelling.
 
-Call `pwsh_ast::parse(source)` to parse [expression statements](syntax-coverage.md)
+Call `pwsh_ast::parse(source)` to parse [expressions, commands and pipelines](syntax-coverage.md)
 and inspect diagnostics, or construct trees bottom-up with `Builder`.
+An assignment owns its whole right-hand statement. A pipeline keeps
+expression and command stages in source order with redirections on each
+stage. Chains group left to right and carry the background flag on the
+outermost node. Command names remain unresolved.
 The builder checks span boundaries and single-parent topology. Grammar
 productions are responsible for the kinds allowed in each child role.
 `children` exposes every structural edge. `visit` follows PowerShell 7.7.1

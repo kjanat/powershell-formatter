@@ -174,7 +174,7 @@ impl Parser<'_> {
 
     // In [int],$x the comma separates elements. Only [int](,$x) casts
     // the single-element array.
-    fn can_start_operand(&mut self) -> bool {
+    pub(super) fn can_start_operand(&mut self) -> bool {
         self.input.peek().is_some_and(|t| {
             matches!(
                 t.kind,
@@ -208,7 +208,7 @@ impl Parser<'_> {
             K::Variable | K::SplattedVariable => {
                 let splatted = t.kind == K::SplattedVariable;
                 if splatted && !argument {
-                    self.error("SplattingNotPermitted", t.span);
+                    self.semantic_error("SplattingNotPermitted", t.span);
                 }
                 let text = &t.text(self.source)[1..];
                 let path = if let Some(braced) = text.strip_prefix('{') {
@@ -384,7 +384,7 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn postfix(&mut self, mut receiver: NodeId) -> NodeId {
+    pub(super) fn member_access(&mut self, mut receiver: NodeId) -> NodeId {
         let using = matches!(self.tree.node(receiver), Node::VariableExpression { .. })
             && self.span(receiver).text(self.source)[1..]
                 .trim_start_matches('{')
@@ -428,7 +428,7 @@ impl Parser<'_> {
         }
         if using {
             if let Some(invalid) = self.invalid_using(receiver) {
-                self.error("InvalidUsingExpression", self.span(invalid));
+                self.semantic_error("InvalidUsingExpression", self.span(invalid));
             }
             receiver = self.add(
                 self.span(receiver),
@@ -437,6 +437,11 @@ impl Parser<'_> {
                 },
             );
         }
+        receiver
+    }
+
+    fn postfix(&mut self, primary: NodeId) -> NodeId {
+        let mut receiver = self.member_access(primary);
         if matches!(self.operator(), Some(Op::PlusPlus | Op::MinusMinus)) {
             let t = self.input.advance().unwrap();
             self.check_target(receiver, false, true);
@@ -607,7 +612,7 @@ impl Parser<'_> {
                     redirections,
                 } if redirections.is_empty() => pending.push(*expression),
                 _ => {
-                    self.error(
+                    self.semantic_error(
                         if increment {
                             "OperatorRequiresVariableOrProperty"
                         } else {

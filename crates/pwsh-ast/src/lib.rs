@@ -1,8 +1,8 @@
 //! Source-backed PowerShell syntax trees, independent of execution.
 //!
-//! [parse] builds a tree for expression statements. [Builder] also supports
-//! constructing trees directly. Inspect typed [Node]s by [NodeId]. IDs
-//! are local to one tree.
+//! [parse] parses expressions, assignments, commands and pipelines. Use
+//! [Builder] to construct trees directly. Inspect typed [Node]s by [NodeId].
+//! IDs are local to one tree.
 
 #[cfg(test)]
 mod audit;

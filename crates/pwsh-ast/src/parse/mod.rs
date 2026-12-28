@@ -1,6 +1,9 @@
-//! Expression grammar over the same lossless scanner as the formatter.
+//! Pipeline and expression grammar over the same lossless scanner as the formatter.
+mod command;
 mod expression;
 mod number;
+mod pipeline;
+mod redirection;
 mod statement;
 mod types;
 
@@ -23,8 +26,8 @@ pub struct ParseResult {
     pub errors: Vec<ParseError>,
 }
 
-/// Parse expression statements, retaining trivia and partial nodes on error.
-/// This is an incremental grammar implementation. Full command, declaration,
+/// Parse statements and pipelines, retaining trivia and partial nodes on error.
+/// This is an incremental grammar implementation. Full declaration,
 /// control-flow and interpolation grammars remain separate work.
 ///
 /// ```
@@ -43,6 +46,7 @@ pub fn parse(source: &str) -> ParseResult {
         input: Cursor::new(source),
         tree: Builder::new(source),
         errors: Vec::new(),
+        semantic_errors: Vec::new(),
         depth: 0,
     };
     let root = p.script(None);
@@ -65,6 +69,8 @@ pub fn parse(source: &str) -> ParseResult {
             incomplete_input: d.span.end == source.len(),
         });
     }
+    // PowerShell reports syntax failures before validation of the resulting tree.
+    p.errors.extend(p.semantic_errors);
     ParseResult {
         ast: p
             .tree
@@ -79,12 +85,23 @@ struct Parser<'a> {
     input: Cursor<'a>,
     tree: Builder,
     errors: Vec<ParseError>,
+    semantic_errors: Vec<ParseError>,
     depth: usize,
 }
 
 impl Parser<'_> {
     fn add(&mut self, span: Span, node: Node) -> NodeId {
         self.tree.add(span, node).expect("fresh syntax children")
+    }
+
+    fn checkpoint(&self) -> (usize, usize) {
+        (self.tree.checkpoint(), self.semantic_errors.len())
+    }
+
+    // Keep syntax errors, but only validate nodes that survive recovery.
+    fn rewind(&mut self, (nodes, errors): (usize, usize)) {
+        self.tree.rewind(nodes);
+        self.semantic_errors.truncate(errors);
     }
 
     fn span(&self, id: NodeId) -> Span {
@@ -133,9 +150,17 @@ impl Parser<'_> {
         });
     }
 
+    fn semantic_error(&mut self, id: &'static str, span: Span) {
+        self.semantic_errors.push(ParseError {
+            id,
+            span,
+            incomplete_input: false,
+        });
+    }
+
     fn missing(&mut self, id: &'static str, at: usize) -> Span {
         let span = Span::new(at, at);
-        let incomplete_input = self.input.peek().is_none();
+        let incomplete_input = self.input.position() == at && self.input.peek().is_none();
         self.errors.push(ParseError {
             id,
             span,
