@@ -23,7 +23,7 @@ FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 
 .PHONY: \
 	fmt fmt-check lint rust-build rust-test rust-check doc-test bench \
-	schema schema-check wasm-plugin wasm-formatter wasm \
+	schema schema-check wasm-plugin wasm-formatter wasm host-parity \
 	dprint-e2e oracle-test oracle-audit oracles ast-oracle fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
 	jsr-check jsr-publish \
@@ -93,6 +93,11 @@ wasm: wasm-plugin wasm-formatter
 dprint-e2e:
 	crates/dprint-plugin-pwsh/tests/e2e.sh
 
+# Use both Wasm artifacts from npm-build.
+host-parity:
+	$(CARGO) build --locked -p psfmt -p pwsh-formatter --bin psfmt --example host
+	node --test tests/hosts/parity.test.mjs
+
 oracle-test:
 	$(CARGO) nextest run -p pwsh-ast --test oracle
 	$(CARGO) nextest run -p pwsh-parser --test oracle
@@ -145,7 +150,7 @@ jsr-publish:
 
 build: rust-build npm-build
 
-test: rust-test dprint-e2e npm-test
+test: rust-test dprint-e2e npm-test host-parity
 
 check: fmt-check lint schema-check build typecheck test
 

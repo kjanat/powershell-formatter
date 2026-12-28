@@ -15,6 +15,10 @@ default = ["serde"]
 schema  = ["dep:schemars", "serde"]
 serde   = ["dep:serde", "dep:serde_json"]
 
+[[example]]
+name              = "host"
+required-features = ["serde"]
+
 [[bench]]
 harness = false
 name    = "formatting"

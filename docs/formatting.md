@@ -7,6 +7,29 @@ running real `Invoke-Formatter` (module version pinned in
 profiles, and the Rust formatter must match byte-for-byte *and* treat the
 oracle's output as a fixed point.
 
+## Output across hosts
+
+Run `make install npm-build host-parity` from a clean checkout. After building
+both Wasm packages, rerun `make host-parity` alone. Use `DPRINT_BIN=dprint`
+to run upstream dprint in place of kprint.
+
+[Host tests](../tests/hosts/parity.test.mjs) format every [corpus file](../tests/corpus/files)
+with two-space indentation and automatic line endings. Each host formats its
+own output again. Both passes must match native Rust byte for byte. Small
+cases also pin expected output for a UTF-8 BOM, tabs, LF, CRLF, missing
+final newline, combining characters and astral text.
+
+- Rust, direct wasm-bindgen exports and the npm Node entry point return
+  unchanged text with `formatted: false` on incomplete syntax.
+- `psfmt` preserves stdin on stdout and exits with code 4.
+- dprint loads the packaged plugin and reports an error without changing
+  the file. Tests disable caching and extra stability passes so each
+  invocation exercises the plugin once.
+
+On failure, logs and the CI job summary include a source path or inline
+input, options, target versions, pass number and the first differing UTF-8
+byte offset (zero-based) for output mismatches.
+
 ## Rule mapping
 
 | PSSA rule                  | Options                                                                                                                                                                                                                      |
