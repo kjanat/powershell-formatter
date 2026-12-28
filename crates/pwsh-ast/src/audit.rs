@@ -220,5 +220,5 @@ fn traversal_oracle_audit() {
         count += 1;
     }
     assert!(count >= 609, "truncated visitor corpus");
-    coverage.publish();
+    coverage.write_report(&Path::new(&root).join("report"));
 }

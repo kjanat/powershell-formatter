@@ -3,7 +3,9 @@ param([string] $Cargo = 'cargo', [switch] $RefreshDiagnostics)
 
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
-$root = [IO.Directory]::CreateTempSubdirectory('pwsh-oracle-').FullName
+$run = [Guid]::NewGuid().ToString('N')
+$target = [IO.Path]::GetFullPath("$PSScriptRoot/../../target")
+$root = [IO.Directory]::CreateDirectory("$target/pwsh-oracle-$run").FullName
 try {
     $env:PWSH_AUDIT_DIR = $root
     [void][IO.Directory]::CreateDirectory("$root/inputs")
@@ -41,13 +43,19 @@ try {
     Write-Host "Checking $($trees.Count) PowerShell visitor and search traces"
     & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-ast --lib traversal_oracle_audit
     if ($LASTEXITCODE -ne 0) { throw 'Traversal oracle audit failed' }
-    $report = "$PSScriptRoot/../../target/syntax-coverage/matrix.json"
-    if (!(Test-Json -LiteralPath $report -SchemaFile "$PSScriptRoot/ast/syntax-coverage.schema.json")) {
+    if (!(Test-Json -LiteralPath "$root/report/matrix.json" -SchemaFile "$PSScriptRoot/ast/syntax-coverage.schema.json")) {
         throw 'Invalid syntax coverage report'
     }
 
     & $Cargo nextest run --locked --run-ignored ignored-only --no-tests fail -p pwsh-formatter --test differential
     if ($LASTEXITCODE -ne 0) { throw 'Formatter differential audit failed' }
+
+    # Publish the validated pair together with one rename on the same filesystem.
+    [void][IO.Directory]::CreateDirectory("$target/syntax-coverage")
+    $report = "$target/syntax-coverage/$run"
+    [IO.Directory]::Move("$root/report", $report)
+    Write-Host "Syntax coverage: $report"
+    if ($env:GITHUB_ENV) { "SYNTAX_COVERAGE=$report" >> $env:GITHUB_ENV }
 } finally {
     [IO.Directory]::Delete($root, $true)
 }

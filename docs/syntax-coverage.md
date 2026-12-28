@@ -2,10 +2,12 @@
 
 Run `make oracle-audit` with cargo-nextest and the
 [shared PowerShell pin](../tests/powershell-oracle/fixtures/VERSION).
-The PowerShell oracle job puts the Markdown table in its job summary and
-uploads `matrix.json` and `matrix.md` as the `syntax-coverage` artifact.
-Local reports go to `target/syntax-coverage/`. The live audit validates the
-JSON against the [report schema](../tests/powershell-oracle/ast/syntax-coverage.schema.json).
+The audit checks the coverage baseline and validates the JSON against the
+[report schema](../tests/powershell-oracle/ast/syntax-coverage.schema.json).
+Each successful run prints its own `target/syntax-coverage/<run-id>/` directory
+containing `matrix.json` and `matrix.md`. After the oracle checks pass, CI adds
+that run’s Markdown table to the job summary and uploads both files as the
+`syntax-coverage` artifact.
 
 Each feature ID is a public concrete AST class. The row links to the
 grammar issue responsible for that syntax. Read the columns independently.

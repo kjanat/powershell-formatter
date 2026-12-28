@@ -9,7 +9,6 @@ use std::fs;
 use std::path::Path;
 
 const ORACLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/powershell-oracle");
-const OUTPUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/syntax-coverage");
 
 #[path = "../../../../tests/powershell-oracle/compare.rs"]
 mod projection;
@@ -205,17 +204,16 @@ impl Matrix {
         md
     }
 
-    pub(super) fn publish(self) {
-        let out = Path::new(OUTPUT);
-        fs::create_dir_all(out).unwrap();
+    pub(super) fn write_report(self, out: &Path) {
+        let errors = self.check(&baseline());
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+        fs::create_dir(out).unwrap();
         fs::write(
             out.join("matrix.json"),
             serde_json::to_vec_pretty(&self).unwrap(),
         )
         .unwrap();
         fs::write(out.join("matrix.md"), self.markdown()).unwrap();
-        let errors = self.check(&baseline());
-        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 }
 
