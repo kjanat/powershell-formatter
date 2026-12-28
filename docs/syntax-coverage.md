@@ -25,15 +25,19 @@ case of that kind for that column. A mismatch fails the audit.
 
 `pwsh_ast::parse(source)` returns a source-backed tree and diagnostics.
 It parses expressions, assignments, commands, pipelines and pipeline
-chains. Recursive grammar transitions are limited to 64 levels. Flat
+chains, functions, filters, parameter declarations and named blocks.
+Control flow includes labeled loops, switch clauses, jumps, traps and
+exception handlers. Recursive grammar transitions are limited to 64 levels. Flat
 binary, postfix and pipeline chains do not consume this budget.
 
-For the `expr-*`, `pipeline-*`, `arithmetic`, `precision`, `argument`,
+For the `expr-*`, `pipeline-*`, `block-*`, `flow-*`, `comment-only`,
+`arithmetic`, `precision`, `argument`,
 `leading-pipe` and `recovery` fixtures the audit compares Rust trees
 with PowerShell, including child roles, scalar values,
 UTF-16 positions and diagnostics. Only a complete match counts toward
 `parsed` or `recovered`. Replaying visitor traces alone verifies traversal.
-Full declaration, control flow and interpolation support is still in progress.
+The fixtures cover literal script requirements and selected recovery
+paths. Full diagnostic parity, classes and interpolation remain in progress.
 
 ## Reproducing a case
 

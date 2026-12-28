@@ -1,7 +1,7 @@
 //! Statement boundaries needed by expression lists, script blocks and hash
 //! values. Each production leaves the next separator to its caller.
 use super::{K, Mode, Node, NodeId, Op, Parser, Span};
-use crate::{BlockKind, Clause, KeyValue, Keyword};
+use crate::{Clause, KeyValue, Keyword};
 
 impl Parser<'_> {
     pub(super) fn newlines_before(&mut self, kind: K) {
@@ -17,49 +17,18 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn script(&mut self, open: Option<Span>) -> NodeId {
-        let statements = self.statements(open.map(|_| K::RCurly));
-        let extent = match open {
-            Some(s) if statements.is_empty() => Span::new(s.end, s.end),
-            _ => self.range(&statements),
-        };
-        let block = self.add(
-            extent,
-            Node::NamedBlock {
-                block_kind: BlockKind::End,
-                unnamed: true,
-                traps: None,
-                statements,
-            },
-        );
-        let span = if let Some(open) = open {
-            open.join(&self.close(K::RCurly, "MissingEndCurlyBrace"))
-        } else {
-            Span::new(0, self.source.len())
-        };
-        self.add(
-            span,
-            Node::ScriptBlock {
-                using_statements: vec![],
-                attributes: vec![],
-                param_block: None,
-                dynamic_param_block: None,
-                begin_block: None,
-                process_block: None,
-                end_block: Some(block),
-                clean_block: None,
-                requirements: None,
-            },
-        )
-    }
-
-    fn separators(&mut self) {
+    pub(super) fn separators(&mut self) {
         while matches!(self.kind(), Some(K::Newline | K::Semicolon)) {
             self.input.advance();
         }
     }
 
-    pub(super) fn statements(&mut self, stop: Option<K>) -> Vec<NodeId> {
+    pub(super) fn statements(
+        &mut self,
+        stop: Option<K>,
+    ) -> (Span, Option<Vec<NodeId>>, Vec<NodeId>) {
+        let mut traps = Vec::new();
+        let mut extent: Option<Span> = None;
         let mut statements = Vec::new();
         loop {
             self.separators();
@@ -85,13 +54,30 @@ impl Parser<'_> {
                 }
                 continue;
             };
+            let span = self.span(statement);
+            extent = Some(extent.map_or(span, |s| s.join(&span)));
+            if matches!(self.tree.node(statement), Node::TrapStatement { .. }) {
+                traps.push(statement);
+                continue;
+            }
             statements.push(statement);
             // A closing statement block is itself a boundary, even on
             // the right of an assignment: $x = if ($a) { 1 } & cmd
             while let Node::AssignmentStatement { right, .. } = self.tree.node(statement) {
                 statement = *right;
             }
-            if matches!(self.tree.node(statement), Node::IfStatement { .. }) {
+            if matches!(
+                self.tree.node(statement),
+                Node::IfStatement { .. }
+                    | Node::FunctionDefinition { .. }
+                    | Node::DoWhileStatement { .. }
+                    | Node::DoUntilStatement { .. }
+                    | Node::WhileStatement { .. }
+                    | Node::ForStatement { .. }
+                    | Node::ForEachStatement { .. }
+                    | Node::TryStatement { .. }
+                    | Node::SwitchStatement { .. }
+            ) {
                 continue;
             }
             // A background job can be followed directly by a new statement.
@@ -116,7 +102,11 @@ impl Parser<'_> {
                 }
             }
         }
-        statements
+        (
+            extent.unwrap_or_default(),
+            (!traps.is_empty()).then_some(traps),
+            statements,
+        )
     }
 
     pub(super) fn hashtable(&mut self, open: Span) -> NodeId {
@@ -162,7 +152,7 @@ impl Parser<'_> {
         self.add(open.join(&end), Node::Hashtable { key_value_pairs })
     }
 
-    fn block(&mut self) -> NodeId {
+    pub(super) fn block(&mut self) -> NodeId {
         self.newlines();
         let Some(open) = self.take(K::LCurly) else {
             let at = self.missing("MissingStatementBlock", self.input.position());
@@ -174,14 +164,11 @@ impl Parser<'_> {
                 },
             );
         };
-        let statements = self.statements(Some(K::RCurly));
+        let (_, traps, statements) = self.statements(Some(K::RCurly));
         let end = self.close(K::RCurly, "MissingEndCurlyBrace");
         self.add(
             open.span.join(&end),
-            Node::StatementBlock {
-                statements,
-                traps: None,
-            },
+            Node::StatementBlock { statements, traps },
         )
     }
 

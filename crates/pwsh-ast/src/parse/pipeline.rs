@@ -17,8 +17,18 @@ impl Parser<'_> {
 
     pub(super) fn try_statement(&mut self, rhs: bool) -> Option<NodeId> {
         self.input.set_mode(Mode::StatementStart);
-        if self.kind() == Some(K::Keyword(Keyword::If)) {
-            return Some(self.nested(Self::if_statement));
+        use Keyword::*;
+        match self.kind() {
+            Some(K::Keyword(If)) => return Some(self.nested(Self::if_statement)),
+            Some(K::Keyword(Function | Filter)) => return Some(self.nested(Self::function)),
+            Some(K::Keyword(Try | Trap)) => return Some(self.nested(Self::exception)),
+            Some(K::Keyword(Break | Continue | Throw | Return | Exit)) => {
+                return Some(self.nested(Self::jump));
+            }
+            Some(K::Label | K::Keyword(For | Foreach | While | Do | Switch)) => {
+                return Some(self.nested(Self::loop_statement));
+            }
+            _ => {}
         }
         let mark = self.checkpoint();
         let mut first = self.stage_expression();

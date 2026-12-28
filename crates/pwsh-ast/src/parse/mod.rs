@@ -1,14 +1,28 @@
-//! Pipeline and expression grammar over the same lossless scanner as the formatter.
+//! PowerShell grammar over the same lossless scanner as the formatter.
+mod blocks;
 mod command;
 mod expression;
+mod flow;
 mod number;
 mod pipeline;
 mod redirection;
+mod requirements;
 mod statement;
 mod types;
 
 use crate::{Ast, Builder, Node, NodeId, Span, SyntaxToken, Token, TokenKind as K};
 use pwsh_parser::{Cursor, DiagnosticCode, Operator as Op, ScanMode as Mode};
+
+// PowerShell accepts case-insensitive prefixes for keyword parameters.
+// Callers supply names in resolution order (e.g. PSSnapin before PSEdition).
+fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|name| {
+        raw.len() > 1
+            && name
+                .get(..raw.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(raw))
+    })
+}
 
 const MAX_DEPTH: usize = 64;
 
@@ -27,8 +41,8 @@ pub struct ParseResult {
 }
 
 /// Parse statements and pipelines, retaining trivia and partial nodes on error.
-/// This is an incremental grammar implementation. Full declaration,
-/// control-flow and interpolation grammars remain separate work.
+/// Functions and anonymous script blocks share parameter and named block
+/// grammar. Classes, interpolation and diagnostic recovery remain incomplete.
 ///
 /// ```
 /// use pwsh_ast::{parse, Nested, Node, NodeKind};
