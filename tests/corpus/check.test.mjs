@@ -59,15 +59,12 @@ test("reject dependency directives before passing inputs to the oracle", () => {
 const expected = [["word", 0, 1], ["op", 1, 2]];
 const reference = { count: 2, errors: [], sha256: digest(expected) };
 
-test("the complete span stream and each side of a reviewed difference must match", () => {
-    const rust = ["word", 0, 2];
-    const actual = { tokens: [rust], errors: [] };
-    const known = [[rust, ...expected]];
-    compare(actual, reference, known);
-    assert.throws(() => compare(actual, reference));
-    assert.throws(() => compare(actual, reference, [[rust, expected[0], ["op", 1, 3]]]));
-    assert.throws(() => compare({ ...actual, tokens: expected }, reference, known));
-    assert.throws(() => compare({ ...actual, tokens: [["word", 0, 3]] }, reference, known));
+test("reject merged tokens, wrong kinds and shifted UTF-16 boundaries", () => {
+    const check = tokens => compare({ tokens, errors: [] }, reference);
+    check(expected);
+    assert.throws(() => check([["word", 0, 2]]), /token count/);
+    assert.throws(() => check([expected[0], ["word", 1, 2]]), /kind or span/);
+    assert.throws(() => check([expected[0], ["op", 1, 3]]), /kind or span/);
 });
 
 test("syntax errors and resolution failures stay distinct from valid cases", () => {
@@ -75,9 +72,9 @@ test("syntax errors and resolution failures stay distinct from valid cases", () 
     const invalid = { ...reference, errors: ["MissingEndCurlyBrace"] };
     const context = { ...reference, errors: ["TypeNotFound"] };
     compare(clean, reference);
-    compare(clean, context, [], "context");
-    compare({ ...clean, errors: ["unbalanced-open-delimiter"] }, invalid, [], "invalid");
-    assert.throws(() => compare(clean, invalid, [], "invalid"));
+    compare(clean, context, "context");
+    compare({ ...clean, errors: ["unbalanced-open-delimiter"] }, invalid, "invalid");
+    assert.throws(() => compare(clean, invalid, "invalid"));
     assert.throws(() => compare(clean, context));
-    assert.throws(() => compare(clean, invalid, [], "context"));
+    assert.throws(() => compare(clean, invalid, "context"));
 });

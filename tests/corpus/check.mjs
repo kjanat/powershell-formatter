@@ -127,51 +127,38 @@ function oracle(cases) {
     return { pinSha256: sha(pin), samples: result };
 }
 
-// Apply only reviewed token differences, then check the entire ordered stream.
-// Even a fixed mismatch must be removed explicitly, or the check fails.
-export function compare(actual, reference, known = [], status = "valid") {
+export function compare(actual, reference, status = "valid") {
     assert(["valid", "invalid", "context"].includes(status));
     assert(Array.isArray(reference.errors));
     assert.equal(reference.errors.length > 0, status !== "valid", "unexpected reference diagnostic status");
     assert.equal(reference.errors.includes("TypeNotFound"), status === "context", "review external type context");
     assert.equal(actual.errors.length > 0, status === "invalid", `Rust errors: ${actual.errors}`);
-    const tokens = actual.tokens.slice();
-    for (const [rust, ...pwsh] of known) {
-        const index = tokens.findIndex(token => token[1] === rust[1]);
-        assert.deepEqual(tokens[index], rust, `changed or fixed divergence at UTF-16 offset ${rust[1]}`);
-        assert.notDeepEqual([rust], pwsh);
-        tokens.splice(index, 1, ...pwsh);
-    }
-    assert.equal(tokens.length, reference.count);
-    assert.equal(digest(tokens), reference.sha256, "unexplained token kind or span difference");
+    assert.equal(actual.tokens.length, reference.count, "token count mismatch");
+    assert.equal(digest(actual.tokens), reference.sha256, "token kind or span mismatch");
 }
 
-function report(cases, samples, actual, known) {
+function report(cases, samples, actual) {
     assert.deepEqual(keys(samples), keys(cases));
     assert.deepEqual(keys(actual), keys(cases));
-    for (const name of keys(known)) assert(Object.hasOwn(cases, name), name);
     const totals = new Map();
     let failures = 0;
     for (const [name, { project, feature, status }] of entries(cases)) {
-        const baseline = known[name] ?? [];
         let failed = false;
         try {
-            compare(actual[name], samples[name], baseline, status);
+            compare(actual[name], samples[name], status);
         } catch (error) {
             failures++;
             failed = true;
             console.error(name, error.message);
         }
-        if (!project || status !== "valid" || baseline.length || failed) {
-            console.log(name, status, `pwsh errors=[${samples[name].errors}]`, `Rust errors=[${actual[name].errors}]`,
-                `known Rust token offsets=[${baseline.map(([rust]) => rust[1])}]`);
+        if (!project || status !== "valid" || failed) {
+            console.log(name, status, `pwsh errors=[${samples[name].errors}]`, `Rust errors=[${actual[name].errors}]`);
         }
         const groups = project ? [`project ${project}`, `feature ${feature}`] : ["reductions"];
         for (const group of groups) {
-            const row = totals.get(group) ?? { valid: 0, invalid: 0, context: 0, mismatched: 0, unexpected: 0 };
+            const row = totals.get(group) ?? { valid: 0, invalid: 0, context: 0, mismatched: 0 };
             row[status]++;
-            if (baseline.length || failed) row.mismatched++;
-            if (failed) row.unexpected++;
+            if (failed) row.mismatched++;
             totals.set(group, row);
         }
     }
@@ -201,7 +188,7 @@ async function main(mode) {
         input: JSON.stringify(sources),
         maxBuffer: 16 * 1024 * 1024,
     });
-    report(cases, samples, JSON.parse(result), json("known.json"));
+    report(cases, samples, JSON.parse(result));
 }
 
 if (import.meta.filename === process.argv[1]) await main(process.argv[2] ?? "--check");
