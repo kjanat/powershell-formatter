@@ -172,6 +172,7 @@ impl Parser<'_> {
                 self.errors.push(super::ParseError {
                     id: "EmptyPipeElement",
                     span: next.span,
+                    synthetic_eof: false,
                     incomplete_input,
                 });
             }

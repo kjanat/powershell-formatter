@@ -280,6 +280,8 @@ nodes! {
     StringConstantExpression {} (value: String, string_constant_type: StringConstantType),
     ExpandableStringExpression { nested_expressions: Vec<NodeId> } (
         value: String, string_constant_type: StringConstantType,
+        // UTF-8 byte ranges in Value, before, between and after the substitutions.
+        literal_segments: Vec<std::ops::Range<usize>>,
     ),
     ScriptBlockExpression { script_block: NodeId },
     ArrayLiteral { elements: Vec<NodeId> },

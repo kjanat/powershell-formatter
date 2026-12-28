@@ -15,6 +15,8 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         && !name.starts_with("pipeline-")
         && !name.starts_with("block-")
         && !name.starts_with("flow-")
+        && !name.starts_with("interpolation")
+        && name != "incomplete-interpolation"
         && !matches!(
             name,
             "comment-only" | "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
@@ -38,8 +40,14 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         .errors
         .iter()
         .map(|e| {
+            let mut location = extent(tree, e.span);
+            if e.synthetic_eof {
+                for key in ["start", "end", "startColumn", "endColumn"] {
+                    location[key] = json!(location[key].as_u64().unwrap() + 1);
+                }
+            }
             json!({
-                "id":e.id, "extent":extent(tree,e.span), "incompleteInput":e.incomplete_input
+                "id":e.id, "extent":location, "incompleteInput":e.incomplete_input
             })
         })
         .collect();
@@ -296,6 +304,14 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             variable_path,
             splatted,
         } => json!({"VariablePath":variable_path,"Splatted":splatted}),
+        ExpandableStringExpression {
+            value,
+            string_constant_type,
+            nested_expressions,
+            ..
+        } => {
+            json!({"StringConstantType":format!("{string_constant_type:?}"),"Value":value,"NestedExpressions":list(nested_expressions)})
+        }
         StringConstantExpression {
             value,
             string_constant_type,
@@ -362,12 +378,20 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         other => panic!("unmapped expression node: {other:?}"),
     };
     let span = tree.span(id);
-    let location =
-        if span == Span::default() && matches!(tree[id], Node::NamedBlock { unnamed: true, .. }) {
-            json!({"start":0,"end":0,"startLine":0,"startColumn":0,"endLine":0,"endColumn":0})
-        } else {
-            extent(tree, span)
-        };
+    let location = if span == Span::default()
+        && matches!(
+            tree[id],
+            Node::NamedBlock { unnamed: true, .. }
+                | Node::StatementBlock { .. }
+                | Node::BaseCtorInvokeMemberExpression { .. }
+                | Node::CommandExpression { .. }
+                | Node::VariableExpression { .. }
+                | Node::StringConstantExpression { .. }
+        ) {
+        json!({"start":0,"end":0,"startLine":0,"startColumn":0,"endLine":0,"endColumn":0})
+    } else {
+        extent(tree, span)
+    };
     json!({"kind":tree[id].kind().name(),"extent":location,"fields":fields})
 }
 

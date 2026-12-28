@@ -455,7 +455,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                 self.push_frame(FrameKind::SubExpr, Mode::StatementStart);
                 return;
             }
-            self.scan_variable(start);
+            self.scan_variable(start, true);
             return;
         }
 
@@ -839,6 +839,11 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                 }
                 continue;
             }
+            if c == '$' && self.peek_at(1) == Some('{') {
+                self.pos += 1;
+                self.skip_braced_variable();
+                continue;
+            }
             if c == '$' && self.peek_at(1) == Some('(') {
                 self.pos += 2;
                 self.skip_subexpression_parens();
@@ -859,27 +864,12 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
 
     /// Consume a `$( ... )` embedded in an expandable string or generic
     /// token. PowerShell scans these by *naive paren counting* — quotes and
-    /// braces inside are not understood, except that a backtick skips the
-    /// next char and a doubled double-quote collapses. We reproduce that
-    /// faithfully so string extents match `pwsh`. `self.pos` is just past
-    /// the opening `$(`.
+    /// braces inside are not understood. Escaped double quotes do not affect
+    /// the count. The cursor is just past the opening `$(`.
     fn skip_subexpression_parens(&mut self) {
         let mut depth: usize = 1;
         while depth > 0 {
             let Some(c) = self.peek() else { return };
-            if c == '`' {
-                self.pos += 1;
-                if let Some(n) = self.peek() {
-                    self.pos += n.len_utf8();
-                }
-                continue;
-            }
-            if is_double_quote(c) && self.peek_at(c.len_utf8()).is_some_and(is_double_quote) {
-                self.pos += c.len_utf8();
-                let n = self.peek().unwrap_or('"');
-                self.pos += n.len_utf8();
-                continue;
-            }
             match c {
                 '(' => depth += 1,
                 ')' => depth -= 1,
@@ -952,25 +942,36 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
 
     // ── variables ────────────────────────────────────────────────────
 
-    fn scan_variable(&mut self, start: usize) {
+    // At the opening brace. Quotes inside a variable name are not string boundaries.
+    fn skip_braced_variable(&mut self) -> bool {
+        self.pos += 1;
+        let mut terminated = false;
+        while let Some(c) = self.peek() {
+            if c == '`' {
+                self.pos += 1;
+                if let Some(n) = self.peek() {
+                    self.pos += n.len_utf8();
+                }
+                continue;
+            }
+            self.pos += c.len_utf8();
+            if c == '}' {
+                terminated = true;
+                break;
+            }
+        }
+        terminated
+    }
+
+    fn scan_variable(&mut self, start: usize, allow_rescan: bool) {
         self.pos += 1; // $
         match self.peek() {
             Some('{') => {
-                self.pos += 1;
-                let mut terminated = false;
-                while let Some(c) = self.peek() {
-                    if c == '`' {
-                        self.pos += 1;
-                        if let Some(n) = self.peek() {
-                            self.pos += n.len_utf8();
-                        }
-                        continue;
-                    }
-                    self.pos += c.len_utf8();
-                    if c == '}' {
-                        terminated = true;
-                        break;
-                    }
+                let terminated = self.skip_braced_variable();
+                if allow_rescan && self.variable_needs_generic_rescan() {
+                    self.pos = start;
+                    self.scan_generic(start);
+                    return;
                 }
                 let mut flags = TokenFlags::empty();
                 if !terminated {
@@ -988,7 +989,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
             Some(c) if c == '$' || c == '^' || c == '?' => {
                 // Special single-char variables $$ $? $^.
                 self.pos += c.len_utf8();
-                if self.variable_needs_generic_rescan() {
+                if allow_rescan && self.variable_needs_generic_rescan() {
                     self.pos = start;
                     self.scan_generic(start);
                     return;
@@ -998,7 +999,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
             }
             Some(c) if is_variable_start(c) => {
                 self.scan_variable_name();
-                if self.variable_needs_generic_rescan() {
+                if allow_rescan && self.variable_needs_generic_rescan() {
                     // Command mode: `$TestDrive\out.txt` is one generic
                     // word, not a variable followed by text.
                     self.pos = start;
@@ -1934,7 +1935,7 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
                     } else if self.peek_at(1) == Some('{') {
                         let s = self.pos;
                         let count = self.tokens.len();
-                        self.scan_variable(s);
+                        self.scan_variable(s, false);
                         self.tokens.truncate(count);
                     } else {
                         self.pos += 1;
