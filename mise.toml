@@ -3,11 +3,15 @@ idiomatic_version_file_enable_tools  = ["node"]
 # Keep .node-version authoritative when package.json also declares Node.
 idiomatic_version_file_disable_files = ["node:package.json"]
 
+[tool_alias]
+kani-verifier = "github:cargo-bins/cargo-quickinstall"
+
 # Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
 [tools]
 npm                    = "12"
 powershell             = "{{ read_file(path='tests/powershell-oracle/fixtures/VERSION') | trim }}"
 cargo-nextest          = "latest"
+kani-verifier          = { version = "0.69.0", version_prefix = "kani-verifier-", os = ["linux", "macos"] }
 "github:kjanat/kprint" = "0.72.0"
 tombi                  = "latest"
 yq                     = "4"

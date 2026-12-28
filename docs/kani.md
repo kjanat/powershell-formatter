@@ -7,18 +7,19 @@ Rust builds and tests need no verifier.
 
 ## Reproduce
 
-On x86-64 Linux with rustup, run from the repository root.
+On x86-64 Linux with rustup and mise, run from the repository root.
 
 ```sh
 rustup install
-cargo install --locked kani-verifier --version 0.69.0
-cargo kani setup
-make kani
+mise exec kani-verifier -- make kani
 ```
 
-To isolate a result, run e.g.
-`cargo kani -p pwsh-ast --harness insertion_rolls_back`.
-Kani installs its own compiler. Keep unwinding assertions enabled. The
+The [mise pin](../mise.toml) selects prebuilt QuickInstall launchers.
+On first use, Kani downloads its release bundle and installs its matching
+Rust toolchain. To isolate a result, run
+`mise exec kani-verifier -- cargo kani -p pwsh-ast --harness insertion_rolls_back`.
+
+Keep unwinding assertions enabled. The
 bounds below allow for the loop exit check. An insufficient bound fails
 verification.
 

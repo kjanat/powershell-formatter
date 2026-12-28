@@ -6,6 +6,7 @@ on:
       - .github/workflows/kani.yml
       - Cargo.toml
       - Cargo.lock
+      - mise.toml
       - rust-toolchain.toml
       - Makefile
       - crates/pwsh-parser/**
@@ -25,7 +26,8 @@ jobs:
         with: { persist-credentials: false }
       - run: rustup install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo install --locked kani-verifier --version 0.69.0
+      - uses: kjanat/mise-action@v6
+        with: { install_args: kani-verifier }
       - run: cargo kani setup
       - shell: bash
         run: make kani 2>&1 | tee kani.log
