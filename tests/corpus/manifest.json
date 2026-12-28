@@ -1,0 +1,186 @@
+{
+	"projects": {
+		"PowerShell/PowerShell": {
+			"revision": "6460b241f9291c850a0df92000b3544191739748",
+			"license": "MIT",
+			"notice": {
+				"path": "LICENSE.txt",
+				"sha256": "7c77a44a8acd9b41fdc209864a8016b3d430b5d0e09309818d5b7444336df744"
+			},
+			"files": {
+				"pwsh-Parsing.Tests.ps1": {
+					"path": "test/powershell/Language/Parser/Parsing.Tests.ps1",
+					"sha256": "c6e1321ab1e99654ee0ba66ffdbbe6220b4600af9f912f1d14c1130b25b5a533",
+					"feature": "script-blocks"
+				},
+				"pwsh-Ast.Tests.ps1": {
+					"path": "test/powershell/Language/Parser/Ast.Tests.ps1",
+					"sha256": "83c52c83f66d9d671919d2ea53f3140cf5af5f0f97df5db89294784a2068f043",
+					"feature": "namespaces"
+				},
+				"pwsh-Conversions.Tests.ps1": {
+					"path": "test/powershell/Language/Parser/Conversions.Tests.ps1",
+					"sha256": "b4ce13ba39914a749ec9588478d46ab11643a1207857e27e92380aba98b25978",
+					"feature": "type-conversion"
+				}
+			}
+		},
+		"PowerShell/PSScriptAnalyzer": {
+			"revision": "0151b9dafd1a7ba4279e0deeb03f04661223e629",
+			"license": "MIT",
+			"notice": {
+				"path": "LICENSE",
+				"sha256": "646f8936b8ddcd14e13e578ff6857e368780b0d1a4f6066bee89211923a373e2"
+			},
+			"files": {
+				"pssa-build.ps1": {
+					"path": "build.ps1",
+					"sha256": "548d1e4c8f0e3028cfe0e676b3faf7bab3f306daac82d21da84aff25feb00f2e",
+					"feature": "splatting"
+				},
+				"pssa-resx.ps1": {
+					"path": "New-StronglyTypedCsFileForResx.ps1",
+					"sha256": "9001f25c19614f1741a85d91dcaef0826eb067dc5147f65bfdc30969952fd60d",
+					"feature": "here-strings"
+				},
+				"pssa-commanddata.ps1": {
+					"path": "Utils/New-CommandDataFile.ps1",
+					"sha256": "456442dffdbc351bbb5bf935041002dadd6ef4142bac8e80e92d7d271e48c787",
+					"feature": "pipelines"
+				},
+				"pssa-CodeFormatting.psd1": {
+					"path": "Engine/Settings/CodeFormatting.psd1",
+					"sha256": "9edfa720543e865ed7f3e57f83f11eb7aedba95f990041bb4d74b06050558585",
+					"feature": "hashtables"
+				}
+			}
+		},
+		"pester/Pester": {
+			"revision": "3c2bdb56b5f2af72b65d6d6b694aa0a9c1a5e7f6",
+			"license": "Apache-2.0",
+			"notice": {
+				"path": "LICENSE",
+				"sha256": "6a2fc73db70e674162600052e12a6537e93b51d5dfcf2340c4ed08cdb174debb"
+			},
+			"files": {
+				"pester-Set-ItResult.ps1": {
+					"path": "src/functions/Set-ItResult.ps1",
+					"sha256": "bea2b73c53221f99de487001ee078c06021432eacf17c86cb463d4e32979ee3d",
+					"feature": "switch"
+				},
+				"pester-ClassMetadata.ps1": {
+					"path": "tst/Pester.Mock.ClassMetadata.ps1",
+					"sha256": "9291df7f3f082bdd6ceab1a3a728402dc704673080b1e753762ffef7df3beb89",
+					"feature": "class-inheritance"
+				}
+			}
+		},
+		"PowerShell/PSReadLine": {
+			"revision": "a2d143f78904f8a954f8d4b055e55ceca6939bfc",
+			"license": "BSD-2-Clause",
+			"notice": {
+				"path": "License.txt",
+				"sha256": "577273b040bdddb01b02768d9ad07fcb40415479fc2e65c8287294c6abf56de6"
+			},
+			"files": {
+				"psrl-Get-KeyInfoData.ps1": {
+					"path": "test/Get-KeyInfoData.ps1",
+					"sha256": "a1dc6bb76e51f2945914a40af00f1895971b8955caf91e89d09416e605b4f0f5",
+					"feature": "class-methods"
+				},
+				"psrl-PSReadLine.psm1": {
+					"path": "PSReadLine/PSReadLine.psm1",
+					"sha256": "ea065fe561207681b987eee788ac24e7d58c45daca310ff53ceeff01ceb86edd",
+					"feature": "module-qualified-commands"
+				}
+			}
+		},
+		"PowerShell/PowerShellEditorServices": {
+			"revision": "c7088b7f1549bcc285e92db96b15b88fe2c037b8",
+			"license": "MIT",
+			"notice": {
+				"path": "LICENSE",
+				"sha256": "99bc3308d3b5f2018c5d7af9239548c6853a01f08db0a1d9247d16be647c5658"
+			},
+			"files": {
+				"pses-Get-Token.ps1": {
+					"path": "module/PowerShellEditorServices/Commands/Public/Get-Token.ps1",
+					"sha256": "7fcb8cc4c6a63751633ce881204cf1e4bec1601ec45bf7f31f658ae4faf4a51b",
+					"feature": "attributes"
+				},
+				"pses-TypeAndClassesFile.ps1": {
+					"path": "test/PowerShellEditorServices.Test.Shared/References/TypeAndClassesFile.ps1",
+					"sha256": "d4346c7a6cfd93b4fd413afaceb7da470d656723e92f6b4dde8b23fbd07d8085",
+					"feature": "class-inheritance"
+				}
+			}
+		},
+		"PowerShell/DSC": {
+			"revision": "bda6d53d566eac92209f01ef000647d41044f7a3",
+			"license": "MIT",
+			"notice": {
+				"path": "LICENSE",
+				"sha256": "7c77a44a8acd9b41fdc209864a8016b3d430b5d0e09309818d5b7444336df744"
+			},
+			"files": {
+				"dsc-TestPSRepository.psm1": {
+					"path": "adapters/powershell/Tests/PSTestModule/1.0.0/DscResources/TestPSRepository/TestPSRepository.psm1",
+					"sha256": "63e21a254498afb6c770f17902bdbe7b19da25a0aee2fe4eea3fef7ca6ff5814",
+					"feature": "enums"
+				},
+				"dsc-TestClassResource.psm1": {
+					"path": "adapters/powershell/Tests/TestClassResource/0.0.1/TestClassResource.psm1",
+					"sha256": "5cf4649b62b2e2b57b5fbdc13284706051a930e3f46748afe5dcba1a72ac0c80",
+					"feature": "class-inheritance"
+				}
+			}
+		},
+		"Azure/azure-powershell": {
+			"revision": "c431c050dadfe0cf4a01467ed27a6931b8a0d004",
+			"license": "Apache-2.0",
+			"notice": {
+				"path": "LICENSE.txt",
+				"sha256": "1b1ad0ae1b6fd3e416cfff1d4524e85ee3750b1a80a37b7580e88591d980ab2b"
+			},
+			"files": {
+				"az-AzError.ps1": {
+					"path": "src/Accounts/Accounts/StartupScripts/AzError.ps1",
+					"sha256": "2d9ac1da6c618f5038bb3cb393b1eee416fe1be898bc6fd6dd967771ae7ff96e",
+					"feature": "pipelines"
+				},
+				"az-DefaultCmdletTests.ps1": {
+					"path": "src/Accounts/Accounts.Test/DefaultCmdletTests.ps1",
+					"sha256": "1a377871309f15165b31a8f8002da40d5acc3b9de2acb9b210dff3ae7da7e4d4",
+					"feature": "try-finally"
+				}
+			}
+		}
+	},
+	"reductions": {
+		"class.ps1": {
+			"from": "pses-TypeAndClassesFile.ps1",
+			"status": "valid",
+			"sha256": "c8ef3641276eed80961626afad337fc9d78976567d832a94b3ee3ea283d794e6"
+		},
+		"adjacent.ps1": {
+			"from": "dsc-TestClassResource.psm1",
+			"status": "valid",
+			"sha256": "a994ae5e80681a82546a2574bde75f5d23d37f7461eae57fb2677b8a5728fcf3"
+		},
+		"alias.ps1": {
+			"from": "az-AzError.ps1",
+			"status": "valid",
+			"sha256": "9a52be6396c7051922800739edd1cc80b7aa0d302f9e74caf3116ab921a4272b"
+		},
+		"unresolved.ps1": {
+			"from": "pses-TypeAndClassesFile.ps1",
+			"status": "context",
+			"sha256": "a4bebffdd81aa19d99c4116840847b97da378e1e864c04068de916775f1c428a"
+		},
+		"truncated.ps1": {
+			"from": "pses-TypeAndClassesFile.ps1",
+			"status": "invalid",
+			"sha256": "da0cf704e8dda945266761cedb1157098ef6f90d88b140fb30f1f93c4db311cf"
+		}
+	}
+}

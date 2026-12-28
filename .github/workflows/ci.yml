@@ -62,6 +62,14 @@ jobs:
       - uses: kjanat/kprint@action/v1/check
       - run: make lint
       - run: make rust-test
+      - uses: actions/setup-node@v7
+        if: runner.os == 'Linux'
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Check corpus checksums and compare parser output offline
+        if: runner.os == 'Linux'
+        run: |
+          node --test tests/corpus/check.test.mjs
+          node tests/corpus/check.mjs
 
   schema-drift:
     needs: changes
@@ -180,6 +188,10 @@ jobs:
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
       - run: pwsh -NoProfile -File tests/powershell-oracle/reproduce.ps1
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Replay corpus with the shared PowerShell pin
+        run: node tests/corpus/check.mjs --replay
 
   powershell-oracles:
     needs: changes

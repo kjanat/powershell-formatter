@@ -1,0 +1,29 @@
+{
+	"pester-ClassMetadata.ps1": [
+		[["word", 145, 146], ["op", 145, 146]]
+	],
+	"pses-TypeAndClassesFile.ps1": [
+		[["word", 85, 86], ["op", 85, 86]]
+	],
+	"dsc-TestClassResource.psm1": [
+		[["word", 328, 329], ["op", 328, 329]],
+		[["word", 2942, 2951], ["word", 2942, 2950], ["op", 2950, 2951]],
+		[["word", 3272, 3273], ["op", 3272, 3273]],
+		[["word", 4156, 4157], ["op", 4156, 4157]]
+	],
+	"az-AzError.ps1": [
+		[["keyword", 1845, 1852], ["word", 1845, 1852]]
+	],
+	"class.ps1": [
+		[["word", 19, 20], ["op", 19, 20]]
+	],
+	"adjacent.ps1": [
+		[["word", 17, 19], ["word", 17, 18], ["op", 18, 19]]
+	],
+	"alias.ps1": [
+		[["keyword", 4, 11], ["word", 4, 11]]
+	],
+	"unresolved.ps1": [
+		[["word", 8, 9], ["op", 8, 9]]
+	]
+}
