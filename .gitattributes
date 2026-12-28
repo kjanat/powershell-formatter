@@ -24,7 +24,6 @@ packages/formatter/dist/**                linguist-generated
 
 # Vendored: third-party PowerShell kept verbatim as formatting corpus.
 tests/corpus/files/**                     linguist-vendored -whitespace
-tests/corpus/licenses/**                  linguist-vendored -whitespace
 tests/powershell-oracle/inputs/upstream-* linguist-vendored
 
 # Documentation: prose, not project language.

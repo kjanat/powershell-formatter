@@ -20,25 +20,16 @@ export function assets({ projects, reductions }) {
         assert.match(data.sha256, /^[a-f0-9]{64}$/);
         files.set(local, data);
     }
-    // Pester ships a short notice. Include the complete Apache terms too.
-    add("licenses/Apache-2.0.txt", {
-        url: "https://www.apache.org/licenses/LICENSE-2.0.txt",
-        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    });
-    for (const [project, { revision, license, notice, files: samples }] of entries(projects)) {
+    for (const [project, { revision, files: samples }] of entries(projects)) {
         assert.match(project, /^[\w-]+\/[\w-]+$/);
         assert.match(revision, /^[a-f0-9]{40}$/);
-        assert(["MIT", "BSD-2-Clause", "Apache-2.0"].includes(license));
-        const remote = ({ path, sha256 }) => {
-            assert(path.split("/").every(part => /^[\w-][\w.-]*$/.test(part)), path);
-            return { sha256, url: `https://raw.githubusercontent.com/${project}/${revision}/${path}` };
-        };
-        add(`licenses/${project.split("/")[1]}.txt`, remote(notice));
         assert(keys(samples).length > 0, project);
-        for (const [name, sample] of entries(samples)) {
+        for (const [name, { path, sha256, feature, status = "valid" }] of entries(samples)) {
             assert.match(name, /^[\w-][\w.-]*\.ps[md]?1$/);
-            assert.match(sample.feature, /^[a-z][a-z-]+$/);
-            add(`files/${name}`, { ...remote(sample), project, feature: sample.feature, status: sample.status ?? "valid" });
+            assert(path.split("/").every(part => /^[\w-][\w.-]*$/.test(part)), path);
+            assert.match(feature, /^[a-z][a-z-]+$/);
+            const url = `https://raw.githubusercontent.com/${project}/${revision}/${path}`;
+            add(`files/${name}`, { sha256, url, project, feature, status });
         }
     }
     for (const [name, { from, status, sha256 }] of entries(reductions)) {
@@ -88,7 +79,7 @@ export function decode(bytes, local) {
 }
 
 function inputs(files) {
-    for (const dir of ["files", "licenses", "reductions"]) {
+    for (const dir of ["files", "reductions"]) {
         const expected = [...files.keys()].filter(path => path.startsWith(dir + "/"));
         if (dir === "files") expected.push("files/pathological.ps1"); // formatter-only, local
         assert.deepEqual(readdirSync(join(root, dir)).map(name => dir + "/" + name).sort(), expected.sort());
@@ -98,7 +89,6 @@ function inputs(files) {
         assert(lstatSync(join(root, local)).isFile(), local);
         const bytes = read(local);
         verify(bytes, data.sha256, local);
-        if (local.startsWith("licenses/")) continue;
         const name = local.split("/")[1];
         assert(!Object.hasOwn(cases, name), name);
         // Strip an initial UTF-8 BOM like .NET ReadAllText, after hashing raw bytes.
@@ -169,7 +159,7 @@ function report(cases, samples, actual) {
 async function main(mode) {
     assert(["--check", "--restore", "--refresh", "--replay"].includes(mode), mode);
     const files = assets(json("manifest.json"));
-    for (const dir of ["files", "licenses", "reductions"]) assert(lstatSync(join(root, dir)).isDirectory(), dir);
+    for (const dir of ["files", "reductions"]) assert(lstatSync(join(root, dir)).isDirectory(), dir);
     if (mode === "--restore") await restore(files);
     const cases = inputs(files);
     if (mode === "--restore") return;

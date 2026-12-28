@@ -5,7 +5,7 @@ import { assets, compare, decode, digest, verify } from "./check.mjs";
 
 const manifest = () => JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url)));
 
-test("every project has at least two separately licensed, pinned sources", () => {
+test("every project has at least two pinned sources", () => {
     const data = manifest();
     assert.deepEqual(Object.keys(data.projects).sort(), [
         "Azure/azure-powershell",
@@ -33,7 +33,7 @@ test("reject moving revisions, unsafe paths and unlinked reductions", () => {
     entry.revision = "main";
     assert.throws(() => assets(data));
     entry.revision = original;
-    entry.notice.path = "../LICENSE";
+    entry.files["pester-Set-ItResult.ps1"].path = "../outside.ps1";
     assert.throws(() => assets(data));
     const orphan = manifest();
     orphan.reductions["class.ps1"].from = "unknown.ps1";

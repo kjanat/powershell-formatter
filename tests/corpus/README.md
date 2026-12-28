@@ -39,17 +39,8 @@ Reduce a copy by deleting unrelated statements while retaining the difference an
 ## Provenance and selection
 
 [manifest.json](manifest.json) is the inventory. Each source inherits its GitHub repository, full commit ID and license from the enclosing project.
-Paths and SHA-256 digests cover the exact upstream bytes, including notices. Local reductions are edits for this repository with a source link and their own checksum.
-
-| Upstream project                    | Attribution and terms                                                       |
-| ----------------------------------- | --------------------------------------------------------------------------- |
-| PowerShell/PowerShell               | [MIT](licenses/PowerShell.txt)                                              |
-| PowerShell/PSScriptAnalyzer         | [MIT](licenses/PSScriptAnalyzer.txt)                                        |
-| pester/Pester                       | [Pester notice](licenses/Pester.txt), [Apache-2.0](licenses/Apache-2.0.txt) |
-| PowerShell/PSReadLine               | [BSD-2-Clause](licenses/PSReadLine.txt)                                     |
-| PowerShell/PowerShellEditorServices | [MIT](licenses/PowerShellEditorServices.txt)                                |
-| PowerShell/DSC                      | [MIT](licenses/DSC.txt)                                                     |
-| Azure/azure-powershell              | [Apache-2.0 and accompanying notices](licenses/azure-powershell.txt)        |
+Each source path and SHA-256 digest identifies the exact upstream bytes. Each local reduction links to its source and has its own checksum.
+See [third-party notices](../../THIRD_PARTY_NOTICES.md) for attribution and license terms.
 
 Selection favors small, independently reviewable scripts, modules and data files with clear redistribution terms.
 Exclude generated clients, third-party bundles, ambiguous licensing, binary or non-UTF-8 data, secrets and inputs requiring module, assembly or DSC resource discovery during parsing.
@@ -76,7 +67,8 @@ git diff -- tests/corpus
 Renovate reads each project revision from `manifest.json` and proposes updates to its default branch HEAD.
 It tracks the PowerShell release in `fixtures/VERSION` separately. Both kinds of updates require review.
 
-On PRs that change the manifest, Linux CI checks each sample and license against its pinned upstream URL after offline verification.
-A revision-only change passes when upstream bytes still match. If they differ, inspect the new source and license, update the vendored files and SHA-256 digests together, and run `--refresh` followed by the offline comparison.
+On PRs that change the manifest, Linux CI checks each sample against its pinned upstream URL after offline verification.
+When updating a revision, review the upstream license and amend the notices if the terms or attribution changed.
+If a sample changed, review the source, update the file and its SHA-256 digest together, and run `--refresh` followed by the offline comparison.
 `--restore` refuses to overwrite a differing local file. A PowerShell pin change also requires a fresh projection.
 Regeneration never rewrites source checksums.

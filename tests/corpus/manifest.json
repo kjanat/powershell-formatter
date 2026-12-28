@@ -3,10 +3,6 @@
 		"PowerShell/PowerShell": {
 			"revision": "6460b241f9291c850a0df92000b3544191739748",
 			"license": "MIT",
-			"notice": {
-				"path": "LICENSE.txt",
-				"sha256": "7c77a44a8acd9b41fdc209864a8016b3d430b5d0e09309818d5b7444336df744"
-			},
 			"files": {
 				"pwsh-Parsing.Tests.ps1": {
 					"path": "test/powershell/Language/Parser/Parsing.Tests.ps1",
@@ -28,10 +24,6 @@
 		"PowerShell/PSScriptAnalyzer": {
 			"revision": "0151b9dafd1a7ba4279e0deeb03f04661223e629",
 			"license": "MIT",
-			"notice": {
-				"path": "LICENSE",
-				"sha256": "646f8936b8ddcd14e13e578ff6857e368780b0d1a4f6066bee89211923a373e2"
-			},
 			"files": {
 				"pssa-build.ps1": {
 					"path": "build.ps1",
@@ -58,10 +50,6 @@
 		"pester/Pester": {
 			"revision": "3c2bdb56b5f2af72b65d6d6b694aa0a9c1a5e7f6",
 			"license": "Apache-2.0",
-			"notice": {
-				"path": "LICENSE",
-				"sha256": "6a2fc73db70e674162600052e12a6537e93b51d5dfcf2340c4ed08cdb174debb"
-			},
 			"files": {
 				"pester-Set-ItResult.ps1": {
 					"path": "src/functions/Set-ItResult.ps1",
@@ -78,10 +66,6 @@
 		"PowerShell/PSReadLine": {
 			"revision": "a2d143f78904f8a954f8d4b055e55ceca6939bfc",
 			"license": "BSD-2-Clause",
-			"notice": {
-				"path": "License.txt",
-				"sha256": "577273b040bdddb01b02768d9ad07fcb40415479fc2e65c8287294c6abf56de6"
-			},
 			"files": {
 				"psrl-Get-KeyInfoData.ps1": {
 					"path": "test/Get-KeyInfoData.ps1",
@@ -98,10 +82,6 @@
 		"PowerShell/PowerShellEditorServices": {
 			"revision": "c7088b7f1549bcc285e92db96b15b88fe2c037b8",
 			"license": "MIT",
-			"notice": {
-				"path": "LICENSE",
-				"sha256": "99bc3308d3b5f2018c5d7af9239548c6853a01f08db0a1d9247d16be647c5658"
-			},
 			"files": {
 				"pses-Get-Token.ps1": {
 					"path": "module/PowerShellEditorServices/Commands/Public/Get-Token.ps1",
@@ -118,10 +98,6 @@
 		"PowerShell/DSC": {
 			"revision": "bda6d53d566eac92209f01ef000647d41044f7a3",
 			"license": "MIT",
-			"notice": {
-				"path": "LICENSE",
-				"sha256": "7c77a44a8acd9b41fdc209864a8016b3d430b5d0e09309818d5b7444336df744"
-			},
 			"files": {
 				"dsc-TestPSRepository.psm1": {
 					"path": "adapters/powershell/Tests/PSTestModule/1.0.0/DscResources/TestPSRepository/TestPSRepository.psm1",
@@ -138,10 +114,6 @@
 		"Azure/azure-powershell": {
 			"revision": "c431c050dadfe0cf4a01467ed27a6931b8a0d004",
 			"license": "Apache-2.0",
-			"notice": {
-				"path": "LICENSE.txt",
-				"sha256": "1b1ad0ae1b6fd3e416cfff1d4524e85ee3750b1a80a37b7580e88591d980ab2b"
-			},
 			"files": {
 				"az-AzError.ps1": {
 					"path": "src/Accounts/Accounts/StartupScripts/AzError.ps1",
