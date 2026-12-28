@@ -363,6 +363,51 @@ fn property_type_precedes_attributes_and_initializer() {
 }
 
 #[test]
+fn clause_and_hashtable_pairs_keep_their_order() {
+    use pwsh_ast::{Clause, KeyValue};
+
+    check_roles(
+        |[condition, body, otherwise]| Node::IfStatement {
+            clauses: vec![Clause { condition, body }],
+            else_clause: Some(otherwise),
+        },
+        &[0, 1, 2],
+    );
+    check_roles(
+        |[k1, v1, k2, v2]| Node::Hashtable {
+            key_value_pairs: vec![
+                KeyValue { key: k1, value: v1 },
+                KeyValue { key: k2, value: v2 },
+            ],
+        },
+        &[0, 1, 2, 3],
+    );
+}
+
+#[test]
+fn error_flag_arguments_precede_conditions_and_bodies() {
+    use pwsh_ast::{ErrorFlag, SyntaxToken};
+
+    check_roles(
+        |[argument, condition, body]| Node::ErrorStatement {
+            nested_ast: None,
+            flags: Some(vec![ErrorFlag {
+                name: "File".into(),
+                token: SyntaxToken {
+                    kind: "Parameter".into(),
+                    extent: Span::default(),
+                },
+                argument: Some(argument),
+            }]),
+            conditions: Some(vec![condition]),
+            bodies: Some(vec![body]),
+            kind: None,
+        },
+        &[0, 1, 2],
+    );
+}
+
+#[test]
 fn data_and_foreach_retain_unvisited_children() {
     check_roles(
         |[a, b, body]| Node::DataStatement {
