@@ -47,3 +47,24 @@ fn unresolved_imports_are_syntax_not_host_requests() {
     );
     assert_eq!(tree.text(*end), "Get-Example");
 }
+
+#[test]
+fn trailing_comma_rejects_the_import_and_keeps_the_next_statement() {
+    let result = parse("using namespace System,; Get-Next");
+    assert_eq!(
+        result.errors.iter().map(|e| e.id).collect::<Vec<_>>(),
+        ["MissingExpression", "InvalidValueForUsingItemName"]
+    );
+    assert!(!result.errors[0].incomplete_input);
+    let tree = result.ast;
+    let Node::ScriptBlock {
+        using_statements,
+        end_block: Some(end),
+        ..
+    } = &tree[tree.root()]
+    else {
+        panic!()
+    };
+    assert!(using_statements.is_empty());
+    assert_eq!(tree.text(*end), "Get-Next");
+}

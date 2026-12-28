@@ -108,9 +108,11 @@ impl Parser<'_> {
             return None;
         };
         let mut span = self.span(item);
-        while self.take(K::Comma).is_some() {
+        while let Some(comma) = self.take(K::Comma) {
             self.newlines();
             let Some(extra) = self.command_argument(false) else {
+                self.missing("MissingExpression", comma.span.end);
+                span = span.join(&comma.span);
                 break;
             };
             span = span.join(&self.span(extra));
