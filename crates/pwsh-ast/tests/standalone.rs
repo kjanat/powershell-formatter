@@ -60,3 +60,89 @@ fn bounded_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn manual_type_metadata_drops_on_a_small_stack() {
+    use pwsh_ast::{Builder, Node, Span, TypeComponents, TypeName};
+
+    fn leaf() -> TypeName {
+        TypeName {
+            extent: Span::default(),
+            name: "T".into(),
+            full_name: "T".into(),
+            assembly_name: None,
+            is_generic: false,
+            array_rank: None,
+            components: None,
+        }
+    }
+
+    fn deep_node() -> Node {
+        let mut ty = leaf();
+        for i in 0..32_768 {
+            let (base, arguments) = if i % 2 == 0 {
+                (ty, vec![])
+            } else {
+                (leaf(), vec![leaf(), ty])
+            };
+            ty = TypeName {
+                components: Some(Box::new(TypeComponents { base, arguments })),
+                is_generic: i % 2 != 0,
+                array_rank: (i % 2 == 0).then_some(1),
+                ..leaf()
+            };
+        }
+        Node::TypeExpression { type_name: ty }
+    }
+
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let mut builder = Builder::new("");
+            assert!(builder.add(Span::new(0, 1), deep_node()).is_err());
+            let root = builder.add(Span::default(), deep_node()).unwrap();
+            let tree = builder.finish(root).unwrap();
+            assert!(
+                tree.visit(root, Nested::Enter, |_, _| Visit::Continue)
+                    .is_continue()
+            );
+            drop(tree);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn type_depth_counts_suffixes_above_generic_arguments() {
+    // Leaf, 30 inner arrays, two generics, then 31 outer arrays.
+    let ty = format!(
+        "Outer[string,Inner[int{}]]{}",
+        "[]".repeat(30),
+        "[]".repeat(31)
+    );
+    let at_limit = parse(&format!("[{ty}]"));
+    assert!(at_limit.is_valid(), "{:?}", at_limit.errors);
+    assert!(!parse(&format!("[{ty}[]]")).is_valid());
+    assert!(parse("[System.Collections.Generic.List[int[]]]$items").is_valid());
+}
+
+#[test]
+fn suffixes_cannot_compound_the_depth_budget() {
+    // Each generic used to get a fresh suffix allowance on unwind.
+    // Taken together these layers would yield 1 + 1 + 2 + ... + 63 names.
+    let mut name = "int".to_owned();
+    for suffixes in 0..63 {
+        name = format!("G[{name}]{}", "[]".repeat(suffixes));
+    }
+    let source = format!("[{name}]; Get-Item");
+    let result = parse(&source);
+    assert!(!result.is_valid());
+    let tree = result.ast;
+    let cmd = tree
+        .find(tree.root(), Nested::Enter, |node| {
+            matches!(node, pwsh_ast::Node::Command { .. })
+        })
+        .unwrap();
+    assert_eq!(tree.text(cmd), "Get-Item");
+}

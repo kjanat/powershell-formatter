@@ -116,7 +116,12 @@ expressions. It skips their children, including function parameters and
 trap type constraints.
 
 A flat arena and explicit worklist keep traversal and destruction off the
-call stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
+call stack. The builder accepts type metadata deeper than the parser's
+64-name limit. Destruction detaches both base types and generic arguments
+on a heap worklist, including when a builder rejects an insertion.
+Derived `Clone` and `Debug` on manually supplied type metadata still recurse.
+
+The [commands example](../crates/pwsh-ast/examples/commands.rs)
 parses a function, prints each command and its enclosing function, and
 uses `Nested::Enter` to reach `Get-Date` inside a string substitution.
 The example also reports a later missing operand at line 5, UTF-16 column

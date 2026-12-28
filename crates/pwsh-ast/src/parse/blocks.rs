@@ -354,7 +354,7 @@ impl Parser<'_> {
     pub(super) fn attribute(&mut self) -> Option<NodeId> {
         let open = self.take(K::LBracket)?;
         self.newlines();
-        let Some(type_name) = self.type_name(0, true) else {
+        let Some(type_name) = self.type_name(true) else {
             self.missing("MissingTypename", open.span.end);
             return None;
         };

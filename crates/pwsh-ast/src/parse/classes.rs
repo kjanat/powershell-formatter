@@ -32,7 +32,7 @@ impl Parser<'_> {
             self.input.advance();
             loop {
                 self.newlines();
-                let Some(type_name) = self.type_name(0, false) else {
+                let Some(type_name) = self.type_name(false) else {
                     self.missing("MissingTypename", self.input.position());
                     break;
                 };

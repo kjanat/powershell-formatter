@@ -56,7 +56,10 @@ chains, functions, filters, parameter declarations and named blocks.
 Control flow includes labeled loops, switch clauses, jumps, traps and
 exception handlers. The parser limits recursive grammar transitions to
 64 levels, then emits `ScriptTooComplicated` and recovers at a statement
-boundary. Compound type names also have a bounded nesting depth.
+boundary. For parsed type names, each path through base types and generic arguments
+contains at most 64 type names. A simple name counts as one. Each array
+or generic suffix adds one to the longest path through its base or arguments.
+A longer path fails type parsing and enters syntax recovery.
 Flat binary, postfix and pipeline chains do not consume the recursion
 budget. A [1 MiB stack test](../crates/pwsh-ast/tests/standalone.rs)
 exercises 32,768 delimiter pairs and a chain of 32,768 additions.

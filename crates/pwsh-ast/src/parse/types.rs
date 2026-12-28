@@ -5,7 +5,7 @@ impl Parser<'_> {
     pub(super) fn bracket_type(&mut self) -> (Span, TypeName) {
         let open = self.input.advance().unwrap().span;
         self.newlines();
-        let name = self.type_name(0, true).unwrap_or_else(|| {
+        let name = self.type_name(true).unwrap_or_else(|| {
             let extent = self.missing("MissingTypename", open.end);
             TypeName {
                 extent,
@@ -31,7 +31,7 @@ impl Parser<'_> {
         self.input.checkpoint();
         self.input.set_mode(Mode::ExprOperand);
         self.input.advance();
-        if let Some(args) = self.type_list(0)
+        if let Some((args, _)) = self.type_list(0)
             && self.kind() == Some(K::LParen)
             && self.input.leading_trivia().is_empty()
         {
@@ -42,12 +42,15 @@ impl Parser<'_> {
         None
     }
 
-    fn type_list(&mut self, depth: usize) -> Option<Vec<TypeName>> {
+    fn type_list(&mut self, depth: usize) -> Option<(Vec<TypeName>, usize)> {
+        let mut tallest = 0;
         let mut args = Vec::new();
         loop {
             self.newlines();
             let bracketed = self.take(K::LBracket).is_some();
-            args.push(self.type_name(depth, bracketed)?);
+            let (arg, height) = self.type_with_height(depth, bracketed)?;
+            tallest = tallest.max(height);
+            args.push(arg);
             if bracketed {
                 self.take(K::RBracket)?;
             }
@@ -57,10 +60,16 @@ impl Parser<'_> {
             }
         }
         self.take(K::RBracket)?;
-        Some(args)
+        Some((args, tallest))
     }
 
-    pub(super) fn type_name(&mut self, depth: usize, assembly: bool) -> Option<TypeName> {
+    pub(super) fn type_name(&mut self, assembly: bool) -> Option<TypeName> {
+        self.type_with_height(0, assembly).map(|(ty, _)| ty)
+    }
+
+    // Depth counts enclosing generic arguments. Height counts the longest
+    // path already built, including the leaf and each suffix wrapping it.
+    fn type_with_height(&mut self, depth: usize, assembly: bool) -> Option<(TypeName, usize)> {
         if depth >= super::MAX_DEPTH {
             return None;
         }
@@ -70,10 +79,9 @@ impl Parser<'_> {
         let mut is_generic = false;
         let mut array_rank = None;
         let mut components = None;
-        let mut suffix_depth = depth;
+        let mut height = 1;
         while self.kind() == Some(K::LBracket) {
-            suffix_depth += 1;
-            if suffix_depth >= super::MAX_DEPTH {
+            if depth + height >= super::MAX_DEPTH {
                 return None;
             }
             let base = TypeName {
@@ -99,7 +107,9 @@ impl Parser<'_> {
                 is_generic = false;
                 array_rank = Some(rank);
             } else {
-                arguments = self.type_list(suffix_depth)?;
+                let (args, tallest) = self.type_list(depth + 1)?;
+                height = height.max(tallest);
+                arguments = args;
                 for (i, arg) in arguments.iter().enumerate() {
                     if i > 0 {
                         name.push(',')
@@ -109,6 +119,7 @@ impl Parser<'_> {
                 is_generic = true;
                 array_rank = None;
             }
+            height += 1;
             name.push(']');
             components = Some(Box::new(crate::TypeComponents { base, arguments }));
         }
@@ -139,21 +150,24 @@ impl Parser<'_> {
             parts.base.assembly_name = Some(assembly.clone());
             parts.base.full_name = format!("{},{assembly}", parts.base.name);
         }
-        Some(TypeName {
-            extent: Span::new(
-                first.span.start,
-                if is_generic {
-                    type_end
-                } else {
-                    self.input.position()
-                },
-            ),
-            name,
-            full_name,
-            assembly_name,
-            is_generic,
-            array_rank,
-            components,
-        })
+        Some((
+            TypeName {
+                extent: Span::new(
+                    first.span.start,
+                    if is_generic {
+                        type_end
+                    } else {
+                        self.input.position()
+                    },
+                ),
+                name,
+                full_name,
+                assembly_name,
+                is_generic,
+                array_rank,
+                components,
+            },
+            height,
+        ))
     }
 }

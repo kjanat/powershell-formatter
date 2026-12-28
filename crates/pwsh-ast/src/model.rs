@@ -4,7 +4,9 @@ use crate::{NodeId, Span};
 use bitflags::bitflags;
 
 /// Type spelling and resolution-independent information for an ITypeName.
-/// Parsed type components are bounded by the grammar nesting limit.
+/// Parsed paths contain at most 64 type names, including the leaf.
+/// Manually built types have no depth limit. Their destruction is iterative,
+/// but derived Clone and Debug still recurse through components.
 #[derive(Debug, Clone)]
 pub struct TypeName {
     pub extent: Span,
@@ -21,6 +23,26 @@ pub struct TypeName {
 pub struct TypeComponents {
     pub base: TypeName,
     pub arguments: Vec<TypeName>,
+}
+
+impl Drop for TypeComponents {
+    fn drop(&mut self) {
+        // Builder accepts arbitrary metadata, including on rejected nodes.
+        // Detach every owning edge before dropping the box that contains it.
+        let mut pending = Vec::new();
+        pending.extend(self.take_children());
+        while let Some(mut parts) = pending.pop() {
+            pending.extend(parts.take_children());
+        }
+    }
+}
+
+impl TypeComponents {
+    fn take_children(&mut self) -> impl Iterator<Item = Box<Self>> {
+        std::iter::once(&mut self.base)
+            .chain(&mut self.arguments)
+            .filter_map(|ty| ty.components.take())
+    }
 }
 
 impl TypeName {
