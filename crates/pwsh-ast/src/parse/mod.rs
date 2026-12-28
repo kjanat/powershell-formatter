@@ -229,7 +229,12 @@ fn scan_errors(
         };
         let error = ParseError {
             id,
-            span: d.span,
+            // PowerShell starts the diagnostic at the opening brace.
+            span: if d.code == DiagnosticCode::UnterminatedVariable {
+                Span::new(d.span.start + 1, d.span.end)
+            } else {
+                d.span
+            },
             synthetic_eof: false,
             incomplete_input: d.span.end == end,
         };

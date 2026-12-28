@@ -135,10 +135,19 @@ impl Parser<'_> {
         let span = t.span;
         let text = t.text(self.source);
         if t.flags.contains(TokenFlags::UNTERMINATED) {
-            self.incomplete(
-                "IncompleteDollarVariableReference",
-                Span::new(span.start + 1, span.end),
-            );
+            // Generic words already scan braced variables. Quoted strings
+            // skip their contents, so only those need a nested diagnostic.
+            if !self
+                .input
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == super::DiagnosticCode::UnterminatedVariable && d.span == span)
+            {
+                self.incomplete(
+                    "IncompleteDollarVariableReference",
+                    Span::new(span.start + 1, span.end),
+                );
+            }
         } else if text.ends_with(':') {
             self.error(
                 if text == "$:" {
