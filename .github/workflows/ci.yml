@@ -54,11 +54,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false, fetch-depth: 2 }
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "clippy,rustfmt" }
+      - run: rustup install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
-        with: { tool: "cargo-nextest,tombi" }
+        with: { tool: "cargo-nextest,tombi,cargo-mutants" }
       - uses: kjanat/kprint@action/v1/check
       - run: make lint
       - run: make rust-test
@@ -67,17 +66,14 @@ jobs:
         with: { node-version-file: .node-version, package-manager-cache: false }
       - name: Check corpus/parser output
         if: runner.os == 'Linux'
-        run: node --test tests/corpus/check.test.mjs;
-          node tests/corpus/check.mjs
+        run: node --test tests/corpus/check.test.mjs
+          && node tests/corpus/check.mjs
       - name: Verify corpus pins
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: |
           if ! git diff --quiet HEAD^1 HEAD -- tests/corpus/manifest.json; then
             node tests/corpus/check.mjs --restore
           fi
-      - uses: taiki-e/install-action@v2
-        if: runner.os == 'Linux'
-        with: { tool: cargo-mutants@27.1.0 }
       - name: Test mutations
         id: mutations
         if: runner.os == 'Linux'
@@ -97,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup install
       - uses: Swatinem/rust-cache@v2
       - run: make schema-check
 
@@ -109,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable # replace this
         with: { targets: wasm32-unknown-unknown }
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
@@ -163,7 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@nightly # replace this
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: ".\nfuzz" }
       - uses: taiki-e/install-action@v2
@@ -219,7 +215,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-nextest }
