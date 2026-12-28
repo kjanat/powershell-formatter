@@ -161,7 +161,7 @@ fn completions_cover_help_flags_presets_and_files() {
         .map(|word| word.trim_end_matches(','))
         .collect();
     for (shell, marker, files) in [
-        ("bash", "complete -F", "compgen -f"),
+        ("bash", "complete -F", "compopt -o filenames"),
         ("zsh", "#compdef psfmt", "_files"),
         ("fish", "complete -c", "__fish_complete_path"),
         ("powershell", "Register-ArgumentCompleter", "Filename"),
