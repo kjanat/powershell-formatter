@@ -70,6 +70,8 @@ impl Parser<'_> {
                 self.tree.node(statement),
                 Node::IfStatement { .. }
                     | Node::FunctionDefinition { .. }
+                    | Node::DoWhileStatement { .. }
+                    | Node::DoUntilStatement { .. }
                     | Node::WhileStatement { .. }
                     | Node::ForStatement { .. }
                     | Node::ForEachStatement { .. }

@@ -75,6 +75,7 @@ impl Parser<'_> {
             let mut catch_types = vec![];
             while self.kind() == Some(K::LBracket) {
                 catch_types.push(self.constraint());
+                self.newlines_before(K::Comma);
                 if self.take(K::Comma).is_none() {
                     break;
                 }
@@ -270,31 +271,53 @@ impl Parser<'_> {
 
     fn switch_statement(&mut self, start: Span, label: Option<String>) -> NodeId {
         let mut flags = SwitchFlags::empty();
-        self.input.set_mode(Mode::CommandArgs);
-        while let Some(t) = self.take(K::Parameter) {
-            let option = t.text(self.source).to_ascii_lowercase();
-            // Exact matching is represented by the absence of either pattern flag.
-            if matches!(option.as_str(), "-regex" | "-wildcard" | "-exact") {
-                flags.remove(SwitchFlags::WILDCARD | SwitchFlags::REGEX);
-            }
-            flags |= match option.as_str() {
-                "-regex" => SwitchFlags::REGEX,
-                "-wildcard" => SwitchFlags::WILDCARD,
-                "-exact" => SwitchFlags::empty(),
-                "-casesensitive" => SwitchFlags::CASE_SENSITIVE,
-                "-parallel" => SwitchFlags::PARALLEL,
-                "-file" => SwitchFlags::FILE,
-                _ => {
-                    self.error("InvalidSwitchFlag", t.span);
-                    SwitchFlags::empty()
-                }
-            };
+        // Only the last -File argument belongs to the tree. No other
+        // header flags create nodes, so a repeated -File can rewind here.
+        let before_filename = self.checkpoint();
+        let mut filename = None;
+        loop {
             self.input.set_mode(Mode::CommandArgs);
+            let Some(t) = self.take(K::Parameter) else {
+                break;
+            };
+            let option = super::option_name(
+                t.text(self.source),
+                &[
+                    "-regex",
+                    "-wildcard",
+                    "-exact",
+                    "-casesensitive",
+                    "-parallel",
+                    "-file",
+                ],
+            );
+            match option {
+                Some(pattern @ ("-regex" | "-wildcard" | "-exact")) => {
+                    // Exact matching is the absence of either pattern flag.
+                    flags.remove(SwitchFlags::WILDCARD | SwitchFlags::REGEX);
+                    if pattern == "-regex" {
+                        flags.insert(SwitchFlags::REGEX)
+                    }
+                    if pattern == "-wildcard" {
+                        flags.insert(SwitchFlags::WILDCARD)
+                    }
+                }
+                Some("-casesensitive") => flags.insert(SwitchFlags::CASE_SENSITIVE),
+                Some("-parallel") => flags.insert(SwitchFlags::PARALLEL),
+                Some("-file") => {
+                    self.newlines();
+                    if filename.is_some() {
+                        self.rewind(before_filename);
+                    }
+                    filename = Some(self.command_argument(false).unwrap_or_else(|| {
+                        self.hole("MissingFilenameOption", self.input.position())
+                    }));
+                    flags.insert(SwitchFlags::FILE);
+                }
+                _ => self.error("InvalidSwitchFlag", t.span),
+            }
         }
-        let condition = if flags.contains(SwitchFlags::FILE) {
-            let expression = self
-                .command_argument(false)
-                .unwrap_or_else(|| self.hole("MissingFilenameOption", self.input.position()));
+        let condition = if let Some(expression) = filename {
             let span = self.span(expression);
             let element = self.add(
                 span,

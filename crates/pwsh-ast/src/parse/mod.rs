@@ -13,6 +13,17 @@ mod types;
 use crate::{Ast, Builder, Node, NodeId, Span, SyntaxToken, Token, TokenKind as K};
 use pwsh_parser::{Cursor, DiagnosticCode, Operator as Op, ScanMode as Mode};
 
+// PowerShell accepts case-insensitive prefixes for keyword parameters.
+// Callers supply names in resolution order (e.g. PSSnapin before PSEdition).
+fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|name| {
+        raw.len() > 1
+            && name
+                .get(..raw.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(raw))
+    })
+}
+
 const MAX_DEPTH: usize = 64;
 
 /// A syntax diagnostic. Spans are half-open UTF-8 byte offsets, including

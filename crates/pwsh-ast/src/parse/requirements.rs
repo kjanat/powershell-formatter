@@ -21,12 +21,24 @@ impl Parser<'_> {
             }
             let req = result.get_or_insert_with(Box::<ScriptRequirements>::default);
             let mut input = Cursor::new(args);
-            let mut option = String::new();
+            let mut option = "";
             loop {
                 input.set_mode(Mode::CommandArgs);
                 let Some(t) = input.advance() else { break };
                 if t.kind == K::Parameter {
-                    option = t.text(args).to_ascii_lowercase();
+                    option = super::option_name(
+                        t.text(args).trim_end_matches(':'),
+                        &[
+                            "-version",
+                            "-pssnapin",
+                            "-psedition",
+                            "-assembly",
+                            "-modules",
+                            "-shellid",
+                            "-runasadministrator",
+                        ],
+                    )
+                    .unwrap_or("");
                     if option == "-runasadministrator" {
                         req.elevation_required = true
                     }
@@ -43,10 +55,10 @@ impl Parser<'_> {
                     continue;
                 }
                 let Some(value) = literal(t, args) else { break };
-                match option.as_str() {
+                match option {
                     "-version" => req.ps_version = Some(value),
                     "-psedition" => req.ps_editions.push(value),
-                    "-assembly" | "-assemblies" => req.assemblies.push(value),
+                    "-assembly" => req.assemblies.push(value),
                     "-modules" => req.modules.push(module_named(value)),
                     "-pssnapin" => break,
                     "-shellid" => req.application_id = Some(value),
@@ -61,16 +73,18 @@ impl Parser<'_> {
 fn literal(t: Token, source: &str) -> Option<String> {
     let raw = t.text(source);
     match t.kind {
-        K::StringLiteral => Some(
-            raw.strip_prefix('\'')?
-                .strip_suffix('\'')?
-                .replace("''", "'"),
-        ),
-        K::StringExpandable if !raw.contains(['$', '`']) => Some(
-            raw.strip_prefix('"')?
-                .strip_suffix('"')?
-                .replace("\"\"", "\""),
-        ),
+        K::StringLiteral | K::StringExpandable
+            if !t.flags.contains(crate::TokenFlags::UNTERMINATED) =>
+        {
+            let single = t.kind == K::StringLiteral;
+            if !single && raw.contains(['$', '`']) {
+                return None;
+            }
+            let mut chars = raw.chars();
+            chars.next()?;
+            chars.next_back()?;
+            Some(super::expression::decode_quotes(chars.as_str(), single))
+        }
         K::Number | K::Generic | K::Identifier if !raw.contains(['$', '`']) => Some(raw.into()),
         _ => None,
     }

@@ -344,17 +344,7 @@ impl Parser<'_> {
                 },
             )
         } else {
-            let mut value = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(c) = chars.next() {
-                // PowerShell keeps the second quote of a doubled pair,
-                // including pairs of different typographic quotes.
-                let quote = matches!(
-                    (single, c),
-                    (true, '\'' | '\u{2018}'..='\u{201b}') | (false, '"' | '\u{201c}'..='\u{201e}')
-                );
-                value.push(if quote { chars.next().unwrap_or(c) } else { c });
-            }
+            let value = decode_quotes(inner, single);
             (
                 value,
                 if single {
@@ -618,4 +608,19 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+pub(super) fn decode_quotes(inner: &str, single: bool) -> String {
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        // PowerShell keeps the second quote of a doubled pair,
+        // including pairs of different typographic quotes.
+        let quote = matches!(
+            (single, c),
+            (true, '\'' | '\u{2018}'..='\u{201b}') | (false, '"' | '\u{201c}'..='\u{201e}')
+        );
+        value.push(if quote { chars.next().unwrap_or(c) } else { c });
+    }
+    value
 }

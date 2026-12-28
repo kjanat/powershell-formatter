@@ -150,9 +150,13 @@ impl Parser<'_> {
             self.missing("MissingNameAfterKeyword", keyword.span.end);
             return self.partial(keyword.span, vec![]);
         }
-        let name = self.input.advance().unwrap().text(self.source).to_owned();
+        let raw = self.input.advance().unwrap().text(self.source);
+        let name = function_name(raw);
         self.newlines();
-        let parameters = self.take(K::LParen).map(|_| self.parameters());
+        let parameters = self
+            .take(K::LParen)
+            .map(|_| self.parameters())
+            .filter(|params| !params.is_empty());
         self.newlines_before(K::LCurly);
         let Some(open) = self.take(K::LCurly) else {
             let end = self.missing("MissingFunctionBody", self.input.position());
@@ -181,7 +185,10 @@ impl Parser<'_> {
 
     fn param_block(&mut self) -> Option<NodeId> {
         // A leading type literal or cast is still an expression unless followed by param.
-        if self.kind() == Some(K::LBracket) {
+        if !matches!(self.kind(), Some(K::LBracket | K::Keyword(Keyword::Param))) {
+            return None;
+        }
+        {
             self.input.checkpoint();
             while self.take(K::LBracket).is_some() {
                 let mut depth = 1;
@@ -197,7 +204,10 @@ impl Parser<'_> {
                 self.input.set_mode(Mode::StatementStart);
                 self.newlines();
             }
-            let param = self.kind() == Some(K::Keyword(Keyword::Param));
+            let param = self.take(K::Keyword(Keyword::Param)).is_some() && {
+                self.newlines();
+                self.kind() == Some(K::LParen)
+            };
             self.input.rewind();
             if !param {
                 return None;
@@ -233,11 +243,15 @@ impl Parser<'_> {
         let mut parameters = vec![];
         loop {
             self.input.set_mode(Mode::ExprOperand);
+            let after_separator = self.input.position();
             self.newlines();
             let Some(start) = self.input.peek() else {
                 break;
             };
             if start.kind == K::RParen {
+                if !parameters.is_empty() {
+                    self.missing("MissingExpressionAfterToken", after_separator);
+                }
                 break;
             }
             let attributes = self.attributes();
@@ -246,6 +260,7 @@ impl Parser<'_> {
             } else {
                 self.hole("InvalidFunctionParameter", self.input.position())
             };
+            self.newlines();
             self.input.set_mode(Mode::ExprOperator);
             let default_value = if self.operator() == Some(Op::Equals) {
                 self.input.advance();
@@ -337,4 +352,29 @@ impl Parser<'_> {
         }
         attributes
     }
+}
+
+// Generic names retain their original token extent but expose the decoded value.
+fn function_name(raw: &str) -> String {
+    let mut name = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '`' {
+            name.push(c);
+            continue;
+        }
+        name.push(match chars.next().unwrap_or('`') {
+            '0' => '\0',
+            'a' => '\x07',
+            'b' => '\x08',
+            'e' => '\x1b',
+            'f' => '\x0c',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\x0b',
+            other => other,
+        });
+    }
+    name
 }
