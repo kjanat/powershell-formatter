@@ -42,8 +42,8 @@ the formatter needs nesting and boundaries, not semantics.
 The typed tree is a separate consumer of `pwsh-parser`. It reuses the
 lossless token stream (including trivia), byte spans and UTF-16 line index.
 The formatter continues to call the existing `parse` and `tokenize` APIs.
-Neither crate depends on an evaluator. The AST grammar will live above
-the scanner so the parser never needs to depend back on the typed tree.
+Neither crate depends on an evaluator. The AST grammar uses the scanner's
+cursor to choose the lexical mode at each expression boundary.
 
 The [node model](../crates/pwsh-ast/src/model.rs) maps each of the 63
 concrete PowerShell 7.7.1 AST classes to one `Node` variant. Child fields
@@ -64,7 +64,8 @@ hold tree-local IDs. Shared supporting representations include the following.
   operators. `Constant` carries a type name and invariant value as text.
   The source span retains the literal spelling.
 
-Construct trees bottom-up with `Builder` until the grammar is available.
+Call `pwsh_ast::parse(source)` to parse [expression statements](syntax-coverage.md)
+and inspect diagnostics, or construct trees bottom-up with `Builder`.
 The builder checks span boundaries and single-parent topology. Grammar
 productions are responsible for the kinds allowed in each child role.
 `children` exposes every structural edge. `visit` follows PowerShell 7.7.1

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod coverage;
+mod expressions;
 
 #[derive(Deserialize)]
 struct Trace {
@@ -213,10 +214,15 @@ fn traversal_oracle_audit() {
         eprintln!("checking {}", path.display());
         let trace: Trace = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         replay(&trace);
-        // Rust has no full source-to-AST projection yet. A replay must not
-        // count as parsing or recovering the source it came from.
         let case = path.file_stem().unwrap().to_str().unwrap();
-        coverage.record(case, &trace, None).unwrap();
+        let pair = expressions::pair(case);
+        coverage
+            .record(
+                case,
+                &trace,
+                pair.as_ref().map(|(reference, actual)| (reference, actual)),
+            )
+            .unwrap();
         count += 1;
     }
     assert!(count >= 609, "truncated visitor corpus");

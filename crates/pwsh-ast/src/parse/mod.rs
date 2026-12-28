@@ -1,0 +1,176 @@
+//! Expression grammar over the same lossless scanner as the formatter.
+mod expression;
+mod number;
+mod statement;
+mod types;
+
+use crate::{Ast, Builder, Node, NodeId, Span, SyntaxToken, Token, TokenKind as K};
+use pwsh_parser::{Cursor, DiagnosticCode, Operator as Op, ScanMode as Mode};
+
+const MAX_DEPTH: usize = 64;
+
+/// A syntax diagnostic. Spans are half-open UTF-8 byte offsets, including
+/// empty spans where an operand or delimiter should have appeared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub id: &'static str,
+    pub span: Span,
+    pub incomplete_input: bool,
+}
+
+pub struct ParseResult {
+    pub ast: Ast,
+    pub errors: Vec<ParseError>,
+}
+
+/// Parse expression statements, retaining trivia and partial nodes on error.
+/// This is an incremental grammar implementation. Full command, declaration,
+/// control-flow and interpolation grammars remain separate work.
+///
+/// ```
+/// use pwsh_ast::{parse, Nested, Node, NodeKind};
+/// let result = parse("$x = 2 + 3 * 4");
+/// assert!(result.errors.is_empty());
+/// let ast = &result.ast;
+/// let sum = ast.find(ast.root(), Nested::Enter, |n| n.kind() == NodeKind::BinaryExpression).unwrap();
+/// let Node::BinaryExpression { right, .. } = ast[sum] else { unreachable!() };
+/// assert_eq!(ast.text(right), "3 * 4");
+/// ```
+#[must_use]
+pub fn parse(source: &str) -> ParseResult {
+    let mut p = Parser {
+        source,
+        input: Cursor::new(source),
+        tree: Builder::new(source),
+        errors: Vec::new(),
+        depth: 0,
+    };
+    let root = p.script(None);
+    let scan = p.input.finish();
+    for d in scan.diagnostics {
+        let id = match d.code {
+            DiagnosticCode::UnterminatedString => "TerminatorExpectedAtEndOfString",
+            DiagnosticCode::UnterminatedVariable => "IncompleteDollarVariableReference",
+            DiagnosticCode::UnterminatedComment => "MissingEndMultiLineComment",
+            // The grammar reports missing and unexpected delimiters at the
+            // production which owns them, including insertions before EOF.
+            DiagnosticCode::UnbalancedOpenDelimiter | DiagnosticCode::UnbalancedCloseDelimiter => {
+                continue;
+            }
+            _ => d.code.as_str(),
+        };
+        p.errors.push(ParseError {
+            id,
+            span: d.span,
+            incomplete_input: d.span.end == source.len(),
+        });
+    }
+    ParseResult {
+        ast: p
+            .tree
+            .finish_with_tokens(root, scan.tokens)
+            .expect("one connected script"),
+        errors: p.errors,
+    }
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    input: Cursor<'a>,
+    tree: Builder,
+    errors: Vec<ParseError>,
+    depth: usize,
+}
+
+impl Parser<'_> {
+    fn add(&mut self, span: Span, node: Node) -> NodeId {
+        self.tree.add(span, node).expect("fresh syntax children")
+    }
+
+    fn span(&self, id: NodeId) -> Span {
+        self.tree.span(id)
+    }
+
+    fn range(&self, nodes: &[NodeId]) -> Span {
+        match (nodes.first(), nodes.last()) {
+            (Some(&first), Some(&last)) => self.span(first).join(&self.span(last)),
+            _ => Span::default(),
+        }
+    }
+
+    fn kind(&mut self) -> Option<K> {
+        self.input.peek().map(|t| t.kind)
+    }
+
+    fn take(&mut self, kind: K) -> Option<Token> {
+        if self.kind() == Some(kind) {
+            self.input.advance()
+        } else {
+            None
+        }
+    }
+
+    fn operator(&mut self) -> Option<Op> {
+        self.input.peek()?.operator(self.source)
+    }
+
+    fn syntax(&self, t: Token) -> SyntaxToken {
+        SyntaxToken {
+            kind: t.operator(self.source).expect("operator").name().into(),
+            extent: t.span,
+        }
+    }
+
+    fn newlines(&mut self) {
+        while self.take(K::Newline).is_some() {}
+    }
+
+    fn error(&mut self, id: &'static str, span: Span) {
+        self.errors.push(ParseError {
+            id,
+            span,
+            incomplete_input: false,
+        });
+    }
+
+    fn missing(&mut self, id: &'static str, at: usize) -> Span {
+        let span = Span::new(at, at);
+        let incomplete_input = self.input.peek().is_none();
+        self.errors.push(ParseError {
+            id,
+            span,
+            incomplete_input,
+        });
+        span
+    }
+
+    fn close(&mut self, token: K, error: &'static str) -> Span {
+        let end = self.input.position();
+        self.take(token)
+            .map_or_else(|| self.missing(error, end), |t| t.span)
+    }
+
+    fn hole(&mut self, id: &'static str, at: usize) -> NodeId {
+        let span = self.missing(id, at);
+        self.add(span, Node::ErrorExpression { nested_ast: None })
+    }
+
+    // Only recursive grammar transitions spend this budget. Flat operator
+    // chains, lists, and postfix access are iterative. Stop on a statement
+    // boundary so the next statement remains available to the caller.
+    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> NodeId) -> NodeId {
+        if self.depth >= MAX_DEPTH {
+            let start = self.input.position();
+            while !matches!(self.kind(), None | Some(K::Semicolon | K::Newline)) {
+                self.input.advance();
+            }
+            let span = Span::new(start, self.input.position());
+            self.error("ScriptTooComplicated", span);
+            return self.add(span, Node::ErrorExpression { nested_ast: None });
+        }
+        self.depth += 1;
+        let id = parse(self);
+        self.depth -= 1;
+        id
+    }
+}

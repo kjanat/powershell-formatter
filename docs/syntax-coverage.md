@@ -19,17 +19,21 @@ grammar issue responsible for that syntax. Read the columns independently.
 
 `verified` means at least one case passed that check. `constructed-only`
 means the visitor reached the kind only in trees built with PowerShell
-constructors. `unsupported` means the reference has a source case but Rust
-has no matching grammar implementation. `untested` means the audit has no
+constructors. `unsupported` means the reference has a source case but no
+Rust parse has matched that category yet. `untested` means the audit has no
 case of that kind for that column. A mismatch fails the audit.
 
-The current Rust visitor replays topology with placeholder scalars.
-PowerShell supplies the source trees. The Rust grammar columns therefore
-remain unsupported or untested. As grammar work lands, pass each matching
-pair of reference and Rust projections to `Matrix::record` for the same
-case. Only successful full comparisons contribute to `parsed` or
-`recovered`. Token agreement, formatter stability and execution support
-are separate measurements.
+`pwsh_ast::parse(source)` returns a source-backed tree and diagnostics.
+It parses expressions, plus the statement forms needed for assignments,
+pipelines and hash values. Recursive grammar transitions are limited to
+64 levels. Flat binary and postfix chains do not consume this budget.
+
+For the `expr-*`, `arithmetic`, `precision` and `argument` fixtures the audit
+compares Rust trees with PowerShell, including child roles, scalar values,
+UTF-16 positions and diagnostics. Only a complete match counts toward
+`parsed` or `recovered`. Replaying visitor traces alone verifies traversal.
+Full command, declaration, control flow and interpolation support is still
+in progress.
 
 ## Reproducing a case
 

@@ -12,6 +12,8 @@ categories             = ["development-tools", "parser-implementations"]
 
 [dependencies]
 bitflags.workspace    = true
+num-bigint.workspace  = true
+num-traits.workspace  = true
 pwsh-parser.workspace = true
 
 [dev-dependencies]

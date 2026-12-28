@@ -1,15 +1,17 @@
 //! Source-backed PowerShell syntax trees, independent of execution.
 //!
-//! Build a tree bottom-up using [Builder], then inspect typed [Node]s by
-//! [NodeId]. IDs are local to one tree. This crate provides the representation
-//! and traversal API while grammar productions are developed separately.
+//! [parse] builds a tree for expression statements. [Builder] also supports
+//! constructing trees directly. Inspect typed [Node]s by [NodeId]. IDs
+//! are local to one tree.
 
 #[cfg(test)]
 mod audit;
 mod model;
+mod parse;
 mod tree;
 
 pub use model::*;
+pub use parse::{ParseError, ParseResult, parse};
 pub use pwsh_parser::{
     Keyword, LineIndex, OperatorKind, Position, Span, Token, TokenFlags, TokenKind,
 };

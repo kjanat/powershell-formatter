@@ -11,7 +11,7 @@ use std::path::Path;
 const ORACLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/powershell-oracle");
 
 #[path = "../../../../tests/powershell-oracle/compare.rs"]
-mod projection;
+pub(super) mod projection;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -184,7 +184,7 @@ impl Matrix {
             "# PowerShell {} syntax compatibility\n\n",
             self.upstream_version
         );
-        md.push_str("Counts are distinct PowerShell traces replayed in Rust. Constructed-only rows use hand-built reference trees. Unsupported means a reference case exists but the Rust AST parser is unavailable. Untested means no such case was observed.\n\n");
+        md.push_str("Counts are distinct PowerShell traces replayed in Rust. Constructed-only rows use hand-built reference trees. Unsupported means no Rust parse has matched that reference category. Untested means no such case was observed.\n\n");
         md.push_str("| Feature | Issue | Modeled | Traversed | Parsed | Recovered | Valid | Malformed | Constructed |\n|---|---|---|---|---|---|---:|---:|---:|\n");
         for (id, f) in &self.features {
             let issue = f.issue.rsplit('/').next().unwrap();
@@ -274,12 +274,17 @@ fn evidence_distinguishes_construction_replay_and_grammar() {
 #[test]
 fn ratchet_catches_removed_features_and_lost_evidence() {
     let mut m = Matrix::new();
-    let mut floors = baseline();
-    floors.retain(|id, _| id == "ScriptBlockAst");
-    let floor = floors.get_mut("ScriptBlockAst").unwrap();
-    floor.valid = 1;
-    floor.malformed = 0;
-    floor.constructed = 0;
+    let mut floors = Floors::from([(
+        "ScriptBlockAst".into(),
+        Baseline {
+            issue: 19,
+            valid: 1,
+            malformed: 0,
+            constructed: 0,
+            parsed: 0,
+            recovered: 0,
+        },
+    )]);
     m.record("manual", &trace(Origin::Constructed), None)
         .unwrap();
     assert_eq!(
