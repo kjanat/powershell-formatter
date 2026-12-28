@@ -41,7 +41,14 @@ function Get-ChildRole([Ast] $Node) {
     throw "No role for $($Node.GetType().Name) on $($parent.GetType().Name)"
 }
 
-function Write-Tree([string] $Name, [Ast] $Tree) {
+function Write-SourceTree([string] $Name, [string] $Source) {
+    $errors = $null
+    $tree = [Parser]::ParseInput($Source, [ref]$null, [ref]$errors)
+    $origin = if ($errors.Count) { 'malformed' } else { 'valid' }
+    Write-Tree $Name $tree $origin
+}
+
+function Write-Tree([string] $Name, [Ast] $Tree, [string] $Origin) {
     $visitor = [OracleVisitor]::new()
     $Tree.Visit($visitor)
     $ids = [Dictionary[Ast,int]]::new()
@@ -64,6 +71,7 @@ function Write-Tree([string] $Name, [Ast] $Tree) {
         }
     })
     $record = @{
+        origin = $Origin
         rows = $rows
         all = @($Tree.FindAll({ $true }, $true) | ForEach-Object { $ids[$_] })
         skip = @($Tree.FindAll({ $true }, $false) | ForEach-Object { $ids[$_] })
@@ -76,7 +84,7 @@ $directories = @{ audit = "$Root/inputs"; fixture = "$PSScriptRoot/ast/inputs" }
 foreach ($prefix in $directories.Keys) {
     foreach ($file in Get-ChildItem $directories[$prefix] -Filter *.ps1 -File) {
         $source = [IO.File]::ReadAllText($file.FullName)
-        Write-Tree "$prefix-$($file.BaseName)" ([Parser]::ParseInput($source, [ref]$null, [ref]$null))
+        Write-SourceTree "$prefix-$($file.BaseName)" $source
     }
 }
 
@@ -97,7 +105,7 @@ $examples = @(
     'filter f { trap {1}; process { 3 } }; $x++'
 )
 for ($i = 0; $i -lt $examples.Count; $i++) {
-    Write-Tree "visitor-$i" ([Parser]::ParseInput($examples[$i], [ref]$null, [ref]$null))
+    Write-SourceTree "visitor-$i" $examples[$i]
 }
 
 # Construct the four classes absent from the parsed samples using public APIs.
@@ -114,4 +122,4 @@ $extra = @(
     [ConfigurationDefinitionAst]::new($extent, $body, [ConfigurationType]::Resource, $name.Copy())
     [BlockStatementAst]::new($extent, $tokens[0], $block)
 )
-foreach ($tree in $extra) { Write-Tree $tree.GetType().Name $tree }
+foreach ($tree in $extra) { Write-Tree $tree.GetType().Name $tree 'constructed' }

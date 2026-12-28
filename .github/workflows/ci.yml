@@ -89,7 +89,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
-      - uses: kjanat/kprint@action/v1/install
+      - uses: kjanat/kprint@action/install
       - name: Get wasm-bindgen-cli version
         run: bindgen="$(yq '.workspace.dependencies.wasm-bindgen' Cargo.toml)"; echo "bindgen=${bindgen#=}" >> "${GITHUB_ENV}"
       - uses: taiki-e/install-action@v2
@@ -102,9 +102,9 @@ jobs:
         run: make install
       - name: Build and test npm workspaces
         run: make npm-check
-      - name: Verify the JSR publish (file set, ESM rules, slow types)
+      - name: Verify the JSR publish
         run: make jsr-check
-      - name: Report artifact sizes and enforce budget
+      - name: Report artifact sizes, budgets
         shell: bash -euo pipefail {0}
         run: |
           plugin='target/wasm32-unknown-unknown/wasm-release/dprint_plugin_pwsh.wasm'
@@ -142,7 +142,7 @@ jobs:
         with: { workspaces: ".\nfuzz" }
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-fuzz }
-      - name: Seed fuzz corpus from the real-world corpus
+      - name: Seed fuzz from real-world corpus
         run: |
           mkdir -p "fuzz/corpus/${target}"
           for f in tests/corpus/files/*.ps1 tests/powershell-oracle/inputs/*.ps1; do
@@ -195,7 +195,7 @@ jobs:
         with: { tool: cargo-nextest }
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
-      - name: Install the pinned PSScriptAnalyzer
+      - name: Install PSScriptAnalyzer
         shell: pwsh
         run: |
           # Install exactly the build the committed expectations were generated with,
@@ -203,16 +203,23 @@ jobs:
           $version = (Get-Content tests/pssa-parity/expected/VERSION -Raw).Trim()
           Write-Host "pinned PSScriptAnalyzer: ${version}; PowerShell: $($PSVersionTable.PSVersion)"
           Install-Module PSScriptAnalyzer -RequiredVersion $version -Force -Scope CurrentUser
-      - name: Regenerate oracle fixtures with pinned PowerShell
+      - name: Regenerate oracle fixtures
         run: make oracles
-      - name: Differential tests against freshly generated fixtures
+      - name: Differentials against fixtures
         run: make oracle-test
-      - name: Audit live PowerShell parser output and AST traversal
+      - name: Audit PowerShell parser and AST
         run: make oracle-audit
-      - name: Fail if committed fixtures drifted from the pinned versions
+      - name: Fail if fixtures drifted
         run: |
           git diff --exit-code --stat -- tests/powershell-oracle tests/pssa-parity
           test -z "$(git ls-files --others --exclude-standard -- tests/powershell-oracle tests/pssa-parity)"
+      - name: Summarize coverage
+        run: cat "$SYNTAX_COVERAGE/matrix.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: syntax-coverage
+          path: ${{ env.SYNTAX_COVERAGE }}
+          if-no-files-found: error
 
   required:
     name: CI required
@@ -220,10 +227,9 @@ jobs:
     needs: [changes, rust, schema-drift, wasm, fuzz-smoke, powershell-oracles, oracle-reproducibility]
     runs-on: ubuntu-latest
     steps:
-      - name: Verify the expected CI jobs completed
+      - name: Verify the CI completed
         shell: pwsh
-        env:
-          JOBS: ${{ toJSON(needs) }}
+        env: { JOBS: "${{ toJSON(needs) }}" }
         run: |
           $jobs = $env:JOBS | ConvertFrom-Json -AsHashtable
           if ($jobs.changes.result -ne "success") { throw "Could not classify PR changes." }
