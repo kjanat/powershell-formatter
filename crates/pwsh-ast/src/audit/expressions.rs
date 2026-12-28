@@ -13,9 +13,11 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
     if !name.starts_with("expr-")
         && !name.starts_with("pipeline-")
+        && !name.starts_with("block-")
+        && !name.starts_with("flow-")
         && !matches!(
             name,
-            "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
+            "comment-only" | "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
         )
     {
         return None;
@@ -74,11 +76,14 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             clean_block,
             requirements,
         } => {
-            assert!(requirements.is_none());
+            let requirements=requirements.as_ref().map(|r| {
+                let modules=r.modules.iter().map(|m|json!({"Name":m.name,"Guid":m.guid,"Version":m.minimum_version,"MaximumVersion":m.maximum_version,"RequiredVersion":m.required_version})).collect::<Vec<_>>();
+                json!({"RequiredApplicationId":r.application_id,"RequiredPSVersion":r.ps_version,"RequiredPSEditions":r.ps_editions,"RequiredModules":modules,"RequiredAssemblies":r.assemblies,"IsElevationRequired":r.elevation_required})
+            });
             json!({"UsingStatements":list(using_statements),"Attributes":list(attributes),"ParamBlock":param_block.as_ref().map(child),
                 "DynamicParamBlock":dynamic_param_block.as_ref().map(child),"BeginBlock":begin_block.as_ref().map(child),
                 "ProcessBlock":process_block.as_ref().map(child),"EndBlock":end_block.as_ref().map(child),
-                "CleanBlock":clean_block.as_ref().map(child),"ScriptRequirements":null})
+                "CleanBlock":clean_block.as_ref().map(child),"ScriptRequirements":requirements})
         }
         NamedBlock {
             traps,
@@ -86,10 +91,133 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             block_kind,
             unnamed,
         } => {
-            json!({"Traps":traps.as_ref().map(list),"Statements":list(statements),"BlockKind":format!("{block_kind:?}"),"Unnamed":unnamed})
+            json!({"Traps":traps.as_ref().map(list),"Statements":list(statements),"BlockKind":if *block_kind==crate::BlockKind::DynamicParam {"Dynamicparam".to_string()}else{format!("{block_kind:?}")},"Unnamed":unnamed})
         }
         StatementBlock { traps, statements } => {
             json!({"Traps":traps.as_ref().map(list),"Statements":list(statements)})
+        }
+        FunctionDefinition {
+            name,
+            parameters,
+            body,
+            is_filter,
+            is_workflow,
+        } => {
+            json!({"Name":name,"Parameters":parameters.as_ref().map(list),"Body":child(body),"IsFilter":is_filter,"IsWorkflow":is_workflow})
+        }
+        ParamBlock {
+            attributes,
+            parameters,
+        } => json!({"Attributes":list(attributes),"Parameters":list(parameters)}),
+        Parameter {
+            attributes,
+            name,
+            default_value,
+        } => {
+            json!({"Attributes":list(attributes),"Name":child(name),"DefaultValue":default_value.as_ref().map(child)})
+        }
+        Attribute {
+            type_name,
+            positional_arguments,
+            named_arguments,
+        } => {
+            json!({"TypeName":ty(type_name),"PositionalArguments":list(positional_arguments),"NamedArguments":list(named_arguments)})
+        }
+        NamedAttributeArgument {
+            argument_name,
+            argument,
+            expression_omitted,
+        } => {
+            json!({"ArgumentName":argument_name,"Argument":child(argument),"ExpressionOmitted":expression_omitted})
+        }
+        ConstantExpression { value } if value.type_name == "System.Boolean" => {
+            json!({"Value":value.value=="True"})
+        }
+        BreakStatement { label } | ContinueStatement { label } => {
+            json!({"Label":label.as_ref().map(child)})
+        }
+        ExitStatement { pipeline } | ReturnStatement { pipeline } => {
+            json!({"Pipeline":pipeline.as_ref().map(child)})
+        }
+        ThrowStatement {
+            pipeline,
+            is_rethrow,
+        } => json!({"Pipeline":pipeline.as_ref().map(child),"IsRethrow":is_rethrow}),
+        TryStatement {
+            body,
+            catch_clauses,
+            finally,
+        } => {
+            json!({"Body":child(body),"CatchClauses":list(catch_clauses),"Finally":finally.as_ref().map(child)})
+        }
+        TrapStatement { body, trap_type } => {
+            json!({"Body":child(body),"TrapType":trap_type.as_ref().map(child)})
+        }
+        CatchClause {
+            body,
+            catch_types,
+            is_catch_all,
+        } => json!({"Body":child(body),"CatchTypes":list(catch_types),"IsCatchAll":is_catch_all}),
+        WhileStatement {
+            body,
+            condition,
+            label,
+        }
+        | DoWhileStatement {
+            body,
+            condition,
+            label,
+        }
+        | DoUntilStatement {
+            body,
+            condition,
+            label,
+        } => json!({"Body":child(body),"Condition":child(condition),"Label":label}),
+        ForStatement {
+            body,
+            initializer,
+            condition,
+            iterator,
+            label,
+        } => {
+            json!({"Body":child(body),"Condition":condition.as_ref().map(child),"Label":label,"Initializer":initializer.as_ref().map(child),"Iterator":iterator.as_ref().map(child)})
+        }
+        ForEachStatement {
+            body,
+            variable,
+            condition,
+            throttle_limit,
+            parallel,
+            label,
+        } => {
+            json!({"Body":child(body),"Condition":child(condition),"Variable":child(variable),"Label":label,"ThrottleLimit":throttle_limit.as_ref().map(child),"Flags":if *parallel{"Parallel"}else{"None"}})
+        }
+        SwitchStatement {
+            condition,
+            clauses,
+            default,
+            label,
+            flags,
+        } => {
+            use crate::SwitchFlags as F;
+            let names = [
+                (F::FILE, "File"),
+                (F::REGEX, "Regex"),
+                (F::WILDCARD, "Wildcard"),
+                (F::EXACT, "Exact"),
+                (F::CASE_SENSITIVE, "CaseSensitive"),
+                (F::PARALLEL, "Parallel"),
+            ];
+            let flags = if flags.is_empty() {
+                "None".into()
+            } else {
+                names
+                    .into_iter()
+                    .filter_map(|(f, name)| flags.contains(f).then_some(name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            json!({"Condition":child(condition),"Clauses":clauses.iter().map(|p|json!({"Item1":child(&p.condition),"Item2":child(&p.body)})).collect::<Vec<_>>(),"Default":default.as_ref().map(child),"Label":label,"Flags":flags})
         }
         Pipeline {
             pipeline_elements,
@@ -233,7 +361,14 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         }
         other => panic!("unmapped expression node: {other:?}"),
     };
-    json!({"kind":tree[id].kind().name(),"extent":extent(tree,tree.span(id)),"fields":fields})
+    let span = tree.span(id);
+    let location =
+        if span == Span::default() && matches!(tree[id], Node::NamedBlock { unnamed: true, .. }) {
+            json!({"start":0,"end":0,"startLine":0,"startColumn":0,"endLine":0,"endColumn":0})
+        } else {
+            extent(tree, span)
+        };
+    json!({"kind":tree[id].kind().name(),"extent":location,"fields":fields})
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Source-backed PowerShell syntax trees, independent of execution.
 //!
-//! [parse] parses expressions, assignments, commands and pipelines. Use
+//! [parse] parses scripts, functions, control flow and pipelines. Use
 //! [Builder] to construct trees directly. Inspect typed [Node]s by [NodeId].
 //! IDs are local to one tree.
 

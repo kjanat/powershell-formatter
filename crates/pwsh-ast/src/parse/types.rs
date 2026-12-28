@@ -59,7 +59,7 @@ impl Parser<'_> {
         Some(args)
     }
 
-    fn type_name(&mut self, depth: usize, assembly: bool) -> Option<TypeName> {
+    pub(super) fn type_name(&mut self, depth: usize, assembly: bool) -> Option<TypeName> {
         if depth >= super::MAX_DEPTH {
             return None;
         }

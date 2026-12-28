@@ -1,9 +1,12 @@
-//! Pipeline and expression grammar over the same lossless scanner as the formatter.
+//! PowerShell grammar over the same lossless scanner as the formatter.
+mod blocks;
 mod command;
 mod expression;
+mod flow;
 mod number;
 mod pipeline;
 mod redirection;
+mod requirements;
 mod statement;
 mod types;
 
@@ -27,8 +30,8 @@ pub struct ParseResult {
 }
 
 /// Parse statements and pipelines, retaining trivia and partial nodes on error.
-/// This is an incremental grammar implementation. Full declaration,
-/// control-flow and interpolation grammars remain separate work.
+/// Functions and anonymous script blocks share parameter and named block
+/// grammar. Classes, interpolation and diagnostic recovery remain incomplete.
 ///
 /// ```
 /// use pwsh_ast::{parse, Nested, Node, NodeKind};

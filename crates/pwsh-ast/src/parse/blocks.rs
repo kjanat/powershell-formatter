@@ -1,0 +1,340 @@
+//! Script bodies, parameter lists and declaration attributes.
+use super::{K, Mode, Node, NodeId, Op, Parser, Span};
+use crate::{BlockKind, Constant, Keyword};
+
+fn named(kind: Option<K>) -> Option<BlockKind> {
+    Some(match kind? {
+        K::Keyword(Keyword::Begin) => BlockKind::Begin,
+        K::Keyword(Keyword::End) => BlockKind::End,
+        K::Keyword(Keyword::Process) => BlockKind::Process,
+        K::Keyword(Keyword::Clean) => BlockKind::Clean,
+        K::Keyword(Keyword::DynamicParam) => BlockKind::DynamicParam,
+        _ => return None,
+    })
+}
+
+impl Parser<'_> {
+    pub(super) fn script(&mut self, open: Option<Span>) -> NodeId {
+        self.script_body(open, false)
+    }
+
+    fn script_body(&mut self, open: Option<Span>, filter: bool) -> NodeId {
+        self.input.set_mode(Mode::StatementStart);
+        self.newlines();
+        let param_block = self.param_block();
+        self.input.set_mode(Mode::StatementStart);
+        self.separators();
+        let mut dynamic_param_block = None;
+        let mut begin_block = None;
+        let mut process_block = None;
+        let mut end_block = None;
+        let mut clean_block = None;
+        if named(self.kind()).is_some() {
+            while let Some(block_kind) = named(self.kind()) {
+                let mark = self.checkpoint();
+                let start = self.input.advance().unwrap().span;
+                self.newlines();
+                if self.take(K::LCurly).is_none() {
+                    self.missing("MissingNamedStatementBlock", start.end);
+                    break;
+                }
+                let (_, traps, statements) = self.statements(Some(K::RCurly));
+                let span = start.join(&self.close(K::RCurly, "MissingEndCurlyBrace"));
+                let slot = match block_kind {
+                    BlockKind::Begin => &mut begin_block,
+                    BlockKind::End => &mut end_block,
+                    BlockKind::Process => &mut process_block,
+                    BlockKind::Clean => &mut clean_block,
+                    BlockKind::DynamicParam => &mut dynamic_param_block,
+                };
+                if slot.is_some() {
+                    self.rewind(mark);
+                    self.error("DuplicateScriptCommandClause", span);
+                } else {
+                    *slot = Some(self.add(
+                        span,
+                        Node::NamedBlock {
+                            block_kind,
+                            unnamed: false,
+                            traps,
+                            statements,
+                        },
+                    ));
+                }
+                self.input.set_mode(Mode::StatementStart);
+                self.separators();
+            }
+            // Consume invalid trailing statements without attaching them to an explicit block.
+            if !matches!(self.kind(), None | Some(K::RCurly))
+                || (open.is_none() && self.kind().is_some())
+            {
+                let token = self.input.peek().unwrap();
+                self.error("MissingNamedBlocks", token.span);
+                let mark = self.checkpoint();
+                self.statements(open.map(|_| K::RCurly));
+                self.rewind(mark);
+            }
+        } else {
+            let (mut extent, traps, statements) = self.statements(open.map(|_| K::RCurly));
+            if extent == Span::default()
+                && let Some(start) = open
+                && !self.source[start.end..].starts_with('}')
+            {
+                extent = Span::new(start.end, start.end);
+            }
+            if let Some(id) = param_block {
+                extent = if statements.is_empty() && traps.is_none() {
+                    self.span(id)
+                } else {
+                    self.span(id).join(&extent)
+                };
+            }
+            let block_kind = if filter {
+                BlockKind::Process
+            } else {
+                BlockKind::End
+            };
+            let block = Some(self.add(
+                extent,
+                Node::NamedBlock {
+                    block_kind,
+                    unnamed: true,
+                    traps,
+                    statements,
+                },
+            ));
+            if filter {
+                process_block = block
+            } else {
+                end_block = block
+            }
+        }
+        let span = match open {
+            Some(start) => start.join(&self.close(K::RCurly, "MissingEndCurlyBrace")),
+            None => Span::new(0, self.source.len()),
+        };
+        let requirements = if open.is_none() {
+            // Commit any trailing comment held in the EOF lookahead.
+            if self.kind().is_none() {
+                self.input.advance();
+            }
+            self.requirements()
+        } else {
+            None
+        };
+        self.add(
+            span,
+            Node::ScriptBlock {
+                using_statements: vec![],
+                attributes: vec![],
+                param_block,
+                dynamic_param_block,
+                begin_block,
+                process_block,
+                end_block,
+                clean_block,
+                requirements,
+            },
+        )
+    }
+
+    pub(super) fn function(&mut self) -> NodeId {
+        let keyword = self.input.advance().unwrap();
+        let is_filter = keyword.kind == K::Keyword(Keyword::Filter);
+        self.input.set_mode(Mode::DefinitionName);
+        self.newlines();
+        if matches!(
+            self.kind(),
+            None | Some(K::LCurly | K::RCurly | K::Semicolon | K::LParen)
+        ) {
+            self.missing("MissingNameAfterKeyword", keyword.span.end);
+            return self.partial(keyword.span, vec![]);
+        }
+        let name = self.input.advance().unwrap().text(self.source).to_owned();
+        self.newlines();
+        let parameters = self.take(K::LParen).map(|_| self.parameters());
+        self.newlines_before(K::LCurly);
+        let Some(open) = self.take(K::LCurly) else {
+            let end = self.missing("MissingFunctionBody", self.input.position());
+            return self.partial(keyword.span.join(&end), parameters.unwrap_or_default());
+        };
+        let body = self.script_body(Some(open.span), is_filter);
+        if parameters.is_some()
+            && let Node::ScriptBlock {
+                param_block: Some(id),
+                ..
+            } = self.tree.node(body)
+        {
+            self.semantic_error("OnlyOneParameterListAllowed", self.span(*id));
+        }
+        self.add(
+            keyword.span.join(&self.span(body)),
+            Node::FunctionDefinition {
+                name,
+                is_filter,
+                is_workflow: false,
+                parameters,
+                body,
+            },
+        )
+    }
+
+    fn param_block(&mut self) -> Option<NodeId> {
+        // A leading type literal or cast is still an expression unless followed by param.
+        if self.kind() == Some(K::LBracket) {
+            self.input.checkpoint();
+            while self.take(K::LBracket).is_some() {
+                let mut depth = 1;
+                while depth > 0
+                    && let Some(t) = self.input.advance()
+                {
+                    match t.kind {
+                        K::LBracket => depth += 1,
+                        K::RBracket => depth -= 1,
+                        _ => {}
+                    }
+                }
+                self.input.set_mode(Mode::StatementStart);
+                self.newlines();
+            }
+            let param = self.kind() == Some(K::Keyword(Keyword::Param));
+            self.input.rewind();
+            if !param {
+                return None;
+            }
+        }
+        let mark = self.checkpoint();
+        let attributes = self.attributes();
+        self.input.set_mode(Mode::StatementStart);
+        let Some(start) = self.take(K::Keyword(Keyword::Param)) else {
+            self.rewind(mark);
+            return None;
+        };
+        self.newlines();
+        let parameters = if self.take(K::LParen).is_some() {
+            self.parameters()
+        } else {
+            self.missing(
+                "MissingOpenParenthesisInFunctionParameterList",
+                start.span.end,
+            );
+            vec![]
+        };
+        Some(self.add(
+            Span::new(start.span.start, self.input.position()),
+            Node::ParamBlock {
+                attributes,
+                parameters,
+            },
+        ))
+    }
+
+    fn parameters(&mut self) -> Vec<NodeId> {
+        let mut parameters = vec![];
+        loop {
+            self.input.set_mode(Mode::ExprOperand);
+            self.newlines();
+            let Some(start) = self.input.peek() else {
+                break;
+            };
+            if start.kind == K::RParen {
+                break;
+            }
+            let attributes = self.attributes();
+            let name = if self.kind() == Some(K::Variable) {
+                self.primary(false)
+            } else {
+                self.hole("InvalidFunctionParameter", self.input.position())
+            };
+            self.input.set_mode(Mode::ExprOperator);
+            let default_value = if self.operator() == Some(Op::Equals) {
+                self.input.advance();
+                self.newlines();
+                Some(self.expression(false))
+            } else {
+                None
+            };
+            parameters.push(self.add(
+                start.span.join(&self.span(default_value.unwrap_or(name))),
+                Node::Parameter {
+                    attributes,
+                    name,
+                    default_value,
+                },
+            ));
+            self.newlines();
+            if self.take(K::Comma).is_none() {
+                break;
+            }
+        }
+        self.close(K::RParen, "MissingEndParenthesisInFunctionParameterList");
+        parameters
+    }
+
+    fn attributes(&mut self) -> Vec<NodeId> {
+        let mut attributes = vec![];
+        while let Some(open) = self.take(K::LBracket) {
+            self.newlines();
+            let Some(type_name) = self.type_name(0, true) else {
+                self.missing("MissingTypename", open.span.end);
+                break;
+            };
+            let node = if self.take(K::LParen).is_some() {
+                let mut positional_arguments = vec![];
+                let mut named_arguments = vec![];
+                loop {
+                    self.input.set_mode(Mode::ExprOperand);
+                    self.newlines();
+                    if matches!(self.kind(), None | Some(K::RParen | K::RBracket)) {
+                        break;
+                    }
+                    if let Some(t) = self.take(K::Identifier) {
+                        self.input.set_mode(Mode::ExprOperator);
+                        let expression_omitted = self.operator() != Some(Op::Equals);
+                        let argument = if expression_omitted {
+                            self.add(
+                                t.span,
+                                Node::ConstantExpression {
+                                    value: Constant {
+                                        type_name: "System.Boolean".into(),
+                                        value: "True".into(),
+                                    },
+                                },
+                            )
+                        } else {
+                            self.input.advance();
+                            self.newlines();
+                            self.expression(false)
+                        };
+                        named_arguments.push(self.add(
+                            t.span.join(&self.span(argument)),
+                            Node::NamedAttributeArgument {
+                                argument_name: t.text(self.source).into(),
+                                argument,
+                                expression_omitted,
+                            },
+                        ));
+                    } else {
+                        positional_arguments.push(self.expression(false));
+                    }
+                    self.newlines();
+                    if self.take(K::Comma).is_none() {
+                        break;
+                    }
+                }
+                self.close(K::RParen, "MissingEndParenthesisInAttribute");
+                Node::Attribute {
+                    type_name,
+                    positional_arguments,
+                    named_arguments,
+                }
+            } else {
+                Node::TypeConstraint { type_name }
+            };
+            let end = self.close(K::RBracket, "EndSquareBracketExpectedAtEndOfAttribute");
+            attributes.push(self.add(open.span.join(&end), node));
+            self.newlines();
+        }
+        attributes
+    }
+}

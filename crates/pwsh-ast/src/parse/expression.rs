@@ -272,14 +272,8 @@ impl Parser<'_> {
             }
             K::DollarParen | K::AtParen => {
                 return self.nested(|p| {
-                    let statements = p.statements(Some(K::RParen));
-                    let sub_expression = p.add(
-                        p.range(&statements),
-                        Node::StatementBlock {
-                            statements,
-                            traps: None,
-                        },
-                    );
+                    let (extent, traps, statements) = p.statements(Some(K::RParen));
+                    let sub_expression = p.add(extent, Node::StatementBlock { statements, traps });
                     let end = p.close(K::RParen, "MissingEndParenthesisInSubexpression");
                     let node = if t.kind == K::AtParen {
                         Node::ArrayExpression { sub_expression }
