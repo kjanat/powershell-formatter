@@ -535,6 +535,21 @@ impl Parser<'_> {
             );
         }
         self.input.advance();
+        let (end, arguments) = self.method_arguments();
+        self.add(
+            span.join(&end),
+            Node::InvokeMemberExpression {
+                expression,
+                member,
+                is_static,
+                null_conditional,
+                generic_type_arguments,
+                arguments,
+            },
+        )
+    }
+
+    pub(super) fn method_arguments(&mut self) -> (Span, Option<Vec<NodeId>>) {
         self.newlines();
         let mut args = Vec::new();
         if !matches!(self.kind(), Some(K::RParen | K::Comma)) {
@@ -553,17 +568,7 @@ impl Parser<'_> {
             }
         }
         let end = self.close(K::RParen, "MissingEndParenthesisInMethodCall");
-        self.add(
-            span.join(&end),
-            Node::InvokeMemberExpression {
-                expression,
-                member,
-                is_static,
-                null_conditional,
-                generic_type_arguments,
-                arguments: (!args.is_empty()).then_some(args),
-            },
-        )
+        (end, (!args.is_empty()).then_some(args))
     }
 
     pub(super) fn check_target(&mut self, target: NodeId, destructure: bool, increment: bool) {

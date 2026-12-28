@@ -107,7 +107,7 @@ impl Parser<'_> {
         ))
     }
 
-    fn parameter(&mut self, token: Token) -> NodeId {
+    pub(super) fn parameter(&mut self, token: Token) -> NodeId {
         let mut text = token.text(self.source).chars();
         text.next();
         let name = text.as_str();
@@ -136,7 +136,7 @@ impl Parser<'_> {
 
     // In command mode commas group a single argument, including after -Name:.
     // Whitespace alone separates independent command elements.
-    fn argument_list(&mut self, allow_splat: bool) -> Option<NodeId> {
+    pub(super) fn argument_list(&mut self, allow_splat: bool) -> Option<NodeId> {
         let first = self.command_argument(allow_splat)?;
         if self.kind() != Some(K::Comma) {
             return Some(first);

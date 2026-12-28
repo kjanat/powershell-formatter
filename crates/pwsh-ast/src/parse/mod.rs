@@ -1,8 +1,11 @@
 //! PowerShell grammar over the same lossless scanner as the formatter.
 mod blocks;
+mod classes;
 mod command;
+mod directives;
 mod expression;
 mod flow;
+mod legacy;
 mod number;
 mod pipeline;
 mod redirection;
@@ -42,7 +45,7 @@ pub struct ParseResult {
 
 /// Parse statements and pipelines, retaining trivia and partial nodes on error.
 /// Functions and anonymous script blocks share parameter and named block
-/// grammar. Classes, interpolation and diagnostic recovery remain incomplete.
+/// grammar. Full semantic validation and diagnostic recovery remain incomplete.
 ///
 /// ```
 /// use pwsh_ast::{parse, Nested, Node, NodeKind};
@@ -55,13 +58,31 @@ pub struct ParseResult {
 /// ```
 #[must_use]
 pub fn parse(source: &str) -> ParseResult {
+    parse_with_context(source, ParseContext::default())
+}
+
+/// Optional grammar supplied by the caller, independent of any host runspace.
+/// Names are matched case-insensitively at statement boundaries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ParseContext<'a> {
+    /// Enable configuration definitions of the selected kind.
+    pub configuration: Option<crate::ConfigurationType>,
+    /// Command-style dynamic keywords. No command lookup or schema loading occurs.
+    pub dynamic_keywords: &'a [&'a str],
+}
+
+/// Parse with explicit keyword metadata. The tree owns its source and values.
+#[must_use]
+pub fn parse_with_context(source: &str, context: ParseContext<'_>) -> ParseResult {
     let mut p = Parser {
+        context,
         source,
         input: Cursor::new(source),
         tree: Builder::new(source),
         errors: Vec::new(),
         semantic_errors: Vec::new(),
         depth: 0,
+        in_workflow: false,
     };
     let root = p.script(None);
     let scan = p.input.finish();
@@ -95,12 +116,14 @@ pub fn parse(source: &str) -> ParseResult {
 }
 
 struct Parser<'a> {
+    context: ParseContext<'a>,
     source: &'a str,
     input: Cursor<'a>,
     tree: Builder,
     errors: Vec<ParseError>,
     semantic_errors: Vec<ParseError>,
     depth: usize,
+    in_workflow: bool,
 }
 
 impl Parser<'_> {

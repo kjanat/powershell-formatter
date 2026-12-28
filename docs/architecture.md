@@ -42,6 +42,9 @@ the formatter needs nesting and boundaries, not semantics.
 
 ## pwsh-ast
 
+See [declaration parsing and host context](declarations.md) for classes, enums,
+imports, data sections and opt-in configuration syntax.
+
 The typed tree is a separate consumer of `pwsh-parser`. It reuses the
 lossless token stream (including trivia), byte spans and UTF-16 line index.
 The formatter continues to call the existing `parse` and `tokenize` APIs.

@@ -37,7 +37,7 @@ with PowerShell, including child roles, scalar values,
 UTF-16 positions and diagnostics. Only a complete match counts toward
 `parsed` or `recovered`. Replaying visitor traces alone verifies traversal.
 The fixtures cover literal script requirements and selected recovery
-paths. Full diagnostic parity, classes and interpolation remain in progress.
+paths. Full diagnostic parity remains in progress.
 
 ## Reproducing a case
 
@@ -51,6 +51,10 @@ can itself be well formed.
   The suffix identifies a token fixture, numbered example or seed prefix.
 - `visitor-*` and constructor cases come from
   [audit-traversal.ps1](../tests/powershell-oracle/audit-traversal.ps1).
+
+The `decl-*` fixtures and incomplete module and namespace cases also compare
+source projections. See [declaration parsing](declarations.md) for the boundary
+between source evidence and constructed keyword examples.
 
 ## Reviewing the baseline before #24
 
