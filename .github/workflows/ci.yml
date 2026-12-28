@@ -75,6 +75,19 @@ jobs:
           if ! git diff --quiet HEAD^1 HEAD -- tests/corpus/manifest.json; then
             node tests/corpus/check.mjs --restore
           fi
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with: { tool: cargo-mutants@27.1.0 }
+      - name: Test mutations
+        id: mutations
+        if: runner.os == 'Linux'
+        run: node tests/mutations.mjs
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && (steps.mutations.outcome == 'success' || steps.mutations.outcome == 'failure') }}
+        with:
+          name: mutations
+          path: target/mutants.out/
+          if-no-files-found: error
 
   schema-drift:
     needs: changes

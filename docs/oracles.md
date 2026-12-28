@@ -185,6 +185,27 @@ Run `make rust-check` for offline properties and `make oracle-audit` for
 live comparisons. These bounded tests give evidence for exercised cases.
 Full Rust grammar equivalence remains part of #24.
 
+## Mutation tests
+
+Run `node tests/mutations.mjs` from the repository root with Node and
+the [CI version of cargo-mutants](../.github/workflows/ci.yml) on `PATH`.
+Cargo-mutants tests an unchanged copy first, then changes one production
+rule at a time and reruns offline tests. The [baseline](../tests/mutations.mjs)
+targets lexical precedence (`1..5` vs. decimals), command mode, UTF-16
+offsets, diagnostic recovery, omitted children and traversal order.
+
+Inspect `target/mutants.out/outcomes.json` or download CI’s `mutations`
+artifact for results, diffs and test logs. A caught (killed) mutation
+compiled and failed a test. A missed (surviving) mutation passed.
+Unviable mutations failed to build. Timeouts are inconclusive.
+
+Every baseline entry must be caught exactly once. When a mutation survives,
+add a regression test and rerun the check. If a change is behaviorally
+equivalent, document why beside its replacement in a reviewed baseline
+change. Keep the original behavior covered. Add new entries using the
+description after the source location in
+`cargo mutants --list -p pwsh-parser -p pwsh-ast`.
+
 ## Replaying a differential failure
 
 The fixed CI budget is 96 programs with seed 771. The generator expands
