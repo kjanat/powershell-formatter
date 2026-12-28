@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: runner.os == 'Linux'
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - name: Inspect a partial script with standalone Rust
+      - name: Run AST example
         run: cargo run --offline --locked -p pwsh-ast --example commands
       - name: Check corpus/parser output
         if: runner.os == 'Linux'
