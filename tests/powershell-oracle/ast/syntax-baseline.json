@@ -23,7 +23,7 @@
   "ErrorExpressionAst": {"issue": 23, "valid": 0, "malformed": 17, "constructed": 0, "recovered": 2},
   "ErrorStatementAst": {"issue": 23, "valid": 0, "malformed": 221, "constructed": 0, "recovered": 5},
   "ExitStatementAst": {"issue": 21, "valid": 3, "malformed": 0, "constructed": 0, "parsed": 1},
-  "ExpandableStringExpressionAst": {"issue": 20, "valid": 18, "malformed": 36, "constructed": 0},
+  "ExpandableStringExpressionAst": {"issue": 20, "valid": 21, "malformed": 37, "constructed": 0, "parsed": 4, "recovered": 2},
   "FileRedirectionAst": {"issue": 18, "valid": 10, "malformed": 6, "constructed": 0, "parsed": 2, "recovered": 1},
   "ForEachStatementAst": {"issue": 21, "valid": 3, "malformed": 9, "constructed": 0, "parsed": 1},
   "ForStatementAst": {"issue": 21, "valid": 4, "malformed": 0, "constructed": 0, "parsed": 1},

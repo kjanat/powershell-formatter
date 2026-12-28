@@ -17,6 +17,8 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
         && !name.starts_with("pipeline-")
         && !name.starts_with("block-")
         && !name.starts_with("flow-")
+        && !name.starts_with("interpolation")
+        && name != "incomplete-interpolation"
         && !matches!(
             name,
             "comment-only" | "arithmetic" | "precision" | "argument" | "leading-pipe" | "recovery"
@@ -44,8 +46,14 @@ fn compare_source(file: &Path) -> (Value, Value) {
         .errors
         .iter()
         .map(|e| {
+            let mut location = extent(tree, e.span);
+            if e.synthetic_eof {
+                for key in ["start", "end", "startColumn", "endColumn"] {
+                    location[key] = json!(location[key].as_u64().unwrap() + 1);
+                }
+            }
             json!({
-                "id":e.id, "extent":extent(tree,e.span), "incompleteInput":e.incomplete_input
+                "id":e.id, "extent":location, "incompleteInput":e.incomplete_input
             })
         })
         .collect();
@@ -412,6 +420,14 @@ fn node(tree: &Ast, id: NodeId) -> Value {
             variable_path,
             splatted,
         } => json!({"VariablePath":variable_path,"Splatted":splatted}),
+        ExpandableStringExpression {
+            value,
+            string_constant_type,
+            nested_expressions,
+            ..
+        } => {
+            json!({"StringConstantType":format!("{string_constant_type:?}"),"Value":value,"NestedExpressions":list(nested_expressions)})
+        }
         StringConstantExpression {
             value,
             string_constant_type,

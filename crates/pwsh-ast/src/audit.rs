@@ -114,6 +114,7 @@ macro_rules! placeholders {
 placeholders! {
     bool => false,
     String => String::new(),
+    Vec<std::ops::Range<usize>> => Vec::new(),
     Span => Span::default(),
     BlockKind => BlockKind::End,
     UsingKind => UsingKind::Namespace,

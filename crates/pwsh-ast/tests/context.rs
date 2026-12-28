@@ -96,3 +96,38 @@ fn malformed_contextual_declarations_keep_all_source_bytes() {
         }
     }
 }
+
+#[test]
+fn decoded_interpolation_inherits_context() {
+    let result = parse_with_context(
+        r#""$(Sample ""quoted"")""#,
+        ParseContext {
+            configuration: None,
+            dynamic_keywords: &["Sample"],
+        },
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let tree = result.ast;
+    let keyword = tree
+        .find(tree.root(), Nested::Enter, |n| {
+            matches!(n, Node::DynamicKeywordStatement { .. })
+        })
+        .unwrap();
+    assert_eq!(tree.text(keyword), r#"Sample ""quoted"""#);
+}
+
+#[test]
+fn decoded_interpolation_preserves_workflow_scope() {
+    let result = parse(r#"workflow Build { "$(parallel { Write-Output ""quoted"" })" }"#);
+    assert_eq!(
+        result.errors.iter().map(|e| e.id).collect::<Vec<_>>(),
+        ["WorkflowNotSupportedInPowerShellCore"]
+    );
+    let tree = result.ast;
+    let block = tree
+        .find(tree.root(), Nested::Enter, |node| {
+            matches!(node, Node::BlockStatement { .. })
+        })
+        .unwrap();
+    assert_eq!(tree.text(block), r#"parallel { Write-Output ""quoted"" }"#);
+}

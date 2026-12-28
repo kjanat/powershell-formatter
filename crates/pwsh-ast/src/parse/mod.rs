@@ -5,6 +5,7 @@ mod command;
 mod directives;
 mod expression;
 mod flow;
+mod interpolation;
 mod legacy;
 mod number;
 mod pipeline;
@@ -36,6 +37,9 @@ pub struct ParseError {
     pub id: &'static str,
     pub span: Span,
     pub incomplete_input: bool,
+    /// The reference parser locates this diagnostic one UTF-16 unit past EOF.
+    /// The byte span stays at the end of the source for safe slicing.
+    pub synthetic_eof: bool,
 }
 
 pub struct ParseResult {
@@ -74,36 +78,11 @@ pub struct ParseContext<'a> {
 /// Parse with explicit keyword metadata. The tree owns its source and values.
 #[must_use]
 pub fn parse_with_context(source: &str, context: ParseContext<'_>) -> ParseResult {
-    let mut p = Parser {
-        context,
-        source,
-        input: Cursor::new(source),
-        tree: Builder::new(source),
-        errors: Vec::new(),
-        semantic_errors: Vec::new(),
-        depth: 0,
-        in_workflow: false,
-    };
+    let mut p = Parser::new(source);
+    p.context = context;
     let root = p.script(None);
     let scan = p.input.finish();
-    for d in scan.diagnostics {
-        let id = match d.code {
-            DiagnosticCode::UnterminatedString => "TerminatorExpectedAtEndOfString",
-            DiagnosticCode::UnterminatedVariable => "IncompleteDollarVariableReference",
-            DiagnosticCode::UnterminatedComment => "MissingEndMultiLineComment",
-            // The grammar reports missing and unexpected delimiters at the
-            // production which owns them, including insertions before EOF.
-            DiagnosticCode::UnbalancedOpenDelimiter | DiagnosticCode::UnbalancedCloseDelimiter => {
-                continue;
-            }
-            _ => d.code.as_str(),
-        };
-        p.errors.push(ParseError {
-            id,
-            span: d.span,
-            incomplete_input: d.span.end == source.len(),
-        });
-    }
+    scan_errors(&mut p.errors, scan.diagnostics, source.len());
     // PowerShell reports syntax failures before validation of the resulting tree.
     p.errors.extend(p.semantic_errors);
     ParseResult {
@@ -124,6 +103,21 @@ struct Parser<'a> {
     semantic_errors: Vec<ParseError>,
     depth: usize,
     in_workflow: bool,
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            context: ParseContext::default(),
+            in_workflow: false,
+            source,
+            input: Cursor::new(source),
+            tree: Builder::new(source),
+            errors: Vec::new(),
+            semantic_errors: Vec::new(),
+            depth: 0,
+        }
+    }
 }
 
 impl Parser<'_> {
@@ -183,6 +177,7 @@ impl Parser<'_> {
         self.errors.push(ParseError {
             id,
             span,
+            synthetic_eof: false,
             incomplete_input: false,
         });
     }
@@ -191,6 +186,7 @@ impl Parser<'_> {
         self.semantic_errors.push(ParseError {
             id,
             span,
+            synthetic_eof: false,
             incomplete_input: false,
         });
     }
@@ -201,6 +197,7 @@ impl Parser<'_> {
         self.errors.push(ParseError {
             id,
             span,
+            synthetic_eof: false,
             incomplete_input,
         });
         span
@@ -234,5 +231,47 @@ impl Parser<'_> {
         let id = parse(self);
         self.depth -= 1;
         id
+    }
+}
+
+fn scan_errors(
+    errors: &mut Vec<ParseError>,
+    diagnostics: Vec<pwsh_parser::Diagnostic>,
+    end: usize,
+) {
+    for d in diagnostics {
+        let id = match d.code {
+            DiagnosticCode::UnterminatedString => "TerminatorExpectedAtEndOfString",
+            DiagnosticCode::UnterminatedVariable => "IncompleteDollarVariableReference",
+            DiagnosticCode::UnterminatedComment => "MissingEndMultiLineComment",
+            // The grammar reports missing and unexpected delimiters at the
+            // production which owns them, including insertions before EOF.
+            DiagnosticCode::UnbalancedOpenDelimiter | DiagnosticCode::UnbalancedCloseDelimiter => {
+                continue;
+            }
+            _ => d.code.as_str(),
+        };
+        let error = ParseError {
+            id,
+            // PowerShell starts the diagnostic at the opening brace.
+            span: if d.code == DiagnosticCode::UnterminatedVariable {
+                Span::new(d.span.start + 1, d.span.end)
+            } else {
+                d.span
+            },
+            synthetic_eof: false,
+            incomplete_input: d.span.end == end,
+        };
+        // The outer string token is scanned before PowerShell starts its
+        // nested parser. Keep the missing quote ahead of nested syntax errors.
+        if d.code == DiagnosticCode::UnterminatedString
+            && let Some(i) = errors.iter().position(|e| {
+                e.id == "IncompleteDollarSubexpressionReference" && d.span.contains(e.span.start)
+            })
+        {
+            errors.insert(i + 1, error);
+        } else {
+            errors.push(error);
+        }
     }
 }

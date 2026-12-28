@@ -302,6 +302,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn bareword(&mut self, t: Token) -> NodeId {
+        if t.kind == K::Generic
+            && t.text(self.source)
+                .contains(super::interpolation::is_special)
+        {
+            return self.expandable(t.span, t.span, StringKind::BareWord);
+        }
         self.add(
             t.span,
             Node::StringConstantExpression {
@@ -318,6 +324,7 @@ impl Parser<'_> {
         let s = if here { &raw[1..] } else { raw };
         let mut chars = s.chars();
         chars.next();
+        let mut start = t.span.end - chars.as_str().len();
         if !t.flags.contains(TokenFlags::UNTERMINATED) {
             if here {
                 chars.next_back();
@@ -325,18 +332,19 @@ impl Parser<'_> {
             chars.next_back();
         }
         let inner = chars.as_str();
-        let (value, string_constant_type) = if here {
+        let (inner, string_constant_type) = if here {
             let body = inner.trim_start_matches([' ', '\t']);
             let value = body
                 .strip_prefix("\r\n")
                 .or_else(|| body.strip_prefix(['\r', '\n']))
                 .unwrap_or(body);
+            start += inner.len() - value.len();
             let value = value
                 .strip_suffix("\r\n")
                 .or_else(|| value.strip_suffix(['\n', '\r']))
                 .unwrap_or(value);
             (
-                value.into(),
+                value,
                 if single {
                     StringKind::SingleQuotedHereString
                 } else {
@@ -344,9 +352,8 @@ impl Parser<'_> {
                 },
             )
         } else {
-            let value = decode_quotes(inner, single);
             (
-                value,
+                inner,
                 if single {
                     StringKind::SingleQuoted
                 } else {
@@ -354,11 +361,18 @@ impl Parser<'_> {
                 },
             )
         };
-        if !single && inner.contains(['$', '`']) {
-            // Nested interpolation is a separate grammar. Don't count an
-            // opaque string as a successfully parsed constant.
-            self.error("UnsupportedInterpolation", t.span);
+        if !single && inner.contains(super::interpolation::is_special) {
+            return self.expandable(
+                t.span,
+                Span::new(start, start + inner.len()),
+                string_constant_type,
+            );
         }
+        let value = if here {
+            inner.into()
+        } else {
+            decode_quotes(inner, single)
+        };
         self.add(
             t.span,
             Node::StringConstantExpression {

@@ -51,6 +51,22 @@ The formatter continues to call the existing `parse` and `tokenize` APIs.
 Neither crate depends on an evaluator. The AST grammar uses the scanner's
 cursor to choose the lexical mode at each expression boundary.
 
+For an interpolated string or command argument, `Ast::text` returns the
+original token. `ExpandableStringExpression.value` holds the decoded text
+with each substitution still spelled as written. Its `literal_segments`
+are UTF-8 ranges in that value. Interleave those slices with
+`nested_expressions` in order, including empty slices between adjacent
+variables. For example, `"$a$b!"` has three literal slices, two empty
+and a final `!`. Single-quoted strings and escaped dollars have no
+executable children.
+
+A bounded scanner parses each `$()` using the statement grammar. If
+nested quotes need decoding, a byte-offset map restores child, operator
+and diagnostic spans to the original script. Only the outer token appears
+in `Ast::tokens`. For a missing closing parenthesis at synthetic EOF,
+`ParseError::synthetic_eof` records PowerShell’s extra UTF-16 position
+while the byte span remains safe to slice.
+
 The [node model](../crates/pwsh-ast/src/model.rs) maps each of the 63
 concrete PowerShell 7.7.1 AST classes to one `Node` variant. Child fields
 hold tree-local IDs. Shared supporting representations include the following.
