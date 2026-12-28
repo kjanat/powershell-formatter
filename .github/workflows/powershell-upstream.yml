@@ -76,8 +76,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           version: ${{ steps.stable.outputs.powershell }}
-          install_dir: ${{ fromJSON(steps.stable.outputs.versions).powershell[0].install_path }}
+          versions: ${{ steps.stable.outputs.versions }}
         run: |
+          install_dir="$(jq -er '.powershell[0].install_path | strings | select(length > 0)' <<<"${versions}")"
+          test -n "${install_dir}"
           gh api "repos/PowerShell/PowerShell/commits/v${version}" --jq '"stable=" + .sha' >>report/source.txt
           echo "PWSH_CANDIDATE=${install_dir}/pwsh" >>"${GITHUB_ENV}"
       - uses: actions/checkout@v7
