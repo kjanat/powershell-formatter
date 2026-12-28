@@ -129,11 +129,39 @@ git diff -- tests/powershell-oracle tests/pssa-parity
 ```
 
 [PowerShell parser drift](../.github/workflows/powershell-upstream.yml) runs
-Mondays at 05:17 UTC and on manual dispatch. It compares `Parser.cs`, `ast.cs`
-and `tokenizer.cs` from the pinned tag with a single commit resolved from
-PowerShell's `master`. A source change fails the job and prints the diff.
-Review the affected grammar and add focused fixtures for behavior changes.
-The job never executes upstream code or updates the pin.
+Mondays at 05:17 UTC and on manual dispatch. PRs run the pinned probe in
+`make oracle-audit` against the committed AST fixtures. Only the scheduled
+or manually dispatched workflow selects moving targets.
+
+Each run resolves PowerShell's `master` once. Read-only jobs run independently.
+
+- `sources` fails on a diff in `Parser.cs`, `ast.cs` or `tokenizer.cs` from
+  the pinned tag to that revision. A source change may have no observable effect.
+- `behavior (stable)` verifies the latest stable Linux archive against the
+  release asset's SHA-256 digest.
+- `behavior (upstream)` builds the same revision used by `sources`, with the
+  SDK from PowerShell's `global.json` and public NuGet packages.
+
+Both behavior jobs parse the AST fixtures, extended audit inputs and seeded
+programs in separate PowerShell processes. The probes compare public fields,
+typed literals, tokens, diagnostics, visitor order and both search modes.
+They never evaluate a sample or refresh a fixture. Setup, build and probe
+failures are reported separately from completed comparisons.
+
+Download `parser-stable` or `parser-upstream` for checkout and source revisions,
+release asset metadata or SDK version, and `behavior.json`. The JSON records
+runtime versions, parser assembly hashes, seed, inventory differences and
+the first differing field per case and category. For each changed category,
+it also gives the first original input and a bounded reduction. Review the
+reduced input and add a focused fixture for a confirmed change.
+
+To compare a local candidate with the pinned `pwsh` on `PATH`, set both
+paths explicitly. Set `PWSH_CASE_SEED` to replay another seed.
+
+```sh
+PWSH_CANDIDATE=/absolute/path/to/pwsh PWSH_DRIFT_REPORT="$PWD/behavior.json" \
+	cargo test --locked -p pwsh-formatter --test differential -- --ignored --exact upstream::parser_behavior
+```
 
 ## Positions
 
