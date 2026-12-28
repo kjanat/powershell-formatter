@@ -4,6 +4,8 @@
 # generated expectations; line-ending conversion on checkout (Windows
 # autocrlf) would invalidate them. Never convert anything under tests/.
 tests/** -text
+# Preserve CRLF bytes and corresponding UTF-16 offsets in the here-string case.
+tests/powershell-oracle/ast/inputs/interpolation-here.ps1 whitespace=cr-at-eol
 
 # ── Linguist ────────────────────────────────────────────────────────────
 # Without these the repo reads as a PowerShell project: the committed

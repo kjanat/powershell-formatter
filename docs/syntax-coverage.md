@@ -30,14 +30,14 @@ Control flow includes labeled loops, switch clauses, jumps, traps and
 exception handlers. Recursive grammar transitions are limited to 64 levels. Flat
 binary, postfix and pipeline chains do not consume this budget.
 
-For the `expr-*`, `pipeline-*`, `block-*`, `flow-*`, `comment-only`,
+For the `interpolation*`, `incomplete-interpolation`, `expr-*`, `pipeline-*`, `block-*`, `flow-*`, `comment-only`,
 `arithmetic`, `precision`, `argument`,
 `leading-pipe` and `recovery` fixtures the audit compares Rust trees
 with PowerShell, including child roles, scalar values,
 UTF-16 positions and diagnostics. Only a complete match counts toward
 `parsed` or `recovered`. Replaying visitor traces alone verifies traversal.
 The fixtures cover literal script requirements and selected recovery
-paths. Full diagnostic parity, classes and interpolation remain in progress.
+paths. Full diagnostic parity remains in progress.
 
 ## Reproducing a case
 

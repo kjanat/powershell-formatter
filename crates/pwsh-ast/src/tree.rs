@@ -94,6 +94,66 @@ impl Builder {
         self.entries[id.index()].span
     }
 
+    // The child scanner builds directly into the parent's arena so that
+    // its NodeIds are stable even when a quote escape changes the source.
+    pub(crate) fn swap_arena(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.entries, &mut other.entries);
+        std::mem::swap(&mut self.edges, &mut other.edges);
+    }
+
+    // Only the subtree from a decoded nested scan uses its local offsets.
+    pub(crate) fn remap(&mut self, mark: usize, map: impl Fn(Span) -> Span) {
+        use Node::*;
+        for entry in &mut self.entries[mark..] {
+            if entry.span != Span::default() {
+                entry.span = map(entry.span);
+            }
+            match &mut entry.node {
+                TypeExpression { type_name }
+                | TypeConstraint { type_name }
+                | Attribute { type_name, .. } => type_name.extent = map(type_name.extent),
+                InvokeMemberExpression {
+                    generic_type_arguments: Some(args),
+                    ..
+                }
+                | BaseCtorInvokeMemberExpression {
+                    generic_type_arguments: Some(args),
+                    ..
+                } => {
+                    for arg in args {
+                        arg.extent = map(arg.extent)
+                    }
+                }
+                CommandParameter { error_position, .. } => *error_position = map(*error_position),
+                BinaryExpression {
+                    operator,
+                    error_position,
+                    ..
+                }
+                | AssignmentStatement {
+                    operator,
+                    error_position,
+                    ..
+                } => {
+                    *error_position = map(*error_position);
+                    operator.extent = map(operator.extent);
+                }
+                PipelineChain { operator, .. }
+                | UnaryExpression { operator, .. }
+                | BlockStatement { kind: operator, .. } => operator.extent = map(operator.extent),
+                ErrorStatement { kind, flags, .. } => {
+                    if let Some(t) = kind {
+                        t.extent = map(t.extent)
+                    }
+                    for f in flags.iter_mut().flatten() {
+                        f.token.extent = map(f.token.extent)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn checkpoint(&self) -> usize {
         self.entries.len()
     }
