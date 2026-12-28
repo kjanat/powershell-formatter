@@ -22,7 +22,7 @@ FUZZ_SECONDS ?= 60
 FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 
 .PHONY: \
-	fmt fmt-check lint rust-build rust-test rust-check doc-test bench \
+	fmt fmt-check lint rust-build rust-test rust-check doc-test kani bench \
 	schema schema-check wasm-plugin wasm-formatter wasm host-parity \
 	dprint-e2e oracle-test oracle-audit oracles ast-oracle fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
@@ -49,6 +49,9 @@ doc-test:
 	$(CARGO) test --workspace --doc
 
 rust-check: fmt-check lint rust-test
+
+kani:
+	$(CARGO) kani -p pwsh-parser -p pwsh-ast --lib --output-format terse
 
 bench:
 	$(CARGO) bench -p pwsh-formatter

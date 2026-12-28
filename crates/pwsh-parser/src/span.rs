@@ -239,6 +239,22 @@ mod tests {
     }
 
     #[test]
+    fn offset_clamps_inside_surrogates_and_crlf() {
+        let src = "🎉\r\n";
+        let index = LineIndex::new(src);
+        assert_eq!(index.offset(src, Position { line: 1, column: 2 }), 0);
+        assert_eq!(index.offset(src, index.position(src, 5)), 4);
+        assert_eq!(index.offset(src, index.position(src, 6)), 6);
+    }
+
+    #[test]
+    fn span_excludes_end() {
+        let span = Span::new(0, 1);
+        assert!(span.contains(0));
+        assert!(!span.contains(1));
+    }
+
+    #[test]
     fn span_overlap() {
         assert!(Span::new(0, 4).overlaps(&Span::new(3, 8)));
         assert!(!Span::new(0, 4).overlaps(&Span::new(4, 8)));

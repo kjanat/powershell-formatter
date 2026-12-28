@@ -1,0 +1,33 @@
+---
+name: Kani
+on:
+  pull_request:
+    paths:
+      - .github/workflows/kani.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - Makefile
+      - crates/pwsh-parser/**
+      - crates/pwsh-ast/**
+  schedule:
+    - cron: "35 5 * * 1"
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: rustup install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked kani-verifier --version 0.69.0
+      - run: cargo kani setup
+      - shell: bash
+        run: make kani 2>&1 | tee kani.log
+      - if: always() && hashFiles('kani.log') != ''
+        run: sed 's/^/    /' kani.log >>"${GITHUB_STEP_SUMMARY}"

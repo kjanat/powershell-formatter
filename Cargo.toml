@@ -38,7 +38,8 @@ pwsh-parser    = { path = "crates/pwsh-parser", version = "0.2.0" }
 all = "warn"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+unsafe_code     = "forbid"
 
 [profile.release]
 strip = true

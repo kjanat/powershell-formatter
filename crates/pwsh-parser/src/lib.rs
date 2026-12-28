@@ -10,6 +10,8 @@
 mod diag;
 mod lexer;
 mod operator;
+#[cfg(kani)]
+mod proofs;
 mod span;
 mod structure;
 mod token;
