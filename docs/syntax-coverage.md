@@ -30,14 +30,26 @@ Control flow includes labeled loops, switch clauses, jumps, traps and
 exception handlers. Recursive grammar transitions are limited to 64 levels. Flat
 binary, postfix and pipeline chains do not consume this budget.
 
-For the `interpolation*`, `incomplete-interpolation`, `expr-*`, `pipeline-*`, `block-*`, `flow-*`, `comment-only`,
-`arithmetic`, `precision`, `argument`,
-`leading-pipe` and `recovery` fixtures the audit compares Rust trees
-with PowerShell, including child roles, scalar values,
-UTF-16 positions and diagnostics. Only a complete match counts toward
-`parsed` or `recovered`. Replaying visitor traces alone verifies traversal.
-The fixtures cover literal script requirements and selected recovery
-paths. Full diagnostic parity remains in progress.
+The [source comparisons](../crates/pwsh-ast/src/audit/expressions.rs)
+check child roles, scalar values, UTF-16 positions and ordered diagnostics.
+Only a complete match counts toward `parsed` or `recovered`. Replaying
+visitor traces alone verifies traversal.
+
+## Diagnostic recovery
+
+The `recovery-*`, `incomplete*` and `unexpected-attribute` fixtures cover
+missing operands and delimiters, surviving clauses and attributes, and
+valid siblings after a failure. The audit compares each diagnostic's
+identifier, primary extent and incomplete-input flag. Separate Rust tests
+parse every character-boundary prefix of each AST input and check that
+the tree and diagnostics can be sliced from the source.
+
+`ParseError::phase` identifies lexical, syntax and semantic diagnostics.
+A scanner error can appear between syntax errors as the parser reads
+tokens. Host-independent checks such as duplicate parameter names and
+invalid assignment targets follow parsing. Byte spans always stay inside
+the source. When PowerShell reports a virtual token one UTF-16 unit past
+EOF, `synthetic_eof` records the adjustment for the oracle projection.
 
 ## Reproducing a case
 

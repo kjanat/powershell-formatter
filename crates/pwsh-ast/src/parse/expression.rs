@@ -42,11 +42,12 @@ enum Prefix {
     Operator(Token),
     Comma(Span),
     Cast(NodeId),
+    Attribute(NodeId),
 }
 
 impl Parser<'_> {
     pub(super) fn expression(&mut self, allow_comma: bool) -> NodeId {
-        let condition = self.binary(1, allow_comma);
+        let condition = self.binary(1, allow_comma, None);
         if self.operator() != Some(Op::QuestionMark) {
             return condition;
         }
@@ -71,8 +72,18 @@ impl Parser<'_> {
         )
     }
 
-    fn binary(&mut self, min: u8, allow_comma: bool) -> NodeId {
-        let mut left = self.unary();
+    fn binary(&mut self, min: u8, allow_comma: bool, after: Option<usize>) -> NodeId {
+        self.input.set_mode(Mode::ExprOperand);
+        // Preserve the next operator or statement. Even across newlines
+        // the insertion belongs immediately after the preceding operator.
+        let mut left = if let Some(at) = after
+            && self.kind() != Some(K::Comma)
+            && !self.can_start_operand()
+        {
+            self.hole("ExpectedValueExpression", at)
+        } else {
+            self.unary()
+        };
         if allow_comma && self.kind() == Some(K::Comma) {
             let mut elements = vec![left];
             while self.take(K::Comma).is_some() {
@@ -84,7 +95,7 @@ impl Parser<'_> {
         while let Some(power) = self.operator().and_then(precedence).filter(|&p| p >= min) {
             let token = self.input.advance().unwrap();
             self.newlines();
-            let right = self.binary(power + 1, allow_comma);
+            let right = self.binary(power + 1, allow_comma, Some(token.span.end));
             left = self.add(
                 self.span(left).join(&self.span(right)),
                 Node::BinaryExpression {
@@ -106,6 +117,33 @@ impl Parser<'_> {
                 break self.hole("ExpectedValueExpression", self.input.position());
             };
             if token.kind == K::LBracket {
+                // Attribute arguments distinguish [A()] from a cast or type.
+                self.input.checkpoint();
+                self.input.advance();
+                self.newlines();
+                let attribute = self.type_name(0, true).is_some() && self.kind() == Some(K::LParen);
+                self.input.rewind();
+                if attribute {
+                    let id = self.nested(|p| p.attribute().expect("looked ahead at attribute"));
+                    let span = self.span(id);
+                    if !self.can_start_operand() {
+                        self.errors.push(super::ParseError {
+                            phase: super::DiagnosticPhase::Syntax,
+                            id: "UnexpectedAttribute",
+                            span,
+                            incomplete_input: span.end == self.input.end_offset(),
+                            synthetic_eof: false,
+                        });
+                        break self.add(
+                            span,
+                            Node::ErrorExpression {
+                                nested_ast: Some(vec![id]),
+                            },
+                        );
+                    }
+                    prefixes.push(Prefix::Attribute(id));
+                    continue;
+                }
                 let (span, type_name) = self.bracket_type();
                 // An adjacent dot belongs to the type, even in [int].2.
                 // With whitespace, [int] .2 converts a decimal instead.
@@ -140,6 +178,10 @@ impl Parser<'_> {
         };
         for p in prefixes.into_iter().rev() {
             let (span, node) = match p {
+                Prefix::Attribute(attribute) => (
+                    self.span(attribute),
+                    Node::AttributedExpression { attribute, child },
+                ),
                 Prefix::Cast(type_constraint) => (
                     self.span(type_constraint),
                     Node::ConvertExpression {
@@ -274,7 +316,12 @@ impl Parser<'_> {
                 return self.nested(|p| {
                     let (extent, traps, statements) = p.statements(Some(K::RParen));
                     let sub_expression = p.add(extent, Node::StatementBlock { statements, traps });
-                    let end = p.close(K::RParen, "MissingEndParenthesisInSubexpression");
+                    let end = if let Some(close) = p.take(K::RParen) {
+                        close.span
+                    } else {
+                        p.expected_token("MissingEndParenthesisInSubexpression");
+                        Span::new(t.span.start, t.span.end.max(extent.end))
+                    };
                     let node = if t.kind == K::AtParen {
                         Node::ArrayExpression { sub_expression }
                     } else {
@@ -605,7 +652,8 @@ impl Parser<'_> {
                 Node::ArrayLiteral { elements } if destructure => {
                     pending.extend(elements.iter().rev().copied())
                 }
-                Node::ConvertExpression { child, .. } => pending.push(*child),
+                Node::ConvertExpression { child, .. }
+                | Node::AttributedExpression { child, .. } => pending.push(*child),
                 Node::ParenExpression { pipeline } => pending.push(*pipeline),
                 Node::Pipeline {
                     pipeline_elements, ..

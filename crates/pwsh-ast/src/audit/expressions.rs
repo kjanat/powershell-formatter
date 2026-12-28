@@ -13,6 +13,11 @@ pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
     if !name.starts_with("expr-")
         && !name.starts_with("decl-")
+        && !name.starts_with("recovery-")
+        && !matches!(
+            name,
+            "incomplete" | "incomplete-array" | "incomplete-subexpression" | "unexpected-attribute"
+        )
         && !matches!(name, "incomplete-module" | "incomplete-namespace")
         && !name.starts_with("pipeline-")
         && !name.starts_with("block-")
@@ -411,6 +416,9 @@ fn node(tree: &Ast, id: NodeId) -> Value {
         }
         TypeExpression { type_name } | TypeConstraint { type_name } => {
             json!({"TypeName":ty(type_name)})
+        }
+        AttributedExpression { attribute, child } => {
+            json!({"Attribute":node(tree,*attribute),"Child":node(tree,*child)})
         }
         ConvertExpression {
             child: id,

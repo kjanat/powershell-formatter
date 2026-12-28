@@ -44,12 +44,12 @@ impl Parser<'_> {
                 let mark = self.checkpoint();
                 let start = self.input.advance().unwrap().span;
                 self.newlines();
-                if self.take(K::LCurly).is_none() {
+                let Some(brace) = self.take(K::LCurly) else {
                     self.missing("MissingNamedStatementBlock", start.end);
                     break;
-                }
-                let (_, traps, statements) = self.statements(Some(K::RCurly));
-                let span = start.join(&self.close(K::RCurly, "MissingEndCurlyBrace"));
+                };
+                let (extent, traps, statements) = self.statements(Some(K::RCurly));
+                let span = start.join(&self.block_end(brace.span, extent));
                 let slot = match block_kind {
                     BlockKind::Begin => &mut begin_block,
                     BlockKind::End => &mut end_block,
@@ -125,7 +125,22 @@ impl Parser<'_> {
             }
         }
         let span = match open {
-            Some(start) => start.join(&self.close(K::RCurly, "MissingEndCurlyBrace")),
+            Some(start) => {
+                let content = [
+                    param_block,
+                    dynamic_param_block,
+                    begin_block,
+                    process_block,
+                    end_block,
+                    clean_block,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|id| self.span(id))
+                .max_by_key(|s| s.end)
+                .unwrap_or_default();
+                start.join(&self.block_end(start, content))
+            }
             None => Span::new(0, self.source.len()),
         };
         let requirements = if open.is_none() {
@@ -271,6 +286,7 @@ impl Parser<'_> {
 
     pub(super) fn parameters(&mut self) -> Vec<NodeId> {
         let mut parameters = vec![];
+        let mut names = std::collections::HashSet::new();
         loop {
             self.input.set_mode(Mode::ExprOperand);
             let after_separator = self.input.position();
@@ -292,6 +308,11 @@ impl Parser<'_> {
             };
             self.newlines();
             self.input.set_mode(Mode::ExprOperator);
+            if let Node::VariableExpression { variable_path, .. } = self.tree.node(name)
+                && !names.insert(variable_path.to_lowercase())
+            {
+                self.semantic_error("DuplicateFormalParameter", self.span(name));
+            }
             let default_value = if self.operator() == Some(Op::Equals) {
                 self.input.advance();
                 self.newlines();

@@ -195,6 +195,7 @@ impl Parser<'_> {
             if elements.is_empty() && pipe.is_none() {
                 let incomplete_input = self.input.peek().is_none();
                 self.errors.push(super::ParseError {
+                    phase: super::DiagnosticPhase::Syntax,
                     id: "EmptyPipeElement",
                     span: next.span,
                     synthetic_eof: false,
