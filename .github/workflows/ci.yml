@@ -124,6 +124,7 @@ jobs:
         run: make install
       - name: Build and test npm workspaces
         run: make npm-check
+      - run: make host-parity
       - name: Verify the JSR publish
         run: make jsr-check
       - name: Report artifact sizes, budgets
