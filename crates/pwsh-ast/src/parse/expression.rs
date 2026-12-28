@@ -172,6 +172,8 @@ impl Parser<'_> {
         child
     }
 
+    // In [int],$x the comma separates elements. Only [int](,$x) casts
+    // the single-element array.
     fn can_start_operand(&mut self) -> bool {
         self.input.peek().is_some_and(|t| {
             matches!(
@@ -347,21 +349,26 @@ impl Parser<'_> {
                     StringKind::DoubleQuotedHereString
                 },
             )
-        } else if single {
+        } else {
             let mut value = String::with_capacity(inner.len());
             let mut chars = inner.chars();
             while let Some(c) = chars.next() {
                 // PowerShell keeps the second quote of a doubled pair,
                 // including pairs of different typographic quotes.
-                value.push(if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
-                    chars.next().unwrap_or(c)
-                } else {
-                    c
-                });
+                let quote = matches!(
+                    (single, c),
+                    (true, '\'' | '\u{2018}'..='\u{201b}') | (false, '"' | '\u{201c}'..='\u{201e}')
+                );
+                value.push(if quote { chars.next().unwrap_or(c) } else { c });
             }
-            (value, StringKind::SingleQuoted)
-        } else {
-            (inner.replace("\"\"", "\""), StringKind::DoubleQuoted)
+            (
+                value,
+                if single {
+                    StringKind::SingleQuoted
+                } else {
+                    StringKind::DoubleQuoted
+                },
+            )
         };
         if !single && inner.contains(['$', '`']) {
             // Nested interpolation is a separate grammar. Don't count an

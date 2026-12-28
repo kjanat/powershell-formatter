@@ -39,7 +39,7 @@
   "NamedBlockAst": {"issue": 19, "valid": 182, "malformed": 430, "constructed": 1, "parsed": 7, "recovered": 2},
   "ParamBlockAst": {"issue": 19, "valid": 8, "malformed": 20, "constructed": 0},
   "ParameterAst": {"issue": 19, "valid": 11, "malformed": 44, "constructed": 0},
-  "ParenExpressionAst": {"issue": 17, "valid": 6, "malformed": 1, "constructed": 0, "parsed": 1, "recovered": 1},
+  "ParenExpressionAst": {"issue": 17, "valid": 7, "malformed": 1, "constructed": 0, "parsed": 2, "recovered": 1},
   "PipelineAst": {"issue": 18, "valid": 151, "malformed": 247, "constructed": 1, "parsed": 6, "recovered": 2},
   "PipelineChainAst": {"issue": 18, "valid": 4, "malformed": 4, "constructed": 0},
   "PropertyMemberAst": {"issue": 22, "valid": 5, "malformed": 15, "constructed": 0},

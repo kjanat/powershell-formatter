@@ -12,3 +12,6 @@ a literal 'string'
 after a blank line
 '@
 0x, 1e–2
+"a“”b"
+"a“"b"
+"a""b"

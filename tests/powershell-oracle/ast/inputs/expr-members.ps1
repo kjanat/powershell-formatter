@@ -17,3 +17,5 @@ $o.A[0]
 $o.Method [int](1
 ,2)
 $using:config[1+2].Name
+[int],$x
+[int](,$x)
