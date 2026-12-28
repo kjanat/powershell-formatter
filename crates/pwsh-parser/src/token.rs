@@ -393,6 +393,12 @@ impl Token {
         Self { kind, span, flags }
     }
 
+    /// Exact lexical operator kind. Use [Self::text] for spelling and case.
+    #[must_use]
+    pub fn operator(&self, source: &str) -> Option<crate::Operator> {
+        crate::operator::classify(self.kind, self.text(source))
+    }
+
     #[must_use]
     pub fn text<'a>(&self, source: &'a str) -> &'a str {
         self.span.text(source)

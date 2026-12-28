@@ -10,9 +10,13 @@
 //! (see `docs/oracles.md`) and is differential-tested against `pwsh` itself
 //! in `tests/powershell-oracle`; when in doubt, PowerShell wins.
 
+mod cursor;
 use crate::diag::{Diagnostic, DiagnosticCode, Severity};
+use crate::operator::{dash_word, is_dash};
 use crate::span::{LineIndex, Span};
 use crate::token::{Keyword, OperatorKind, Token, TokenFlags, TokenKind};
+pub use cursor::Cursor;
+use cursor::Undo;
 
 /// Result of scanning: the lossless token stream plus lexical diagnostics.
 #[derive(Debug, Clone)]
@@ -24,12 +28,13 @@ pub struct LexOutput {
 /// Scan PowerShell source into a lossless, formatter-oriented token stream.
 #[must_use]
 pub fn tokenize(source: &str) -> LexOutput {
-    Lexer::new(source).run()
+    Lexer::<false>::new(source, 0).run()
 }
 
 /// What the lexer expects next inside the current frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+#[non_exhaustive]
+pub enum Mode {
     /// Start of a statement / pipeline element: words may be keywords or
     /// command names, `:label` may appear, expressions may start.
     StatementStart,
@@ -95,7 +100,8 @@ struct Frame {
     base: Mode,
 }
 
-struct Lexer<'src> {
+// Keep undo logging out of the formatter hot path, including Wasm builds.
+struct Lexer<'src, const REWINDABLE: bool> {
     src: &'src str,
     bytes: &'src [u8],
     pos: usize,
@@ -106,6 +112,11 @@ struct Lexer<'src> {
     /// Set after a `class`/`enum` keyword: the next `{` opens a signature
     /// body (member declarations), not a statement block.
     pending_signature_body: bool,
+    /// Defer the opaque tail until the parser has consumed `--%`.
+    verbatim: bool,
+    // Only speculative scans need to undo changes to delimiter frames.
+    tracking: bool,
+    undo: Vec<Undo>,
 }
 
 // ── character classification helpers ─────────────────────────────────
@@ -116,11 +127,6 @@ struct Lexer<'src> {
 fn is_horizontal_ws(c: char) -> bool {
     matches!(c, '\t' | '\u{0B}' | '\u{0C}' | ' ' | '\u{A0}' | '\u{85}')
         || (c > '\u{FF}' && c.is_whitespace() && c != '\n' && c != '\r')
-}
-
-/// Characters PowerShell accepts as a dash (operator/parameter leader).
-fn is_dash(c: char) -> bool {
-    matches!(c, '-' | '\u{2013}' | '\u{2014}' | '\u{2015}')
 }
 
 /// Characters PowerShell accepts as a single quote.
@@ -175,13 +181,13 @@ fn ends_number_expression(c: char, ternary: bool) -> bool {
         || (ternary && matches!(c, '?' | ':'))
 }
 
-impl<'src> Lexer<'src> {
-    fn new(src: &'src str) -> Self {
+impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
+    fn new(src: &'src str, start: usize) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
-            pos: 0,
-            tokens: Vec::with_capacity(src.len() / 6 + 8),
+            pos: start,
+            tokens: Vec::with_capacity((src.len() - start) / 6 + 8),
             diagnostics: Vec::new(),
             frames: vec![Frame {
                 kind: FrameKind::Block,
@@ -190,21 +196,35 @@ impl<'src> Lexer<'src> {
             }],
             line_index: None,
             pending_signature_body: false,
+            verbatim: false,
+            tracking: false,
+            undo: Vec::new(),
+        }
+    }
+
+    /// Both drivers share this progress guard.
+    #[inline]
+    fn step(&mut self) {
+        let before = self.pos;
+        if REWINDABLE && self.verbatim {
+            self.scan_verbatim_argument();
+            if self.pos != before {
+                return;
+            }
+        }
+        self.next_token();
+        debug_assert!(self.pos > before, "lexer made no progress at {before}");
+        if self.pos == before
+            && let Some(c) = self.peek()
+        {
+            self.pos += c.len_utf8();
+            self.emit(TokenKind::Unknown, before, TokenFlags::empty());
         }
     }
 
     fn run(mut self) -> LexOutput {
         while self.pos < self.src.len() {
-            let before = self.pos;
-            self.next_token();
-            debug_assert!(self.pos > before, "lexer made no progress at {before}");
-            if self.pos == before {
-                // Defensive: never loop forever on unexpected input.
-                if let Some(c) = self.peek() {
-                    self.pos += c.len_utf8();
-                    self.emit(TokenKind::Unknown, before, TokenFlags::empty());
-                }
-            }
+            self.step();
         }
         LexOutput {
             tokens: self.tokens,
@@ -240,6 +260,9 @@ impl<'src> Lexer<'src> {
 
     fn set_mode(&mut self, mode: Mode) {
         if let Some(f) = self.frames.last_mut() {
+            if REWINDABLE && self.tracking && f.mode != mode {
+                self.undo.push(Undo::Mode(f.mode));
+            }
             f.mode = mode;
         }
     }
@@ -249,6 +272,9 @@ impl<'src> Lexer<'src> {
     }
 
     fn push_frame(&mut self, kind: FrameKind, mode: Mode) {
+        if REWINDABLE && self.tracking {
+            self.undo.push(Undo::Push);
+        }
         self.frames.push(Frame {
             kind,
             mode,
@@ -269,7 +295,10 @@ impl<'src> Lexer<'src> {
 
     fn pop_frame(&mut self) {
         if self.frames.len() > 1 {
-            self.frames.pop();
+            let frame = self.frames.pop().expect("non-root frame");
+            if REWINDABLE && self.tracking {
+                self.undo.push(Undo::Pop(frame));
+            }
         }
     }
 
@@ -1163,7 +1192,7 @@ impl<'src> Lexer<'src> {
         if after.is_some_and(is_dash) {
             let second_len = after.map_or(1, char::len_utf8);
             let third = self.peek_at(dlen + second_len);
-            if third == Some('%') {
+            if mode == Mode::CommandArgs && third == Some('%') {
                 // `--%` stop-parsing: verbatim to end of line, or an
                 // unquoted `|` / `&&`.
                 self.pos += dlen + second_len + 1;
@@ -1172,7 +1201,11 @@ impl<'src> Lexer<'src> {
                     start,
                     TokenFlags::empty(),
                 );
-                self.scan_verbatim_argument();
+                if REWINDABLE {
+                    self.verbatim = true;
+                } else {
+                    self.scan_verbatim_argument();
+                }
                 return;
             }
             if mode != Mode::CommandArgs {
@@ -1202,41 +1235,34 @@ impl<'src> Lexer<'src> {
             return;
         }
 
-        // Dash followed by a parameter/operator word (letter, `_` or `?`).
-        if after.is_some_and(|c| is_identifier_start(c) || c == '?') {
-            match mode {
-                Mode::CommandArgs | Mode::DefinitionName | Mode::HashKey => {
-                    self.scan_parameter_command_mode(start, dlen);
+        // Command parameter names allow more characters than the ASCII
+        // operator table: `echo -eq2` is one parameter, `1 -eq2` ends at q.
+        if matches!(
+            mode,
+            Mode::CommandArgs | Mode::DefinitionName | Mode::HashKey
+        ) {
+            if after.is_some_and(|c| is_identifier_start(c) || c == '?') {
+                self.scan_parameter_command_mode(start, dlen);
+                return;
+            }
+        } else if after.is_some_and(|c| c.is_ascii_alphabetic()) {
+            let word_start = start + dlen;
+            self.pos = word_start;
+            while self.byte(self.pos).is_some_and(|c| c.is_ascii_alphabetic()) {
+                self.pos += 1;
+            }
+            if let Some(op) = dash_word(&self.src[word_start..self.pos]) {
+                self.emit(
+                    TokenKind::Operator(op.word_kind()),
+                    start,
+                    TokenFlags::DASH_WORD,
+                );
+                self.set_mode(Mode::ExprOperand);
+            } else {
+                if self.peek() == Some(':') {
+                    self.pos += 1;
                 }
-                _ => {
-                    // Expression-ish position: operator lookup.
-                    let word_start = self.pos + dlen;
-                    let mut end = word_start;
-                    for ch in self.src[word_start..].chars() {
-                        if is_word_char(ch) {
-                            end += ch.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                    let word = &self.src[word_start..end];
-                    if let Some(kind) = classify_dash_word(word) {
-                        self.pos = end;
-                        self.emit(TokenKind::Operator(kind), start, TokenFlags::DASH_WORD);
-                        // Comparison operators put the RHS back into
-                        // pipeline-element position semantically, but
-                        // operand mode is the right lexing behavior.
-                        self.set_mode(Mode::ExprOperand);
-                    } else {
-                        // Not an operator: a parameter token (e.g. inside
-                        // `param(...)` or malformed expressions).
-                        self.pos = end;
-                        if self.peek() == Some(':') {
-                            self.pos += 1;
-                        }
-                        self.emit(TokenKind::Parameter, start, TokenFlags::DASH_WORD);
-                    }
-                }
+                self.emit(TokenKind::Parameter, start, TokenFlags::DASH_WORD);
             }
             return;
         }
@@ -1297,7 +1323,11 @@ impl<'src> Lexer<'src> {
         }
         if self.pos > ws_start {
             self.emit(TokenKind::Whitespace, ws_start, TokenFlags::empty());
+            if REWINDABLE {
+                return;
+            }
         }
+        self.verbatim = false;
         let raw_start = self.pos;
         let mut in_quotes = false;
         while let Some(c) = self.peek() {
@@ -1943,60 +1973,15 @@ fn redirection_len(rest: &str) -> Option<usize> {
     if b.get(i) == Some(&b'>') {
         return Some(i + 1);
     }
-    if b.get(i) == Some(&b'&') && matches!(b.get(i + 1), Some(b'1' | b'2')) {
+    if b.get(i) == Some(&b'&')
+        && matches!(
+            (b[0], b.get(i + 1)),
+            (b'1'..=b'6', Some(b'1' | b'2')) | (b'*', Some(b'1'))
+        )
+    {
         return Some(i + 2);
     }
     Some(i)
-}
-
-/// Classify a dash word as an operator, if it is one. Mirrors PowerShell's
-/// `s_operatorTable` (case-insensitive; `c`/`i` prefixed variants).
-fn classify_dash_word(word: &str) -> Option<OperatorKind> {
-    let mut lower = [0u8; 16];
-    if word.len() > 15 || !word.is_ascii() {
-        return None;
-    }
-    let l = &mut lower[..word.len()];
-    l.copy_from_slice(word.as_bytes());
-    l.make_ascii_lowercase();
-    let w = core::str::from_utf8(l).ok()?;
-
-    let base = match w.strip_prefix(['c', 'i']) {
-        Some(stripped) if is_prefixable_op(stripped) => stripped,
-        _ => w,
-    };
-
-    match base {
-        "eq" | "ne" | "gt" | "ge" | "lt" | "le" | "like" | "notlike" | "match" | "notmatch"
-        | "replace" | "contains" | "notcontains" | "in" | "notin" | "split" | "join" | "is"
-        | "isnot" | "as" | "band" | "bor" | "bxor" | "shl" | "shr" | "and" | "or" | "xor" | "f" => {
-            Some(OperatorKind::ComparisonWord)
-        }
-        "not" | "bnot" => Some(OperatorKind::UnaryWord),
-        _ => None,
-    }
-}
-
-fn is_prefixable_op(base: &str) -> bool {
-    matches!(
-        base,
-        "eq" | "ne"
-            | "gt"
-            | "ge"
-            | "lt"
-            | "le"
-            | "like"
-            | "notlike"
-            | "match"
-            | "notmatch"
-            | "replace"
-            | "contains"
-            | "notcontains"
-            | "in"
-            | "notin"
-            | "split"
-            | "join"
-    )
 }
 
 #[cfg(test)]

@@ -9,12 +9,14 @@
 
 mod diag;
 mod lexer;
+mod operator;
 mod span;
 mod structure;
 mod token;
 
 pub use diag::{Diagnostic, DiagnosticCode, Severity};
-pub use lexer::{LexOutput, tokenize};
+pub use lexer::{Cursor, LexOutput, Mode as ScanMode, tokenize};
+pub use operator::Operator;
 pub use span::{LineIndex, Position, Span};
 pub use structure::{BlockKind, Node, NodeKind, ParseResult, Statement, StatementKind, parse};
 pub use token::{Keyword, OperatorKind, Token, TokenFlags, TokenKind};
