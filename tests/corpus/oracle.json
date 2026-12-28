@@ -1,0 +1,119 @@
+{
+	"pinSha256": "1070266975c840c14642630da3a4733f2608c038eac5d97764832e1dff16eccb",
+	"samples": {
+		"pwsh-Parsing.Tests.ps1": {
+			"errors": [],
+			"count": 4000,
+			"sha256": "27cf11af6ef9c75d6e8f38ca0f70c66f89b5bddefedf70eb6ab57ff08426f5df"
+		},
+		"pwsh-Ast.Tests.ps1": {
+			"errors": [],
+			"count": 169,
+			"sha256": "1cff7f544ba85b16cc8dbb6733ff457f37e6d46c846b5c6e74c78ac0d9965f2d"
+		},
+		"pwsh-Conversions.Tests.ps1": {
+			"errors": [],
+			"count": 8376,
+			"sha256": "bc058b13da6cec84c4fefa1f82c8ea3405d114035fa065674dc9d5ae4fcdf46b"
+		},
+		"pssa-build.ps1": {
+			"errors": [],
+			"count": 350,
+			"sha256": "f72323bd605595fa61ed47ce2bec83c4b5d052173aff35ee39dfe134d2ea1940"
+		},
+		"pssa-resx.ps1": {
+			"errors": [],
+			"count": 238,
+			"sha256": "670c54000d176badc7c809466be2a93f65300b0c013dd0053a12fd31a6f10266"
+		},
+		"pssa-commanddata.ps1": {
+			"errors": [],
+			"count": 429,
+			"sha256": "a5fa38dad5766a5a132be583875a740a1137039b74871d5e959ed175a45a3936"
+		},
+		"pssa-CodeFormatting.psd1": {
+			"errors": [],
+			"count": 120,
+			"sha256": "80a1409e29628800c31c7a46a390df751c85c6917a95ca57b68d26bcdd7b4ef3"
+		},
+		"pester-Set-ItResult.ps1": {
+			"errors": [],
+			"count": 184,
+			"sha256": "6e98ccfc1356e232021daa24a07767091ea1a32f5538e62cb99637c055e59cf7"
+		},
+		"pester-ClassMetadata.ps1": {
+			"errors": [],
+			"count": 73,
+			"sha256": "85a8cb4056e2966e60b7553d05652b1416dd3d04c91ffe2880500bd5fb26bc8f"
+		},
+		"psrl-Get-KeyInfoData.ps1": {
+			"errors": [],
+			"count": 623,
+			"sha256": "23df17f97a0342bc45587912be66cc28aed099d34ff16f3d228620dc838bf600"
+		},
+		"psrl-PSReadLine.psm1": {
+			"errors": [],
+			"count": 33,
+			"sha256": "3e74c916d5d5bc52779c72e04e0c635771e8e8c80559a6ff611f54cfa914b25f"
+		},
+		"pses-Get-Token.ps1": {
+			"errors": [],
+			"count": 156,
+			"sha256": "c42ca7ed938ee3e7054f52c6dcc3a0a2d502f5626d394d253287422d03204a03"
+		},
+		"pses-TypeAndClassesFile.ps1": {
+			"errors": [],
+			"count": 125,
+			"sha256": "43fdb50fbe9a82c40634424d5bec340cd4a770a339b67d3b452256baa7199320"
+		},
+		"dsc-TestPSRepository.psm1": {
+			"errors": [],
+			"count": 260,
+			"sha256": "8d5bcb5aad9d970812e83e72a05cd2a593def7e7a2a6e1c2d75368a290774bfb"
+		},
+		"dsc-TestClassResource.psm1": {
+			"errors": [],
+			"count": 705,
+			"sha256": "365909571ae484237d73ecca7e8ecfa64546380ad4cd08a86fa5aad9e6b346fa"
+		},
+		"az-AzError.ps1": {
+			"errors": [],
+			"count": 216,
+			"sha256": "e98625a4006afcdf00bd5f6c058ad8968ed6777a8e4b5ded062a4b0835e9129a"
+		},
+		"az-DefaultCmdletTests.ps1": {
+			"errors": [],
+			"count": 235,
+			"sha256": "3919f2009f751780ae66dc4239fc32f6fe0bacc9c0c586263645b1c7a1cb5836"
+		},
+		"class.ps1": {
+			"errors": [],
+			"count": 10,
+			"sha256": "5a537806cf76eddefbed10d7ed5a62e8e044eb6c9766d6791f08a003ac29824f"
+		},
+		"adjacent.ps1": {
+			"errors": [],
+			"count": 10,
+			"sha256": "2e909a00be356e4264e72c16eb9a677290a5c55138af951c2bab98cb17a64b78"
+		},
+		"alias.ps1": {
+			"errors": [],
+			"count": 6,
+			"sha256": "d9f9aa6ce5f098fffed89776eb883769b8561ddede273d647f2b9ea2b218dc36"
+		},
+		"unresolved.ps1": {
+			"errors": [
+				"TypeNotFound"
+			],
+			"count": 6,
+			"sha256": "ec4be92b68e630ce1e94bbff4d6ef6c17d8acc9745597f07a7be29e919fb7266"
+		},
+		"truncated.ps1": {
+			"errors": [
+				"MissingEndCurlyBrace"
+			],
+			"count": 3,
+			"sha256": "d4e4aca80e02069d0d87c65ca9aa338bbf56769b9fde958ea94f34ff274300b7"
+		}
+	}
+}
