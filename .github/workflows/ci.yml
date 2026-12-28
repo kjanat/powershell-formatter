@@ -70,7 +70,7 @@ jobs:
         run: |
           node --test tests/corpus/check.test.mjs
           node tests/corpus/check.mjs
-      - name: Verify changed corpus pins against upstream
+      - name: Verify corpus pins
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         run: |
           if ! git diff --quiet HEAD^1 HEAD -- tests/corpus/manifest.json; then
