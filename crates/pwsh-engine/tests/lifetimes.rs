@@ -162,3 +162,38 @@ fn long_run_preserves_suspended_locals_and_host_roots() {
     session.collect();
     assert_eq!(session.live_objects(), 0);
 }
+
+#[test]
+fn unicode_bindings_share_the_same_case_rules() {
+    let source = "$ä = 42; $Ä; function Ä($Ö) { $ö }; ä 73";
+    let mut session = Session::default();
+    let mut output = Vec::new();
+    assert_eq!(
+        run(&mut session, source, |r| {
+            output.push(r.value().clone());
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    assert_eq!(output, [Value::Int32(42), Value::Int32(73)]);
+}
+
+#[test]
+fn read_only_parameters_fail_before_the_body() {
+    let mut session = Session::default();
+    for source in [
+        "function F($true) { $true }; F $false",
+        "function F { param($FaLsE) 1 }; F $true",
+        "function F($null) { 1 }; F 4",
+        "$TrUe = 0",
+        "$false = 1",
+    ] {
+        assert!(matches!(
+            run(&mut session, source, |_| panic!(
+                "unexpected output for {source}"
+            )),
+            Err(Error::VariableNotWritable(_))
+        ));
+    }
+}

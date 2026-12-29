@@ -18,6 +18,7 @@ use std::ops::ControlFlow;
 #[derive(Debug)]
 pub enum Error {
     Parse(Span),
+    VariableNotWritable(Span),
     Unsupported(Span),
     ExpectedDictionary(Span),
     Throw { span: Span, value: Retained },
@@ -74,12 +75,35 @@ fn name(ast: &Ast, id: NodeId) -> Result<&str, Error> {
     }
 }
 
+// Ordinal ignore-case compares simple uppercase mappings, preserving
+// scalar boundaries (ß does not become SS) and the invariant I/S exceptions.
+fn identifier(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if matches!(c, 'ı' | 'ſ') {
+                return c;
+            }
+            let mut upper = c.to_uppercase();
+            let first = upper.next().unwrap();
+            if upper.next().is_none() { first } else { c }
+        })
+        .collect()
+}
+
+fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
+    let key = variable(ast, id)?;
+    if matches!(key.as_str(), "TRUE" | "FALSE") || (parameter && key == "NULL") {
+        return Err(Error::VariableNotWritable(ast.span(id)));
+    }
+    Ok(key)
+}
+
 fn variable(ast: &Ast, id: NodeId) -> Result<String, Error> {
     match &ast[id] {
         Node::VariableExpression {
             variable_path,
             splatted: false,
-        } if !variable_path.contains(':') => Ok(variable_path.to_ascii_lowercase()),
+        } if !variable_path.contains(':') => Ok(identifier(variable_path)),
         _ => Err(Error::Unsupported(ast.span(id))),
     }
 }
@@ -121,9 +145,9 @@ fn read(
             Node::VariableExpression { .. } => {
                 let key = variable(ast, id)?;
                 break match key.as_str() {
-                    "null" => Value::Null,
-                    "true" => Value::Boolean(true),
-                    "false" => Value::Boolean(false),
+                    "NULL" => Value::Null,
+                    "TRUE" => Value::Boolean(true),
+                    "FALSE" => Value::Boolean(false),
                     _ => scopes
                         .iter()
                         .rev()
@@ -159,7 +183,22 @@ fn read(
         let Ok(Object::Dictionary(map)) = frame.inspect(h) else {
             return Err(Error::ExpectedDictionary(ast.span(member)));
         };
-        value = map.get(key).cloned().unwrap_or(Value::Null);
+        // A stored key shadows the intrinsic member, even if its value is null.
+        value = if let Some(stored) = map.get(key) {
+            stored.clone()
+        } else {
+            match identifier(key).as_str() {
+                "COUNT" => Value::Int32(
+                    i32::try_from(map.entries().count())
+                        .map_err(|_| Error::Unsupported(ast.span(member)))?,
+                ),
+                "ISREADONLY" | "ISFIXEDSIZE" | "ISSYNCHRONIZED" => Value::Boolean(false),
+                "SYNCROOT" => Value::Object(h),
+                "KEYS" | "VALUES" | "PSOBJECT" | "PSBASE" | "PSADAPTED" | "PSEXTENDED"
+                | "PSTYPENAMES" => return Err(Error::Unsupported(ast.span(member))),
+                _ => Value::Null,
+            }
+        };
     }
     Ok(value)
 }
@@ -201,17 +240,13 @@ fn assign(
                     .map_err(|_| Error::ExpectedDictionary(ast.span(target)))?;
             }
             _ => {
-                let key = variable(ast, target)?;
-                match key.as_str() {
-                    "null" => continue,
-                    "true" | "false" => return Err(Error::Unsupported(ast.span(target))),
-                    _ => {
-                        scopes
-                            .last_mut()
-                            .unwrap()
-                            .variables
-                            .insert(key, value.clone());
-                    }
+                let key = writable(ast, target, false)?;
+                if key != "NULL" {
+                    scopes
+                        .last_mut()
+                        .unwrap()
+                        .variables
+                        .insert(key, value.clone());
                 }
             }
         }
@@ -232,7 +267,7 @@ fn call<'a>(
     let (command, args) = elements
         .split_first()
         .ok_or(Error::Unsupported(ast.span(id)))?;
-    let key = name(ast, *command)?.to_ascii_lowercase();
+    let key = identifier(name(ast, *command)?);
     let def = scopes
         .iter()
         .rev()
@@ -275,7 +310,7 @@ fn call<'a>(
         }
         child
             .variables
-            .insert(variable(ast, *name)?, read(ast, scopes, frame, arg)?);
+            .insert(writable(ast, *name, true)?, read(ast, scopes, frame, arg)?);
     }
     Ok(child)
 }
@@ -286,6 +321,24 @@ pub fn run(
     session: &mut Session,
     source: &str,
     mut emit: impl FnMut(Retained) -> ControlFlow<()>,
+) -> Result<ControlFlow<()>, Error> {
+    let mut failure = None;
+    let flow = run_with_streams(session, source, |event| match event {
+        Ok(value) => emit(value),
+        Err(error) => {
+            failure = Some(error);
+            ControlFlow::Break(())
+        }
+    })?;
+    failure.map_or(Ok(flow), Err)
+}
+
+/// Like `run`, with nonterminating errors delivered in stream order.
+/// Continuing after a binding error skips that call and resumes the caller.
+pub fn run_with_streams(
+    session: &mut Session,
+    source: &str,
+    mut emit: impl FnMut(Result<Retained, Error>) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
     let parsed = parse(source);
     if let Some(error) = parsed.errors.first() {
@@ -336,7 +389,7 @@ pub fn run(
                 is_workflow: false,
                 ..
             } => {
-                scope.functions.insert(name.to_ascii_lowercase(), id);
+                scope.functions.insert(identifier(name), id);
             }
             Node::AssignmentStatement { .. } => assign(ast, &mut scopes, &mut frame, id)?,
             Node::Command {
@@ -345,8 +398,15 @@ pub fn run(
                 invocation_operator: InvocationOperator::Unknown,
                 defining_keyword: None,
             } if redirections.is_empty() => {
-                let child = call(ast, &scopes, &mut frame, id, command_elements)?;
-                scopes.push(child);
+                match call(ast, &scopes, &mut frame, id, command_elements) {
+                    Ok(child) => scopes.push(child),
+                    Err(error @ Error::VariableNotWritable(_)) => {
+                        if emit(Err(error)).is_break() {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Node::ThrowStatement {
                 pipeline: Some(p), ..
@@ -368,7 +428,7 @@ pub fn run(
                 };
                 let value = read(ast, &scopes, &mut frame, expression)?;
                 let record = frame.retain(value).expect("values originate in this frame");
-                if emit(record).is_break() {
+                if emit(Ok(record)).is_break() {
                     return Ok(ControlFlow::Break(()));
                 }
             }
