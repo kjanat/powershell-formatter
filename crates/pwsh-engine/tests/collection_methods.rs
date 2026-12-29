@@ -1,0 +1,640 @@
+//! Native collection methods, checked against PowerShell 7.7.1.
+use pwsh_engine::run_with_streams;
+use pwsh_runtime::Object;
+use pwsh_runtime::Order;
+use pwsh_runtime::Session;
+use pwsh_runtime::Value;
+use pwsh_runtime::ViewKind;
+use std::ops::ControlFlow::Continue;
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn events(source: &str) -> (Vec<Value>, Vec<String>) {
+    let mut session = Session::default();
+    let mut output = vec![];
+    let mut errors = vec![];
+    let result = run_with_streams(&mut session, source, |r| {
+        match r {
+            Ok(item) => output.push(item.value().clone()),
+            Err(e) => errors.push(e.stream_record().unwrap().0.to_owned()),
+        }
+        Continue(())
+    });
+    assert_eq!(result.unwrap(), Continue(()));
+    assert_eq!(session.live_objects(), 0);
+    (output, errors)
+}
+
+fn values(source: &str) -> Vec<Value> {
+    let (out, errors) = events(source);
+    assert!(errors.is_empty(), "{errors:?}");
+    out
+}
+
+#[test]
+fn arrays_clear_in_place_and_copy_with_clr_widening() {
+    assert_eq!(
+        values(
+            r#"
+        $a=[int[]](1,2)
+        $dst=[long[]](3,4,5)
+        $a.CopyTo($dst,1)
+        $a.Initialize()
+        $a.Address.Invoke(1)
+        $a.Clear()
+        $a
+        $dst
+        $letters='a','b'
+        $letters.CompareTo(('A','b'),[StringComparer]::OrdinalIgnoreCase)
+        $letters.CompareTo(('x','b'),[StringComparer]::Ordinal)
+    "#
+        ),
+        [
+            Value::Int32(2),
+            Value::Int32(0),
+            Value::Int32(0),
+            Value::Int64(3),
+            Value::Int64(1),
+            Value::Int64(2),
+            Value::Int32(0),
+            Value::Int32(-23)
+        ]
+    );
+}
+
+#[test]
+fn arrays_distinguish_fixed_size_mutations_from_invalid_copy_destinations() {
+    let (out, errors) = events(
+        r#"
+        $a=1,2
+        $a.Add(3)
+        $a.Insert(0,3)
+        $a.Remove(2)
+        $a.RemoveAt(0)
+        $a.CopyTo($null,0)
+        $a.CopyTo($a,-1)
+        $a.CopyTo($a,1)
+        $a.CopyTo([string[]]('x','y'),0)
+        $a.CompareTo($a,$null)
+        $a.Equals($a,$null)
+        $a.GetHashCode($null)
+        $a
+    "#,
+    );
+    assert_eq!(
+        errors,
+        [
+            "NotSupportedException",
+            "NotSupportedException",
+            "NotSupportedException",
+            "NotSupportedException",
+            "ArgumentNullException",
+            "ArgumentOutOfRangeException",
+            "ArgumentException",
+            "InvalidCastException",
+            "NullReferenceException",
+            "MethodCountCouldNotFindBest",
+            "MethodCountCouldNotFindBest"
+        ]
+    );
+    assert_eq!(out, [Value::Int32(1), Value::Int32(2)]);
+}
+
+#[test]
+fn ordered_read_only_aliases_and_views_stay_live() {
+    let (out, errors) = events(
+        r#"
+        $d=[ordered]@{A=1;B=2}
+        $r=$d.AsReadOnly()
+        $k=$r.Keys
+        $v=$r.Values
+        $d.Insert(1,'C',3)
+        $r.get_IsReadOnly()
+        $r.get_IsFixedSize()
+        $k.Contains('c')
+        $k.IndexOf('b')
+        $k.Item(1)
+        $v.get_Item(1)
+        $v.Contains('3')
+        $r.Add('bad',0)
+        $r.RemoveAt(0)
+        $r.set_Item(0,99)
+        $k.Clear()
+        $v.set_Item(0,99)
+        $d.Insert(0,'a',5)
+        $d.RemoveAt(-1)
+        $d.RemoveAt(2)
+        $r.Count
+        $k.Count
+        $r.A
+    "#,
+    );
+    assert_eq!(
+        out,
+        [
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Int32(2),
+            text("C"),
+            Value::Int32(3),
+            Value::Boolean(false),
+            Value::Int32(2),
+            Value::Int32(2),
+            Value::Int32(1)
+        ]
+    );
+    assert_eq!(
+        errors,
+        [
+            "NotSupportedException",
+            "NotSupportedException",
+            "NotSupportedException",
+            "NotSupportedException",
+            "NotSupportedException",
+            "ArgumentException",
+            "ArgumentOutOfRangeException"
+        ]
+    );
+}
+
+#[test]
+fn dictionary_copies_box_independent_entries_and_typed_keys() {
+    assert_eq!(
+        values(
+            r#"
+        $d=[ordered]@{A=1;B=2}
+        $o=0,0
+        $d.CopyTo($o,0)
+        $e=$o[0]
+        $e.ToString()
+        $e.set_Key('Z')
+        $e.set_Value(9)
+        $e.ToString()
+        $d.A
+        $names=[string[]]('x','y')
+        $d.Keys.CopyTo($names,0)
+        $names
+        $plain=@{P=42}
+        $plain.Values.CopyTo($o,1)
+        $o[1]
+        $plain.CopyTo($o,1)
+        $o[1].Key
+    "#
+        ),
+        [
+            text("[A, 1]"),
+            text("[Z, 9]"),
+            Value::Int32(1),
+            text("A"),
+            text("B"),
+            Value::Int32(42),
+            text("P")
+        ]
+    );
+}
+
+#[test]
+fn string_collection_binds_to_string_and_copies_into_typed_arrays() {
+    assert_eq!(
+        values(
+            r#"
+        $s='a'.Substring.OverloadDefinitions
+        $s.Add(21)
+        $s.Insert(0,123)
+        $s.set_Item(0,456)
+        $s.get_Item(0)
+        $s.IndexOf(21)
+        $s.Contains(456)
+        $s.Remove(21)
+        $s.Remove(21)
+        $s.RemoveAt(0)
+        $s.Clear()
+        $s.Add(7)
+        $s.Add($null)
+        $out=[string[]]('x','y')
+        $s.CopyTo($out,0)
+        $out
+    "#
+        ),
+        [
+            text("456"),
+            Value::Int32(3),
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            text("7"),
+            text("")
+        ]
+    );
+}
+
+#[test]
+fn array_list_uses_live_ranges_and_separate_dictionary_key_lookup() {
+    let (out, errors) = events(
+        r#"
+        $d=[ordered]@{A=1;B=2}
+        $a=$d.Keys.SyncRoot
+        $a.Capacity
+        $a.IndexOf($a[1])
+        $a.Contains($a[0])
+        $a.Sort()
+        $a.Reverse()
+        $d.Keys.get_Item(0)
+        $a.RemoveAt(0)
+        $d.Count
+        $d.B
+        $a.TrimToSize()
+        $a.get_Capacity()
+        $a.set_Capacity(8)
+        $a.Capacity
+        $b=$a.Clone()
+        $b.Clear()
+        $b.Add(11)
+        $b.Insert(0,5)
+        $r=$b.GetRange(0,1)
+        $r.set_Item(0,7)
+        $b.Item(0)
+        $r.Add(8)
+        $b.Count
+        $b.Remove(11)
+        $r.Item(0)
+        $r.get_Item(0)
+        $a.Count
+    "#,
+    );
+    assert_eq!(
+        out,
+        [
+            Value::Int32(2),
+            Value::Int32(1),
+            Value::Boolean(true),
+            text("B"),
+            Value::Int32(1),
+            Value::Int32(2),
+            Value::Int32(1),
+            Value::Int32(8),
+            Value::Int32(0),
+            Value::Int32(7),
+            Value::Int32(1),
+            Value::Int32(3),
+            Value::Int32(1)
+        ]
+    );
+    assert_eq!(
+        errors,
+        [
+            "InvalidOperationException",
+            "ExceptionWhenGetting",
+            "InvalidOperationException"
+        ]
+    );
+}
+
+#[test]
+fn array_list_bulk_methods_preserve_search_and_copy_offsets() {
+    assert_eq!(
+        values(
+            r#"
+        $d=[ordered]@{}
+        $l=$d.Keys.SyncRoot
+        $l.AddRange((1,2))
+        $l.InsertRange(1,(5,6))
+        $l.SetRange(1,(9,8))
+        $l.RemoveRange(1,1)
+        $l.Reverse(0,3)
+        $l.Sort(0,3,$null)
+        $l.IndexOf(8,1,2)
+        $l.LastIndexOf(2,1,2)
+        $l.BinarySearch(0,3,6,$null)
+        $l.BinarySearch(8)
+        $l.ToArray([int]).GetType().Name
+        $l.ToArray()
+        $out=0,0,0
+        $l.CopyTo(1,$out,0,2)
+        $out
+    "#
+        ),
+        [
+            Value::Int32(2),
+            Value::Int32(1),
+            Value::Int32(-3),
+            Value::Int32(2),
+            text("Int32[]"),
+            Value::Int32(1),
+            Value::Int32(2),
+            Value::Int32(8),
+            Value::Int32(2),
+            Value::Int32(8),
+            Value::Int32(0)
+        ]
+    );
+}
+
+#[test]
+fn detached_lookup_and_ranges_trace_all_children_and_release_cycles() {
+    let mut session = Session::default();
+    let (root, alias, child) = {
+        let mut f = session.frame();
+        let d = f.dictionary(Order::Ordered);
+        let child = f.array(vec![Value::Object(d)]).unwrap();
+        f.set(d, "child", Value::Object(child)).unwrap();
+        let alias = f.read_only(d).unwrap();
+        let list = f.view(alias, ViewKind::Entries).unwrap();
+        f.splice_list(list, 0, 1, vec![Value::Object(alias)])
+            .unwrap();
+        let range = f.list_range(list, 0, 1).unwrap();
+        (f.retain(Value::Object(range)).unwrap(), alias, child)
+    };
+    session.collect();
+    let Object::Dictionary(d) = session.inspect(alias).unwrap() else {
+        panic!()
+    };
+    assert_eq!(d.get("child"), Some(&Value::Object(child)));
+    assert!(session.inspect(child).is_ok());
+    drop(root);
+    session.collect();
+    assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
+fn ordered_writes_use_the_supplied_spelling_only_for_named_access() {
+    assert_eq!(
+        values(
+            r#"
+            $d=[ordered]@{A=0;B=1}
+            $r=$d.AsReadOnly()
+            $k=$r.Keys
+            $d.set_Item('a',2)
+            $k.get_Item(0)
+            $d[0]=3
+            $k.get_Item(0)
+            $d['A']=4
+            $k.get_Item(0)
+            $d.a=5
+            $k.get_Item(0)
+            $d.set_Item(0,6)
+            $k.get_Item(0)
+            $d.Item.InvokeSet(7,'A')
+            $k.get_Item(0)
+            $r.a
+            $r.Count
+            $u=@{A=1}
+            $u.set_Item('a',2)
+            $u.a=3
+            $u['a']=4
+            $u.Keys
+            $u.A
+        "#
+        ),
+        [
+            text("a"),
+            text("a"),
+            text("A"),
+            text("a"),
+            text("a"),
+            text("A"),
+            Value::Int32(7),
+            Value::Int32(2),
+            text("A"),
+            Value::Int32(4)
+        ]
+    );
+}
+
+#[test]
+fn direct_entry_access_mutates_the_box_but_assignment_copies_it() {
+    assert_eq!(
+        values(
+            r#"
+            $d=[ordered]@{A=1;B=2}
+            $a=$d.Keys.SyncRoot
+            $e=$a.GetEnumerator()
+            $e.MoveNext()
+            $v=$a.Item(0)
+            $v.set_Value(9)
+            $v.Value
+            $d[0]
+            $e.Current.set_Value(44)
+            $d[0]
+            $d.A
+            $a[0].set_Value(88)
+            $e.Current.Value
+            $d[0]
+            $v.Value
+            $a.Item(0).set_Key('Z')
+            $d.Keys.get_Item(0)
+            $d.A
+            $d.set_Item(0,93)
+            $e.Current.set_Value(72)
+            $d[0]
+            $e.Current.Value
+            $d.Z
+        "#
+        ),
+        [
+            Value::Boolean(true),
+            Value::Int32(9),
+            Value::Int32(1),
+            Value::Int32(44),
+            Value::Int32(1),
+            Value::Int32(88),
+            Value::Int32(88),
+            Value::Int32(9),
+            text("Z"),
+            Value::Int32(1),
+            Value::Int32(93),
+            Value::Int32(72),
+            Value::Int32(93)
+        ]
+    );
+}
+
+#[test]
+fn array_list_shallow_copies_and_reorders_retain_the_boxed_entry() {
+    assert_eq!(
+        values(
+            r#"
+            $d=[ordered]@{A=1;B=2}
+            $a=$d.Keys.SyncRoot
+            $e=$a.GetEnumerator()
+            $e.MoveNext()
+            $c=$a.Clone()
+            $c.Item(0).set_Value(20)
+            $d[0]
+            $e.Current.Value
+            $a.Reverse()
+            $e.Current.set_Value(22)
+            $d[1]
+            $a.ToArray()[1].set_Value(44)
+            $c.Item(0).Value
+            $out=0,0
+            $a.CopyTo($out,0)
+            $out[1].set_Value(88)
+            $d[1]
+            $d.A
+            $a.RemoveAt(1)
+            $c.Item(0).set_Value(99)
+            $out[1].Value
+            $d.Count
+        "#
+        ),
+        [
+            Value::Boolean(true),
+            Value::Int32(20),
+            Value::Int32(20),
+            Value::Int32(22),
+            Value::Int32(44),
+            Value::Int32(88),
+            Value::Int32(1),
+            Value::Int32(99),
+            Value::Int32(1)
+        ]
+    );
+}
+
+#[test]
+fn cloning_a_nested_range_keeps_the_root_and_absolute_offset() {
+    assert_eq!(
+        values(
+            r#"
+            $d=[ordered]@{A=1;B=2;C=3}
+            $a=$d.Keys.SyncRoot
+            $a.set_Capacity(12)
+            $r=$a.GetRange(1,2).GetRange(1,1)
+            $c=$r.Clone()
+            $c.Capacity
+            $c.SyncRoot.Count
+            $c.SyncRoot.get_Item(0).Key
+            $c.Item(0).Key
+            $c.Item(0).set_Value(33)
+            $d[2]
+            $c.Add(7)
+            $c.SyncRoot.Count
+            $c.Count
+            $a.Count
+            $r.Count
+        "#
+        ),
+        [
+            Value::Int32(3),
+            Value::Int32(3),
+            text("A"),
+            text("C"),
+            Value::Int32(33),
+            Value::Int32(1),
+            Value::Int32(4),
+            Value::Int32(2),
+            Value::Int32(3),
+            Value::Int32(1)
+        ]
+    );
+}
+
+#[test]
+fn stale_ranges_retain_capacity_and_validate_enumerator_arguments_before_version() {
+    let (out, errors) = events(
+        r#"
+        $d=[ordered]@{A=1;B=2}
+        $a=$d.Keys.SyncRoot
+        $r=$a.GetRange(0,1)
+        $e=$r.GetEnumerator()
+        $e.MoveNext()
+        $a.Clear()
+        $r.get_Capacity()
+        $r.SyncRoot.Count
+        $r.GetEnumerator()
+        $r.GetEnumerator(0,0)
+        $r.GetEnumerator('x',1)
+        $r.GetEnumerator(-1,1)
+        $r.GetEnumerator(0,2)
+        $r.GetRange(1,1)
+        $r.GetRange(0,1)
+        $r.TrimToSize()
+        $r.Clone()
+        $copy=$e.Clone()
+        $copy.Current.Key
+        $copy.MoveNext()
+        $e.Reset()
+        $s='a'.Substring.OverloadDefinitions
+        $sc=$s.GetEnumerator()
+        $s.Clear()
+        $sc.Dispose()
+        42
+    "#,
+    );
+    assert_eq!(
+        out,
+        [
+            Value::Boolean(true),
+            Value::Int32(2),
+            Value::Int32(0),
+            text("A"),
+            Value::Int32(42)
+        ]
+    );
+    assert_eq!(
+        errors,
+        [
+            "InvalidOperationException",
+            "InvalidOperationException",
+            "MethodArgumentConversionInvalidCastArgument",
+            "ArgumentOutOfRangeException",
+            "ArgumentException",
+            "ArgumentException",
+            "InvalidOperationException",
+            "NotSupportedException",
+            "InvalidOperationException",
+            "InvalidOperationException",
+            "InvalidOperationException"
+        ]
+    );
+}
+
+#[test]
+fn ordered_cursors_observe_box_mutation_and_cast_only_on_access() {
+    let (out, errors) = events(
+        r#"
+        $d=[ordered]@{A=1}
+        $a=$d.Keys.SyncRoot
+        $e=$d.GetEnumerator()
+        $k=$d.Keys.GetEnumerator()
+        $e.MoveNext()
+        $k.MoveNext()
+        $a.Item(0).set_Value(88)
+        $a.Item(0).set_Key('Z')
+        $k.Current
+        $e.Current.set_Value(44)
+        $e.Value
+        $d.set_Item(0,77)
+        $e.Value
+        $d[0]
+        $a.Clear()
+        $a.Add(9)
+        $a.Add($null)
+        $b=$d.GetEnumerator()
+        $b.MoveNext()
+        $b.get_Current()
+        $b.MoveNext()
+        $b.get_Key()
+    "#,
+    );
+    assert_eq!(
+        out,
+        [
+            Value::Boolean(true),
+            Value::Boolean(true),
+            text("Z"),
+            Value::Int32(88),
+            Value::Int32(88),
+            Value::Int32(77),
+            Value::Int32(0),
+            Value::Int32(1),
+            Value::Boolean(true),
+            Value::Boolean(true)
+        ]
+    );
+    assert_eq!(errors, ["InvalidCastException", "NullReferenceException"]);
+}

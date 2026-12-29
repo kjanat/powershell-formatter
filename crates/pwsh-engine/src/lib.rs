@@ -97,7 +97,7 @@ struct Scope<'a> {
     remaining: &'a [NodeId],
     function: Option<&'a str>,
     assignment: Option<Assignment<'a>>,
-    deferred_error: Option<Error>,
+    deferred_event: Option<Result<Option<Event>, Error>>,
     begin: Option<NodeId>,
     process: Option<NodeId>,
     stages: Vec<Stage>,
@@ -108,6 +108,9 @@ struct Scope<'a> {
     // a private item even when it shares other variables with its caller.
     item_owner: Option<usize>,
     variables: HashMap<String, Value>,
+    // A [ref] conversion can occur inside an otherwise read-only expression.
+    // Once referenced, the variable's value lives in its traced cell.
+    references: std::cell::RefCell<HashMap<String, pwsh_runtime::Handle>>,
     functions: HashMap<String, NodeId>,
 }
 
@@ -146,7 +149,7 @@ fn block(ast: &Ast, id: NodeId) -> Result<Scope<'_>, Error> {
         begin: *begin_block,
         function: None,
         assignment: None,
-        deferred_error: None,
+        deferred_event: None,
         process: *process_block,
         stages: Vec::new(),
         pending: None,
@@ -154,6 +157,7 @@ fn block(ast: &Ast, id: NodeId) -> Result<Scope<'_>, Error> {
         shared: None,
         item_owner: None,
         variables: HashMap::new(),
+        references: Default::default(),
         functions: HashMap::new(),
     })
 }
@@ -293,10 +297,32 @@ fn store(
     value: Value,
 ) -> Result<(), Error> {
     for target in targets.into_iter().rev() {
+        let value = frame
+            .copy_entry(value.clone())
+            .map_err(|_| Error::InvalidArgumentHandle)?;
         match target {
+            Target::Member(Value::Object(h), key, span)
+                if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
+                    && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
+            {
+                frame
+                    .set_entry(h, key.eq_ignore_ascii_case("Key"), value)
+                    .map_err(|_| Error::Unsupported(span))?;
+            }
+            Target::Member(Value::Object(h), key, span)
+                if key.eq_ignore_ascii_case("Value")
+                    && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
+            {
+                frame
+                    .set_reference(h, value.clone())
+                    .map_err(|_| Error::Unsupported(span))?;
+            }
             Target::Member(Value::Object(h), key, span)
                 if matches!(frame.inspect(h), Ok(Object::Dictionary(_))) =>
             {
+                if frame.is_read_only(h) {
+                    return Err(data::read_only(span));
+                }
                 frame
                     .set(
                         h,
@@ -308,6 +334,19 @@ fn store(
                         },
                     )
                     .map_err(|_| Error::ExpectedDictionary(span))?
+            }
+            Target::Member(Value::Object(h), key, span)
+                if key.eq_ignore_ascii_case("Value")
+                    && matches!(frame.inspect(h), Ok(Object::Member(_))) =>
+            {
+                let ty = members::type_name(frame, &Value::Object(h), span)?;
+                return Err(Error::Invocation {
+                    span,
+                    id: "ExceptionWhenSetting",
+                    message: format!(
+                        r#"Exception setting "Value": "Cannot set the Value property for PSMemberInfo object of type "{ty}".""#
+                    ),
+                });
             }
             Target::Member(receiver, key, span) => {
                 let binding = BindingError {
@@ -352,12 +391,16 @@ fn store(
                         .unwrap()
                         .item_owner
                         .unwrap_or(scopes.len() - 1);
-                    let vars = &mut scopes[owner].variables;
-                    vars.insert("_".into(), value.clone());
-                    vars.insert("PSITEM".into(), value.clone());
+                    set_variable(&mut scopes[owner], frame, "_".into(), value.clone());
+                    set_variable(&mut scopes[owner], frame, "PSITEM".into(), value.clone());
                 } else if key != "NULL" {
                     let owner = scopes.last().unwrap().shared.unwrap_or(scopes.len() - 1);
-                    scopes[owner].variables.insert(key, value.clone());
+                    let value = if owner == 0 {
+                        commands::bind_preference(&key, value, ast.span(target))?
+                    } else {
+                        value
+                    };
+                    set_variable(&mut scopes[owner], frame, key, value);
                 }
             }
         }
@@ -421,9 +464,14 @@ fn call<'a>(
         if !attributes.is_empty() {
             return Err(Error::Unsupported(ast.span(param)));
         }
-        child
-            .variables
-            .insert(writable(ast, *name, true)?, read(ast, scopes, frame, arg)?);
+        let key = writable(ast, *name, true)?;
+        let value = read(ast, scopes, frame, arg)?;
+        child.variables.insert(
+            key,
+            frame
+                .copy_entry(value)
+                .map_err(|_| Error::InvalidArgumentHandle)?,
+        );
     }
     Ok(child)
 }
@@ -463,12 +511,27 @@ fn ancestors<'a, 'b>(scopes: &'a [Scope<'b>]) -> impl Iterator<Item = &'a Scope<
     std::iter::successors(scopes.last(), |s| s.caller.map(|index| &scopes[index]))
 }
 
-fn lookup<'a>(scopes: &'a [Scope<'_>], key: &str) -> Option<&'a Value> {
-    ancestors(scopes).find_map(|s| s.variables.get(key))
+fn set_variable(scope: &mut Scope<'_>, frame: &mut Frame<'_>, key: String, value: Value) {
+    if let Some(&h) = scope.references.get_mut().get(&key) {
+        frame.set_reference(h, value).expect("live variable cell");
+    } else {
+        scope.variables.insert(key, value);
+    }
 }
 
-fn separator(scopes: &[Scope<'_>]) -> Result<String, Error> {
-    match lookup(scopes, "OFS") {
+fn lookup<'a>(scopes: &'a [Scope<'_>], frame: &'a Frame<'_>, key: &str) -> Option<&'a Value> {
+    ancestors(scopes).find_map(|s| {
+        if let Some(h) = s.references.borrow().get(key)
+            && let Ok(Object::Reference(v)) = frame.inspect(*h)
+        {
+            return Some(&v.value);
+        }
+        s.variables.get(key)
+    })
+}
+
+fn separator(scopes: &[Scope<'_>], frame: &Frame<'_>) -> Result<String, Error> {
+    match lookup(scopes, frame, "OFS") {
         None | Some(Value::Null | Value::AutomationNull) => Ok(" ".into()),
         Some(v) => data::scalar_string(v).ok_or(Error::Unsupported(Span::new(0, 0))),
     }
@@ -483,20 +546,24 @@ struct Stage {
 enum Stream {
     Values(std::vec::IntoIter<Value>),
     Array(pwsh_runtime::Handle, usize),
+    Cursor(pwsh_runtime::Handle, Span),
     Range(i32, i32),
     Done,
 }
 
 impl Stream {
-    fn next(&mut self, frame: &Frame<'_>) -> Option<Value> {
-        match self {
+    fn next(&mut self, frame: &mut Frame<'_>) -> Result<Option<Value>, Error> {
+        Ok(match self {
+            Self::Cursor(h, span) => return members::cursors::next(frame, *h, *span),
             Self::Values(values) => values.next(),
             Self::Array(h, index) => {
                 let Object::Array(array) = frame.inspect(*h).expect("pending array is rooted")
                 else {
                     unreachable!()
                 };
-                let next = array.get(*index)?.clone();
+                let Some(next) = array.get(*index).cloned() else {
+                    return Ok(None);
+                };
                 *index += 1;
                 Some(next)
             }
@@ -512,7 +579,7 @@ impl Stream {
                 }
                 Some(value)
             }
-        }
+        })
     }
 }
 
@@ -551,6 +618,9 @@ fn output(
     Ok(match eval(ast, scopes, frame, id)? {
         Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Array(_))) => {
             Stream::Array(h, 0)
+        }
+        Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Enumerator(_))) => {
+            Stream::Cursor(h, ast.span(id))
         }
         Some(value) => Stream::Values(enumerable(frame, value).into_iter()),
         None => Stream::Done,
@@ -680,7 +750,7 @@ fn step<'a>(
             let error_id = if matches!(value, Value::Null | Value::AutomationNull) {
                 "ScriptHalted".into()
             } else {
-                data::join_string(frame, &value, span, separator(scopes)?.as_str())
+                data::join_string(frame, &value, span, separator(scopes, frame)?.as_str())
                     .ok_or(Error::Unsupported(span))?
             };
             return Err(Error::Throw {
@@ -733,11 +803,14 @@ pub fn execute(
     while !scopes.is_empty() {
         if frame.live_objects() >= threshold {
             for s in &scopes {
+                roots.extend(s.references.borrow().values().copied().map(Value::Object));
                 roots.extend(
                     s.variables
-                        .values()
-                        .filter(|v| matches!(v, Value::Object(_)))
-                        .cloned(),
+                        .iter()
+                        .filter(|(k, v)| {
+                            matches!(v, Value::Object(_)) && !s.references.borrow().contains_key(*k)
+                        })
+                        .map(|(_, v)| v.clone()),
                 );
                 if let Some(assignment) = &s.assignment {
                     roots.extend_from_slice(&assignment.outputs);
@@ -750,7 +823,7 @@ pub fn execute(
                     }
                 }
                 if let Some(Pending {
-                    stream: Stream::Array(h, _),
+                    stream: Stream::Array(h, _) | Stream::Cursor(h, _),
                     ..
                 }) = &s.pending
                 {
@@ -772,13 +845,25 @@ pub fn execute(
         }
         let top = scopes.len() - 1;
         let scope = &mut scopes[top];
-        if let Some(error) = scope.deferred_error.take() {
-            return Err(error);
+        if let Some(next) = scope.deferred_event.take()
+            && let Some(event) = next?
+            && emit(&frame, event).is_break()
+        {
+            return Ok(ControlFlow::Break(()));
         }
         if let Some(pending) = scope.pending.as_mut() {
-            let Some(value) = pending.stream.next(&frame) else {
-                scope.pending = None;
-                continue;
+            let value = match pending.stream.next(&mut frame) {
+                Ok(Some(value)) => value,
+                result => {
+                    scope.pending = None;
+                    if let Err(e) = result
+                        && let Some(event) = commands::runtime_error(&scopes, &frame, e)?
+                        && emit(&frame, event).is_break()
+                    {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    continue;
+                }
             };
             if value == Value::AutomationNull {
                 continue;
@@ -820,13 +905,11 @@ pub fn execute(
                 1 => outputs.pop().unwrap(),
                 _ => Value::Object(frame.array(outputs).expect("pipeline values")),
             };
-            if let Err(e) = store(ast, &mut scopes, &mut frame, targets, value) {
-                if e.stream_record().is_none() {
-                    return Err(e);
-                }
-                if emit(&frame, Event::Error(e)).is_break() {
-                    return Ok(ControlFlow::Break(()));
-                }
+            if let Err(e) = store(ast, &mut scopes, &mut frame, targets, value)
+                && let Some(event) = commands::runtime_error(&scopes, &frame, e)?
+                && emit(&frame, event).is_break()
+            {
+                return Ok(ControlFlow::Break(()));
             }
             continue;
         }
@@ -862,8 +945,9 @@ pub fn execute(
                     begin: None,
                     function: None,
                     assignment: None,
-                    deferred_error: None,
+                    deferred_event: None,
                     variables: HashMap::new(),
+                    references: Default::default(),
                     functions: HashMap::new(),
                     caller: Some(top),
                     shared: Some(scope.shared.unwrap_or(top)),
@@ -876,8 +960,8 @@ pub fn execute(
                     if top != 0 {
                         scope.process = None;
                     }
-                    scope.variables.insert("_".into(), value.clone());
-                    scope.variables.insert("PSITEM".into(), value);
+                    set_variable(scope, &mut frame, "_".into(), value.clone());
+                    set_variable(scope, &mut frame, "PSITEM".into(), value);
                 }
                 scopes.push(consumer);
                 continue;
@@ -892,8 +976,10 @@ pub fn execute(
         let event = match step(ast, &mut scopes, &mut frame, id) {
             Ok(None) => continue,
             Ok(Some(e)) => e,
-            Err(e) if e.stream_record().is_some() => Event::Error(e),
-            Err(e) => return Err(e),
+            Err(e) => match commands::runtime_error(&scopes, &frame, e)? {
+                Some(event) => event,
+                None => continue,
+            },
         };
         if emit(&frame, event).is_break() {
             return Ok(ControlFlow::Break(()));

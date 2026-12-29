@@ -1,6 +1,13 @@
 #![doc = include_str!("../README.md")]
 
+mod adapted;
 mod array;
+pub use adapted::CursorKind;
+pub use adapted::Enumerator;
+pub use adapted::Reference;
+pub use adapted::SerializationInfo;
+mod collections;
+pub use collections::List;
 mod lowercase;
 
 /// Unicode simple invariant lowercasing from the same ICU release as identifier lookup.
@@ -45,6 +52,14 @@ pub type Output = Option<Value>;
 pub enum Value {
     /// An assignment whose pipeline emitted no success records.
     AutomationNull,
+    StreamingContext(i32),
+    FormatterConverter,
+    TypeCode(u8),
+    DateTime(i64),
+    Rune(char),
+    Culture(Rc<str>),
+    Enum(&'static str, i32),
+    Comparer(&'static str),
     Null,
     Boolean(bool),
     Byte(u8),
@@ -64,6 +79,8 @@ pub enum Value {
     /// CLR type name, including the namespace and array rank if applicable.
     Type(Rc<str>),
     String(Rc<str>),
+    /// CLR strings that contain unpaired UTF-16 surrogates.
+    Utf16(Rc<[u16]>),
     Object(Handle),
 }
 
@@ -98,7 +115,7 @@ impl Decimal {
     }
 
     // Decimal.Equals ignores trailing zeros and the sign of zero.
-    fn normalized(self) -> (bool, u128, u8) {
+    pub fn normalized(self) -> (bool, u128, u8) {
         let mut magnitude = self.magnitude();
         let mut scale = self.scale;
         while scale > 0 && magnitude.is_multiple_of(10) {
@@ -163,6 +180,8 @@ pub enum Error {
     InvalidElementType,
     ExpectedDictionary,
     NullKey,
+    ReadOnly,
+    InvalidRange,
     IndexOutOfBounds,
 }
 
@@ -170,9 +189,13 @@ pub enum Error {
 #[derive(Debug)]
 pub enum Object {
     Array(Array),
+    Reference(Box<Reference>),
+    Enumerator(Box<Enumerator>),
+    SerializationInfo(Box<SerializationInfo>),
     Dictionary(Dictionary),
     Member(Box<BoundMember>),
     View(DictionaryView),
+    List(Box<List>),
     Entry(Box<(Value, Value)>),
     StringCollection(Vec<Value>),
 }
@@ -212,58 +235,53 @@ pub enum Order {
     Unordered,
 }
 
-/// String keys retain the first spelling. Only ordered dictionaries guarantee
-/// insertion order. Both use a small linear table for now.
+/// Hashtable keeps the first key spelling. OrderedDictionary updates its
+/// ordered entry in place, retaining the original key in the lookup table.
+/// Both use linear lookup. Only ordered dictionaries guarantee insertion order.
 #[derive(Debug)]
 pub struct Dictionary {
-    order: Order,
     entries: Vec<(Value, Value)>,
+    version: u32,
+    hash_size: u32,
+    ordered: Option<Box<collections::Ordered>>,
 }
 
 impl Dictionary {
     pub fn order(&self) -> Order {
-        self.order
+        if self.ordered.is_some() {
+            Order::Ordered
+        } else {
+            Order::Unordered
+        }
     }
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = (&Value, &Value)> {
         self.entries.iter().map(|(key, value)| (key, value))
     }
 
-    fn string_position(&self, key: &str) -> Option<usize> {
-        self.entries.iter().position(|(name, _)| {
-            let Value::String(name) = name else {
-                return false;
-            };
-            if name.is_ascii() && key.is_ascii() {
-                name.eq_ignore_ascii_case(key)
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.lookup().iter().find_map(|(name, value)| {
+            if let Value::String(name) = name
+                && collections::same_name(name, key)
+            {
+                Some(value)
             } else {
-                name.chars()
-                    .map(ordinal_uppercase)
-                    .eq(key.chars().map(ordinal_uppercase))
+                None
             }
         })
     }
 
-    fn position(&self, key: &Value) -> Option<usize> {
-        if let Value::String(s) = key {
-            return self.string_position(s);
-        }
-        self.entries
-            .iter()
-            .position(|(name, _)| name.clr_equals(key))
-    }
-
-    pub fn get(&self, key: &str) -> Option<&Value> {
-        self.string_position(key).map(|i| &self.entries[i].1)
-    }
-
     pub fn get_key(&self, key: &Value) -> Option<&Value> {
-        self.position(key).map(|i| &self.entries[i].1)
+        self.lookup()
+            .iter()
+            .find(|(k, _)| collections::same_key(k, key))
+            .map(|(_, v)| v)
     }
 }
 
 struct Slot {
     generation: u64,
+    version: u64,
     host: Weak<()>,
     object: Object,
 }
@@ -278,6 +296,9 @@ pub struct Session {
     marked: Vec<bool>,
     // Weak identities only. Sweep removes cached views before slot reuse.
     views: std::collections::HashMap<(Handle, ViewKind), Handle>,
+    // A boxed DictionaryEntry does not keep its containing ArrayList alive.
+    // The same box can appear in more than one ordered dictionary.
+    entry_owners: std::collections::HashMap<Handle, Vec<Handle>>,
 }
 
 impl Session {
@@ -304,7 +325,13 @@ impl Session {
     }
 
     pub fn inspect(&self, handle: Handle) -> Result<&Object, Error> {
-        Ok(&self.slot(handle)?.object)
+        let object = &self.slot(handle)?.object;
+        if let Object::Dictionary(d) = object
+            && let Some(base) = d.backing()
+        {
+            return Ok(&self.slot(base)?.object);
+        }
+        Ok(object)
     }
 
     fn validate(&self, value: &Value) -> Result<(), Error> {
@@ -351,10 +378,29 @@ impl Session {
                         visit(&mut self.work, value);
                     }
                 }
+                Object::List(list) => list.trace(|v| visit(&mut self.work, v)),
                 Object::Dictionary(map) => {
-                    for (key, value) in map.entries() {
+                    if let Some(base) = map.backing() {
+                        visit(&mut self.work, &Value::Object(base));
+                    }
+                    for h in map.boxed_entries() {
+                        visit(&mut self.work, &Value::Object(h));
+                    }
+                    for (key, value) in map.trace_pairs() {
                         visit(&mut self.work, key);
                         visit(&mut self.work, value);
+                    }
+                }
+                Object::Reference(cell) => visit(&mut self.work, &cell.value),
+                Object::Enumerator(e) => {
+                    visit(&mut self.work, &e.source);
+                    if let Some(value) = &e.current {
+                        visit(&mut self.work, value);
+                    }
+                }
+                Object::SerializationInfo(info) => {
+                    for (_, v) in &info.fields {
+                        visit(&mut self.work, v);
                     }
                 }
                 Object::StringCollection(_) => {} // only stores strings
@@ -367,6 +413,10 @@ impl Session {
             }
         }
         self.views.retain(|_, h| self.marked[h.index]);
+        self.entry_owners.retain(|entry, owners| {
+            owners.retain(|owner| self.marked[owner.index]);
+            self.marked[entry.index] && !owners.is_empty()
+        });
         for (index, entry) in self.slots.iter_mut().enumerate() {
             if !self.marked[index] && entry.take().is_some() {
                 self.free.push(index);
@@ -396,6 +446,7 @@ impl Frame<'_> {
             .expect("object identities exhausted");
         let slot = Some(Slot {
             generation,
+            version: 0,
             host: Weak::new(),
             object,
         });
@@ -411,8 +462,10 @@ impl Frame<'_> {
 
     pub fn dictionary(&mut self, order: Order) -> Handle {
         self.allocate(Object::Dictionary(Dictionary {
-            order,
             entries: Vec::new(),
+            version: 0,
+            hash_size: 3,
+            ordered: (order == Order::Ordered).then(Box::default),
         }))
     }
 
@@ -426,8 +479,12 @@ impl Frame<'_> {
     }
 
     fn strings(&mut self, h: Handle) -> Result<&mut Vec<Value>, Error> {
-        match &mut self.slot_mut(h)?.object {
-            Object::StringCollection(items) => Ok(items),
+        let slot = self.slot_mut(h)?;
+        match &mut slot.object {
+            Object::StringCollection(items) => {
+                slot.version = slot.version.wrapping_add(1);
+                Ok(items)
+            }
             _ => Err(Error::InvalidElementType),
         }
     }
@@ -469,6 +526,7 @@ impl Frame<'_> {
     }
 
     pub fn view(&mut self, dictionary: Handle, kind: ViewKind) -> Result<Handle, Error> {
+        let dictionary = self.map_owner(dictionary)?;
         let Object::Dictionary(d) = self.inspect(dictionary)? else {
             return Err(Error::ExpectedDictionary);
         };
@@ -520,15 +578,7 @@ impl Frame<'_> {
         }
         self.session.validate(&key)?;
         self.session.validate(&value)?;
-        let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
-            return Err(Error::ExpectedDictionary);
-        };
-        if let Some(i) = dict.position(&key) {
-            dict.entries[i].1 = value;
-        } else {
-            dict.entries.push((key, value));
-        }
-        Ok(())
+        self.mutable_map(map)?.put(key, value)
     }
 
     pub fn remove(&mut self, map: Handle, key: &str) -> Result<(), Error> {
@@ -537,20 +587,12 @@ impl Frame<'_> {
 
     pub fn remove_key(&mut self, map: Handle, key: &Value) -> Result<(), Error> {
         self.session.validate(key)?;
-        let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
-            return Err(Error::ExpectedDictionary);
-        };
-        if let Some(i) = dict.position(key) {
-            dict.entries.remove(i);
-        }
+        self.mutable_map(map)?.delete(key);
         Ok(())
     }
 
     pub fn clear(&mut self, map: Handle) -> Result<(), Error> {
-        let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
-            return Err(Error::ExpectedDictionary);
-        };
-        dict.entries.clear();
+        self.mutable_map(map)?.clear();
         Ok(())
     }
 

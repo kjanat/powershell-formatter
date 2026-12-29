@@ -64,3 +64,48 @@ fn view_and_nested_bound_members_trace_the_same_graph_iteratively() {
     assert_eq!(session.live_objects(), 0);
     assert_eq!(session.inspect(dict).unwrap_err(), Error::StaleHandle);
 }
+
+#[test]
+fn adapted_state_rejects_mismatched_and_stale_edges() {
+    use pwsh_runtime::CursorKind;
+    use pwsh_runtime::Enumerator;
+    use pwsh_runtime::Error;
+    use pwsh_runtime::Session;
+    use pwsh_runtime::Value;
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let a = frame.array(vec![Value::Null]).unwrap();
+    let mut state = Enumerator {
+        kind: CursorKind::Runes,
+        source: Value::Object(a),
+        version: 0,
+        start: 0,
+        next: 0,
+        end: 1,
+        finished: false,
+        current: None,
+    };
+    assert_eq!(
+        frame.enumerator(state.clone()),
+        Err(Error::InvalidElementType)
+    );
+    state.kind = CursorKind::Array;
+    state.end = usize::MAX;
+    assert_eq!(
+        frame.enumerator(state.clone()),
+        Err(Error::IndexOutOfBounds)
+    );
+    state.end = 1;
+    let e = frame.enumerator(state.clone()).unwrap();
+    let cell = frame.reference(Value::Object(e)).unwrap();
+    frame.replace(a, 0, Value::Object(cell)).unwrap();
+    frame.collect(&[Value::Object(e)]).unwrap();
+    assert_eq!(frame.live_objects(), 3);
+    frame.collect(&[]).unwrap();
+    assert_eq!(frame.live_objects(), 0);
+    assert_eq!(frame.enumerator(state), Err(Error::StaleHandle));
+    assert_eq!(
+        frame.reference(Value::Object(cell)),
+        Err(Error::StaleHandle)
+    );
+}

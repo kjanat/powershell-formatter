@@ -1,6 +1,15 @@
 //! Native adapted members. Reading a method creates a first-class value.
 //! Direct calls perform method lookup even if a dictionary key shadows it.
+mod auxiliary;
+mod buffers;
 mod catalog;
+mod collections;
+pub(super) mod cursors;
+mod scalars;
+mod strings;
+pub(super) mod types;
+use pwsh_runtime::CursorKind;
+
 mod invoke;
 pub(super) use invoke::invoke;
 
@@ -17,8 +26,28 @@ use pwsh_runtime::Order;
 use pwsh_runtime::Value;
 use pwsh_runtime::ViewKind;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Receiver {
+    CharCursor,
+    RuneCursor,
+    ArrayCursor,
+    HashCursor,
+    OrderedCursor,
+    ListCursor,
+    RangeCursor,
+    StringCursor,
+    Reference,
+    Serialization,
+    TypeCode,
+    DateTime,
+    Rune,
+    Culture,
+    Comparison,
+    Options,
+    Normalization,
+    Comparer,
+    Context,
+    Converter,
     Entry,
     Entries,
     Type,
@@ -50,7 +79,19 @@ enum Receiver {
 
 fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
     Some(match value {
-        Value::String(_) => Receiver::String,
+        Value::TypeCode(_) => Receiver::TypeCode,
+        Value::DateTime(_) => Receiver::DateTime,
+        Value::Rune(_) => Receiver::Rune,
+        Value::Culture(_) => Receiver::Culture,
+        Value::Comparer(_) => Receiver::Comparer,
+        Value::StreamingContext(_) => Receiver::Context,
+        Value::FormatterConverter => Receiver::Converter,
+        // Both enums expose the same CLR enum adapter and overload metadata.
+        Value::Enum("StringComparison" | crate::commands::ACTION_TYPE, _) => Receiver::Comparison,
+        Value::Enum("StringSplitOptions", _) => Receiver::Options,
+        Value::Enum("NormalizationForm", _) => Receiver::Normalization,
+        Value::Enum("System.Management.Automation.PSMemberTypes", _) => Receiver::MemberType,
+        Value::String(_) | Value::Utf16(_) => Receiver::String,
         Value::Type(_) => Receiver::Type,
         Value::Boolean(_) => Receiver::Boolean,
         Value::Int32(_) => Receiver::Int32,
@@ -73,6 +114,19 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
                 Order::Unordered => Receiver::Hashtable,
             },
             Object::Array(_) => Receiver::Array,
+            Object::List(_) => Receiver::Entries,
+            Object::Reference(_) => Receiver::Reference,
+            Object::SerializationInfo(_) => Receiver::Serialization,
+            Object::Enumerator(e) => match e.kind {
+                CursorKind::Array => Receiver::ArrayCursor,
+                CursorKind::Chars => Receiver::CharCursor,
+                CursorKind::Runes => Receiver::RuneCursor,
+                CursorKind::Hashtable => Receiver::HashCursor,
+                CursorKind::Ordered => Receiver::OrderedCursor,
+                CursorKind::List => Receiver::ListCursor,
+                CursorKind::ListRange => Receiver::RangeCursor,
+                CursorKind::Strings => Receiver::StringCursor,
+            },
             Object::Entry(_) => Receiver::Entry,
             Object::View(v) if v.kind == ViewKind::Entries => Receiver::Entries,
             Object::StringCollection(_) => Receiver::StringCollection,
@@ -158,19 +212,15 @@ fn size(count: usize, span: Span) -> Result<Value, Error> {
 }
 
 pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec<Value> {
+    if view.kind == ViewKind::Entries {
+        let h = frame
+            .view(view.dictionary, view.kind)
+            .expect("live dictionary");
+        return frame.list_items(h).expect("entries view");
+    }
     let Ok(Object::Dictionary(map)) = frame.inspect(view.dictionary) else {
         unreachable!("views trace their dictionary")
     };
-    if view.kind == ViewKind::Entries {
-        let pairs: Vec<_> = map
-            .entries()
-            .map(|(k, v)| (k.to_owned(), v.clone()))
-            .collect();
-        return pairs
-            .into_iter()
-            .map(|(k, v)| Value::Object(frame.entry(k, v).expect("live map entry")))
-            .collect();
-    }
     map.entries()
         .map(|(key, value)| match view.kind {
             ViewKind::Entries => unreachable!(),
@@ -191,7 +241,8 @@ fn dictionary_property(
     };
     Ok(Some(match key {
         "COUNT" => size(d.entries().count(), span)?,
-        "ISREADONLY" | "ISFIXEDSIZE" | "ISSYNCHRONIZED" => Value::Boolean(false),
+        "ISREADONLY" | "ISFIXEDSIZE" => Value::Boolean(frame.is_read_only(h)),
+        "ISSYNCHRONIZED" => Value::Boolean(false),
         "SYNCROOT" => Value::Object(h),
         "KEYS" | "VALUES" => {
             let kind = if key == "KEYS" {
@@ -219,6 +270,9 @@ fn property(
     span: Span,
 ) -> Result<Option<Value>, Error> {
     let unsupported = || Error::Unsupported(span);
+    if let Some(value) = auxiliary::property(receiver, folded) {
+        return Ok(Some(value));
+    }
     if let Value::Type(name) = receiver {
         let base = name.split("[[").next().unwrap();
         match folded {
@@ -245,7 +299,51 @@ fn property(
                     return Ok(Some(value));
                 }
             }
+            Object::Reference(v) if folded == "VALUE" => return Ok(Some(v.value.clone())),
+            Object::SerializationInfo(info) => match folded {
+                "MEMBERCOUNT" => return size(info.fields.len(), span).map(Some),
+                "OBJECTTYPE" => return Ok(Some(Value::Type(info.object_type.clone()))),
+                _ => {}
+            },
+            Object::Enumerator(e) => {
+                if let Some(v) = cursors::property(frame, &e.clone(), folded) {
+                    return Ok(Some(v));
+                }
+            }
+            Object::List(_)
+            | Object::View(DictionaryView {
+                kind: ViewKind::Entries,
+                ..
+            }) => match folded {
+                "CAPACITY" => {
+                    return size(
+                        frame
+                            .list_root(*h)
+                            .and_then(|root| frame.list_capacity(root))
+                            .map_err(|_| unsupported())?,
+                        span,
+                    )
+                    .map(Some);
+                }
+                "COUNT" => {
+                    return match frame.list_count(*h) {
+                        Ok(n) => size(n, span).map(Some),
+                        Err(_) => Ok(Some(Value::Null)),
+                    };
+                }
+                "ISREADONLY" | "ISFIXEDSIZE" | "ISSYNCHRONIZED" => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                "SYNCROOT" => {
+                    return Ok(Some(Value::Object(
+                        frame.list_root(*h).map_err(|_| unsupported())?,
+                    )));
+                }
+                _ => {}
+            },
+            Object::Reference(_) => {}
             Object::StringCollection(items) => match folded {
+                "SYNCROOT" => return Ok(Some(receiver.clone())),
                 "COUNT" => return size(items.len(), span).map(Some),
                 "ISFIXEDSIZE" | "ISREADONLY" | "ISSYNCHRONIZED" => {
                     return Ok(Some(Value::Boolean(false)));
@@ -314,18 +412,26 @@ fn property(
             }
         }
     }
-    if let Some(method) = resolve(frame, receiver, folded) {
+    if let Some(mut method) = resolve(frame, receiver, folded) {
+        method.receiver = frame
+            .copy_entry(method.receiver)
+            .map_err(|_| unsupported())?;
         return Ok(Some(Value::Object(
             frame.bind(method).map_err(|_| unsupported())?,
         )));
     }
     Ok(match (receiver, folded) {
         (Value::Null | Value::AutomationNull, "LENGTH" | "COUNT") => Some(Value::Int32(0)),
+        (Value::Utf16(text), "LENGTH") => Some(size(text.len(), span)?),
+        (Value::Decimal(d), "SCALE") => Some(Value::Byte(d.scale())),
         (Value::String(text), "LENGTH") => Some(size(text.encode_utf16().count(), span)?),
         (Value::Object(h), _)
             if matches!(
                 frame.inspect(*h),
-                Ok(Object::View(_) | Object::Array(_) | Object::StringCollection(_))
+                Ok(Object::List(_)
+                    | Object::View(_)
+                    | Object::Array(_)
+                    | Object::StringCollection(_))
             ) =>
         {
             None
@@ -364,7 +470,7 @@ pub(super) fn read(
         if !path.is_empty()
             && let Some(found) = property(frame, &value, key, &folded, span)?
         {
-            results.push(found);
+            results.extend(crate::expressions::enumerable(frame, found));
             continue;
         }
         let Value::Object(h) = value else { continue };
@@ -375,6 +481,7 @@ pub(super) fn read(
             Ok(Object::Array(a)) => a.to_vec(),
             Ok(Object::StringCollection(items)) => items.clone(),
             Ok(Object::View(v)) => enumerate_view(frame, *v),
+            Ok(Object::List(_)) => frame.list_items(h).map_err(|_| Error::Unsupported(span))?,
             _ => continue,
         };
         path.push(h);
@@ -391,7 +498,10 @@ pub(super) fn read(
 pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
     Ok(match value {
         Value::Object(h) => match frame.inspect(*h).map_err(|_| Error::Unsupported(span))? {
-            Object::StringCollection(_)=> format!("System.Collections.ObjectModel.Collection`1[[System.String{}]]",catalog::CORE),
+            Object::StringCollection(_) => format!(
+                "System.Collections.ObjectModel.Collection`1[[System.String{}]]",
+                catalog::CORE
+            ),
             Object::Array(a) => format!(
                 "System.{}[{}]",
                 a.element_type(),
@@ -401,27 +511,46 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 Order::Ordered => "System.Collections.Specialized.OrderedDictionary".to_owned(),
                 Order::Unordered => "System.Collections.Hashtable".to_owned(),
             },
-            Object::Entry(_)=>"System.Collections.DictionaryEntry".into(),
-            Object::View(v) if v.kind==ViewKind::Entries=>"System.Collections.ArrayList".into(),
-            Object::View(v) if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) => "System.Collections.Specialized.OrderedDictionary+OrderedDictionaryKeyValueCollection".to_owned(),
+            Object::List(l) if l.is_range() => "System.Collections.ArrayList+Range".into(),
+            Object::List(_) => "System.Collections.ArrayList".into(),
+            Object::Reference(r) => r
+                .type_name
+                .as_deref()
+                .unwrap_or("System.Management.Automation.PSReference")
+                .into(),
+            Object::SerializationInfo(_) => "System.Runtime.Serialization.SerializationInfo".into(),
+            Object::Enumerator(e) => cursors::type_name(e.kind),
+            Object::Entry(_) => "System.Collections.DictionaryEntry".into(),
+            Object::View(v) if v.kind == ViewKind::Entries => "System.Collections.ArrayList".into(),
+            Object::View(v) if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) => {
+                "System.Collections.Specialized.OrderedDictionary+OrderedDictionaryKeyValueCollection"
+                    .to_owned()
+            }
             Object::View(v) => match v.kind {
-                ViewKind::Entries=>unreachable!(),
+                ViewKind::Entries => unreachable!(),
                 ViewKind::Keys => "System.Collections.Hashtable+KeyCollection".to_owned(),
                 ViewKind::Values => "System.Collections.Hashtable+ValueCollection".to_owned(),
             },
             Object::Member(m) => match m.kind {
-                MemberKind::Method => method_type(frame,m,span)?,
+                MemberKind::Method => method_type(frame, m, span)?,
                 MemberKind::ParameterizedProperty => {
                     "System.Management.Automation.PSParameterizedProperty".to_owned()
                 }
             },
         },
+        Value::TypeCode(_) => "System.TypeCode".into(),
+        Value::DateTime(_) => "System.DateTime".into(),
+        Value::Rune(_) => "System.Text.Rune".into(),
+        Value::Culture(_) => "System.Globalization.CultureInfo".into(),
+        Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
+        Value::FormatterConverter => "System.Runtime.Serialization.FormatterConverter".into(),
+        Value::Comparer(n) => format!("System.{n}Comparer"),
+        Value::Enum("NormalizationForm", _) => "System.Text.NormalizationForm".into(),
+        Value::Enum(name, _) if name.starts_with("System.") => name.to_string(),
+        Value::Enum(name, _) => format!("System.{name}"),
         Value::MemberType(_) => "System.Management.Automation.PSMemberTypes".to_owned(),
         Value::Type(_) => "System.RuntimeType".to_owned(),
-        _ => format!(
-            "System.{}",
-            value.scalar_type().ok_or(Error::Unsupported(span))?
-        ),
+        _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
     })
 }
 
@@ -476,47 +605,25 @@ fn display_type(full: &str) -> String {
         .replace(",[", ",")
 }
 
-fn collection_call(
-    frame: &mut Frame<'_>,
-    h: Handle,
-    method: &str,
-    args: &[Value],
+#[cfg(test)]
+mod coverage;
+
+pub(super) fn reference_type(
+    frame: &Frame<'_>,
+    value: &Value,
     span: Span,
-) -> Result<Option<Value>, Error> {
-    let unsupported = || Error::Unsupported(span);
-    let Ok(Object::StringCollection(items)) = frame.inspect(h) else {
-        return Err(unsupported());
+) -> Result<std::rc::Rc<str>, Error> {
+    let ty = if matches!(value, Value::Null | Value::AutomationNull) {
+        "System.Management.Automation.LanguagePrimitives+Null".to_owned()
+    } else {
+        type_name(frame, value, span)?
     };
-    let position = |value: &Value| items.iter().position(|v| v == value);
-    let index = |i: i32| usize::try_from(i).map_err(|_| unsupported());
-    match (method, args) {
-        ("Add", [Value::String(s)]) => frame.insert_string(h, items.len(), s.to_string()),
-        ("Insert", [Value::Int32(i), Value::String(s)]) => {
-            frame.insert_string(h, index(*i)?, s.to_string())
-        }
-        ("set_Item", [Value::Int32(i), Value::String(s)]) => {
-            frame.replace_string(h, index(*i)?, s.to_string())
-        }
-        ("get_Item" | "Item", [Value::Int32(i)]) => {
-            return items
-                .get(index(*i)?)
-                .cloned()
-                .map(Some)
-                .ok_or_else(unsupported);
-        }
-        ("RemoveAt", [Value::Int32(i)]) => frame.remove_string(h, index(*i)?),
-        ("Clear", []) => frame.clear_strings(h),
-        ("Contains", [v]) => return Ok(Some(Value::Boolean(position(v).is_some()))),
-        ("IndexOf", [v]) => return Ok(Some(Value::Int32(position(v).map_or(-1, |i| i as i32)))),
-        ("Remove", [v]) => {
-            let at = position(v);
-            if let Some(i) = at {
-                frame.remove_string(h, i).map_err(|_| unsupported())?;
-            }
-            return Ok(Some(Value::Boolean(at.is_some())));
-        }
-        _ => return Err(unsupported()),
-    }
-    .map_err(|_| unsupported())?;
-    Ok(None)
+    let assembly = if ty.starts_with("System.Management.Automation.") {
+        catalog::AUTOMATION
+    } else if ty.starts_with("System.Collections.Specialized.") {
+        ", System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"
+    } else {
+        catalog::CORE
+    };
+    Ok(format!("System.Management.Automation.PSReference`1[[{ty}{assembly}]]").into())
 }

@@ -1,0 +1,405 @@
+use super::*;
+use icu_collator::Collator;
+use icu_collator::CollatorBorrowed;
+use icu_collator::options::CollatorOptions;
+use icu_collator::options::Strength;
+use icu_locale::Locale;
+use std::cmp::Ordering;
+use std::hash::BuildHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::hash::RandomState;
+use std::ops::Range;
+use std::sync::LazyLock;
+use unicode_normalization::char::canonical_combining_class;
+
+pub(crate) fn compare_strings(left: &str, right: &str, comparison: i32) -> Ordering {
+    Mode::new(comparison, None).compare(
+        &left.encode_utf16().collect::<Vec<_>>(),
+        &right.encode_utf16().collect::<Vec<_>>(),
+    )
+}
+
+enum Mode {
+    Ordinal,
+    Folded,
+    Culture(Box<CollatorBorrowed<'static>>),
+}
+
+fn fold(units: &[u16]) -> Vec<u16> {
+    let mut result = Vec::with_capacity(units.len());
+    for code in char::decode_utf16(units.iter().copied()) {
+        match code {
+            Ok(c) => result
+                .extend_from_slice(pwsh_runtime::ordinal_uppercase(c).encode_utf16(&mut [0; 2])),
+            Err(e) => result.push(e.unpaired_surrogate()),
+        }
+    }
+    result
+}
+
+impl Mode {
+    fn new(comparison: i32, culture: Option<&str>) -> Self {
+        if comparison == 4 {
+            return Self::Ordinal;
+        }
+        if comparison == 5 {
+            return Self::Folded;
+        }
+        let mut options = CollatorOptions::default();
+        options.strength = Some(if comparison & 1 == 1 {
+            Strength::Secondary
+        } else {
+            Strength::Tertiary
+        });
+        let locale = culture
+            .unwrap_or(if comparison < 2 { "en-US" } else { "und" })
+            .replace('_', "-")
+            .parse::<Locale>()
+            .unwrap_or(Locale::UNKNOWN);
+        let collator = Collator::try_new(locale.into(), options)
+            .expect("compiled ICU collation data includes root locale");
+        Self::Culture(Box::new(collator))
+    }
+
+    fn compare(&self, left: &[u16], right: &[u16]) -> Ordering {
+        match self {
+            Self::Ordinal => left.cmp(right),
+            Self::Folded => fold(left).cmp(&fold(right)),
+            Self::Culture(c) => c.compare_utf16(left, right).then_with(|| {
+                // CompareOptions.IgnoreCase retains kana and width distinctions
+                // which secondary-strength Unicode collation alone erases.
+                fn distinctions(units: &[u16]) -> impl Iterator<Item = (usize, u8)> + '_ {
+                    units.iter().enumerate().filter_map(|(i, &c)| match c {
+                        0x3000 | 0xff01..=0xff60 | 0xffe0..=0xffe6 => Some((i, 1)),
+                        0xff61..=0xffdc | 0xffe8..=0xffee => Some((i, 2)),
+                        0x30a1..=0x30fa | 0x30fd..=0x30ff => Some((i, 3)),
+                        _ => None,
+                    })
+                }
+                distinctions(left).cmp(distinctions(right))
+            }),
+        }
+    }
+
+    fn hash(&self, units: &[u16]) -> i32 {
+        // String hashes are stable within a process only.
+        static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let mut hash = SEED.build_hasher();
+        match self {
+            Self::Ordinal => units.hash(&mut hash),
+            Self::Folded => fold(units).hash(&mut hash),
+            Self::Culture(c) => {
+                let mut key = Vec::new();
+                let Ok(()) = c.write_sort_key_utf16_to(units, &mut key);
+                key.hash(&mut hash);
+            }
+        }
+        hash.finish() as i32
+    }
+
+    fn find(&self, text: &[u16], pattern: &[u16], reverse: bool) -> Result<Option<Range<usize>>> {
+        if self.compare(pattern, &[]).is_eq() {
+            let at = if reverse { text.len() } else { 0 };
+            return Ok(Some(at..at));
+        }
+        let mut found = None;
+        self.visit_matches(text, pattern, |range| {
+            found = Some(range);
+            Ok(reverse)
+        })?;
+        Ok(found)
+    }
+
+    // Visit overlapping UTF-16 ranges, preserving the original extent of
+    // composed and decomposed text. Returning false stops at the first hit.
+    fn visit_matches(
+        &self,
+        text: &[u16],
+        pattern: &[u16],
+        mut visit: impl FnMut(Range<usize>) -> Result<bool>,
+    ) -> Result<()> {
+        let mut fixed = |text: &[u16], query: &[u16]| {
+            for (i, candidate) in text.windows(query.len()).enumerate() {
+                if candidate == query && !visit(i..i + query.len())? {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        let collator = match self {
+            Self::Ordinal => return fixed(text, pattern),
+            Self::Folded => return fixed(&fold(text), &fold(pattern)),
+            Self::Culture(c) => c,
+        };
+        // Use decomposed base characters for candidate boundaries, retaining
+        // combining marks on their base and skipping ignorable characters.
+        // ICU checks the original slices for case, accents and locale rules.
+        let spans = |units: &[u16]| {
+            let mut list = Vec::new();
+            let mut pos = 0;
+            for code in char::decode_utf16(units.iter().copied()) {
+                let start = pos;
+                match code {
+                    Ok(c) => {
+                        pos += c.len_utf16();
+                        if canonical_combining_class(c) != 0
+                            && let Some((_, end, _)) = list.last_mut()
+                        {
+                            *end = pos;
+                            continue;
+                        }
+                        if !c.is_ascii_control() && c.is_ascii() {
+                            list.push((start, pos, 1));
+                            continue;
+                        }
+                        if collator.compare_utf16(&units[start..pos], &[]).is_eq() {
+                            continue;
+                        }
+                        let weight = std::iter::once(c)
+                            .nfkd()
+                            .filter(|c| canonical_combining_class(*c) == 0)
+                            .count()
+                            .max(1);
+                        list.push((start, pos, weight));
+                    }
+                    Err(_) => {
+                        pos += 1;
+                        list.push((start, pos, 1))
+                    }
+                }
+            }
+            list
+        };
+        let target: usize = spans(pattern).iter().map(|(_, _, weight)| weight).sum();
+        if target == 0 {
+            return Ok(());
+        }
+        let spans = spans(text);
+        let mut left = 0;
+        let mut total = 0;
+        for &(_, end, n) in &spans {
+            total += n;
+            while total > target {
+                total -= spans[left].2;
+                left += 1;
+            }
+            if total == target {
+                let first = spans[left].0;
+                if self.compare(&text[first..end], pattern).is_eq() && !visit(first..end)? {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Call<'_> {
+    fn mode(&self, frame: &mut Frame<'_>, at: usize, default: i32) -> Result<Mode> {
+        let trailing = &self.args[at..];
+        Ok(match trailing {
+            [] => Mode::new(default, None),
+            [_] => Mode::new(self.enumeration(at, "StringComparison")?, None),
+            [_, _] => Mode::new(
+                i32::from(self.boolean(frame, at)?),
+                Some(&self.culture(at + 1)?),
+            ),
+            _ => return Err(self.no_overload()),
+        })
+    }
+
+    pub(super) fn compare(&self, frame: &mut Frame<'_>) -> Result<Value> {
+        let text = self.text;
+        match self.method {
+            "CompareTo" => {
+                return Ok(Value::Int32(match &self.args[0] {
+                    Value::Null => 1,
+                    Value::String(_) | Value::Utf16(_) => {
+                        Mode::new(0, None).compare(text, &self.string_arg(frame, 0)?) as i32
+                    }
+                    _ => {
+                        return Err((self.exception)(
+                            "ArgumentException",
+                            "Object must be of type String.".into(),
+                        ));
+                    }
+                }));
+            }
+            "GetHashCode" => return Ok(Value::Int32(self.mode(frame, 0, 4)?.hash(self.text))),
+            "Equals" if self.args.len() == 1 => {
+                return Ok(Value::Boolean(
+                    matches!(&self.args[0], Value::String(_) | Value::Utf16(_))
+                        && self.string_arg(frame, 0)? == text,
+                ));
+            }
+            "Equals" => {
+                let rhs: Vec<_> = self.string_arg(frame, 0)?;
+                return Ok(Value::Boolean(
+                    self.mode(frame, 1, 4)?.compare(text, &rhs).is_eq(),
+                ));
+            }
+            "Replace" => return self.replace(frame, text),
+            _ => {}
+        }
+        let any = self.method.ends_with("Any");
+        let character = !matches!(
+            self.args[0],
+            Value::String(_) | Value::Utf16(_) | Value::Object(_)
+        ) && !(self.args.len() == 3
+            && matches!(self.method, "StartsWith" | "EndsWith"));
+        if character && !any && matches!(self.args[0], Value::Boolean(_)) {
+            return Err(self.ambiguous());
+        }
+        let query = if any {
+            if self.args[0] == Value::Null {
+                return Err((self.exception)(
+                    "ArgumentNullException",
+                    "Value cannot be null. (Parameter 'anyOf')".into(),
+                ));
+            }
+            self.char_array(frame, 0, "anyOf")?
+        } else if character && !matches!(self.args[0], Value::Rune(_)) {
+            vec![self.unit(&self.args[0], 0, "value")?]
+        } else {
+            self.string_arg(frame, 0)?
+        };
+        if matches!(self.method, "StartsWith" | "EndsWith" | "Contains") {
+            let default = if character || self.method == "Contains" {
+                4
+            } else {
+                0
+            };
+            let mode = self.mode(frame, 1, default)?;
+            let found = mode.find(text, &query, self.method == "EndsWith")?;
+            return Ok(Value::Boolean(match self.method {
+                "StartsWith" => found.is_some_and(|r| mode.compare(&text[..r.start], &[]).is_eq()),
+                "EndsWith" => found.is_some_and(|r| mode.compare(&text[r.end..], &[]).is_eq()),
+                _ => found.is_some(),
+            }));
+        }
+        let reverse = self.method.starts_with("Last");
+        let has_mode = !any
+            && (self.args.len() == 4
+                || matches!(self.args.last(), Some(Value::Enum("StringComparison", _)))
+                    && self.args.len() > 1);
+        let params = self.args.len() - usize::from(has_mode);
+        let start = if params >= 2 {
+            self.int(1, "startIndex")?
+        } else if reverse {
+            text.len() as i32 - 1
+        } else {
+            0
+        };
+        let count = if params >= 3 {
+            Some(self.int(2, "count")?)
+        } else {
+            None
+        };
+        let mode = self.mode(frame, params, if character || any { 4 } else { 0 })?;
+        let char_only = any || (character && !has_mode);
+        if reverse && char_only && text.is_empty() {
+            return Ok(Value::Int32(-1));
+        }
+        let range = self.search_range(text.len(), start, count, reverse, char_only)?;
+        let part = &text[range.clone()];
+        let pos = if any {
+            if reverse {
+                part.iter().rposition(|c| query.contains(c))
+            } else {
+                part.iter().position(|c| query.contains(c))
+            }
+        } else {
+            mode.find(part, &query, reverse)?.map(|r| r.start)
+        };
+        Ok(Value::Int32(pos.map_or(-1, |i| (range.start + i) as i32)))
+    }
+
+    fn search_range(
+        &self,
+        len: usize,
+        start: i32,
+        count: Option<i32>,
+        reverse: bool,
+        char_only: bool,
+    ) -> Result<Range<usize>> {
+        let bad_count = || {
+            self.range("Count must be positive and count must refer to a location within the string/array/collection. (Parameter 'count')")
+        };
+        if reverse {
+            if len == 0 && (-1..=0).contains(&start) {
+                return Ok(0..0);
+            }
+            if start < 0 || start as usize > len || (char_only && start as usize == len) {
+                return Err(self.range("Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'startIndex')"));
+            }
+            let end = start as usize + 1;
+            let n = count.map_or(end, |n| n as usize);
+            let from = end.checked_sub(n).ok_or_else(bad_count)?;
+            Ok(from.min(len)..end.min(len))
+        } else {
+            let from = start as usize;
+            if from > len {
+                return Err(self.range("Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')"));
+            }
+            let n = count.map_or(len - from, |n| n as usize);
+            if n > len - from {
+                return Err(bad_count());
+            }
+            Ok(from..from + n)
+        }
+    }
+
+    fn replace(&self, frame: &mut Frame<'_>, text: &[u16]) -> Result<Value> {
+        let (old, new) = match self.args {
+            [Value::Rune(a), Value::Rune(b)] => (
+                a.encode_utf16(&mut [0; 2]).to_vec(),
+                b.encode_utf16(&mut [0; 2]).to_vec(),
+            ),
+            [a, b]
+                if matches!(a, Value::Char(_) | Value::Null | Value::Boolean(_))
+                    || !(matches!(
+                        a,
+                        Value::String(_) | Value::Utf16(_) | Value::Rune(_) | Value::Object(_)
+                    ) || matches!(
+                        b,
+                        Value::String(_) | Value::Utf16(_) | Value::Object(_)
+                    )) =>
+            {
+                (
+                    vec![self.unit(a, 0, "oldChar")?],
+                    vec![self.unit(b, 1, "newChar")?],
+                )
+            }
+            _ => (self.string_arg(frame, 0)?, self.string_arg(frame, 1)?),
+        };
+        let mode = self.mode(frame, 2, 4)?;
+        if old.is_empty() {
+            return Err((self.exception)(
+                "ArgumentException",
+                "The value cannot be an empty string. (Parameter 'oldValue')".into(),
+            ));
+        }
+        let mut result = Vec::new();
+        let mut start = 0;
+        mode.visit_matches(text, &old, |found| {
+            if found.start < start {
+                return Ok(true);
+            }
+            if result
+                .len()
+                .saturating_add(found.start - start)
+                .saturating_add(new.len())
+                > data::MAX_ARRAY_ITEMS
+            {
+                return Err(Error::Unsupported(self.span));
+            }
+            result.extend_from_slice(&text[start..found.start]);
+            result.extend_from_slice(&new);
+            start = found.end;
+            Ok(true)
+        })?;
+        result.extend_from_slice(&text[start..]);
+        from_units(&result, self.span)
+    }
+}

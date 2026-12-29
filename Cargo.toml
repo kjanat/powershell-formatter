@@ -13,17 +13,20 @@ license      = "MIT"
 
 # One place per version; members reference these with `workspace = true`.
 [workspace.dependencies]
-bitflags           = "2"
-divan              = "0.1"
-dprint-core        = { version = "0.80", features = ["wasm"] }
-json-schema-sort   = { version = "0.1", default-features = false }
-num-bigint         = "0.5"
-num-traits         = "0.2"
-proptest           = "1"
-schemars           = "1"
-serde              = { version = "1", features = ["derive"] }
-serde_json         = "1"
-serde-wasm-bindgen = "0.6"
+bitflags              = "2"
+divan                 = "0.1"
+dprint-core           = { version = "0.80", features = ["wasm"] }
+icu_collator          = "2"
+icu_locale            = "2"
+json-schema-sort      = { version = "0.1", default-features = false }
+num-bigint            = "0.5"
+num-traits            = "0.2"
+proptest              = "1"
+schemars              = "1"
+serde                 = { version = "1", features = ["derive"] }
+serde_json            = "1"
+serde-wasm-bindgen    = "0.6"
+unicode-normalization = "0.1"
 
 # Pinned exactly: the wasm-bindgen-cli used by `make wasm-formatter`
 wasm-bindgen = "=0.2.131"

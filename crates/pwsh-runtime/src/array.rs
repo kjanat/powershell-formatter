@@ -148,7 +148,7 @@ impl Value {
             Self::Single(_) => "Single",
             Self::Double(_) => "Double",
             Self::Decimal(_) => "Decimal",
-            Self::String(_) => "String",
+            Self::String(_) | Self::Utf16(_) => "String",
             _ => return None,
         })
     }

@@ -56,7 +56,9 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   compare equal and NaNs compare equal. Null keys are invalid.
   String keys use single-character Unicode uppercase
   mappings without normalization, expansion or culture-specific collation.
-  Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Updates preserve the first spelling.
+  Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Unordered dictionaries preserve the original spelling.
+  In an ordered dictionary, assigning by key updates the spelling in the
+  ordered list. Assigning by integer position keeps it unchanged.
   Both forms use linear lookup. Only ordered dictionaries promise insertion order.
 
 ## Ownership and collection
@@ -105,7 +107,7 @@ control string `answer` allocated once (24 bytes).
 | Handle        |    16 |
 | Retained      |    32 |
 | Object        |    40 |
-| Optional slot |    56 |
+| Optional slot |    64 |
 
 Sizes exclude payload buffers and root tokens and depend on compiler and target.
 
@@ -117,12 +119,12 @@ fresh store per iteration.
 
 | Dead pairs | Arena median | Session median | Arena arrays kept | Session arrays kept |
 | ---------: | -----------: | -------------: | ----------------: | ------------------: |
-|          0 |      37.4 ns |         163 ns |                 2 |                   2 |
-|         64 |      3.68 µs |        8.01 µs |               130 |                   2 |
-|      1,024 |      66.4 µs |         150 µs |             2,050 |                   2 |
+|          0 |      39.1 ns |         194 ns |                 2 |                   2 |
+|         64 |      4.09 µs |        8.47 µs |               130 |                   2 |
+|      1,024 |      67.5 µs |         179 µs |             2,050 |                   2 |
 
 The arena was faster and had a lower peak allocation at 1,024 dead pairs
-(115 KB versus 281 KB). Session tracing lets a host keep an escaping graph
+(115 KB versus 313 KB). Session tracing lets a host keep an escaping graph
 and release the other payloads without copying objects or breaking aliases.
 Slot capacity remains available for reuse.
 
@@ -143,3 +145,11 @@ A bound method keeps its receiver alive through a traced edge. A host can
 retain a method after its script returns and call `pwsh_engine::invoke_bound`
 in the same session. Void calls return `None`. A returned null has its own
 retained value. Arguments from another session or stale slots are rejected.
+
+A variable passed by `[ref]` shares a traced cell with the caller. A retained
+reference can keep the value alive after the variable leaves scope. A cursor
+keeps its source and current item reachable. A range retains its parent list
+and checks its version before access. Ordered dictionary views share the
+backing list. A shallow list copy shares boxed entries, while assigning an
+entry to a variable copies its key and value. Removing a box from the last
+list releases that edge without invalidating a retained copy.

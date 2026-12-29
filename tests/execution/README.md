@@ -107,4 +107,25 @@ The [catalog generator](../../crates/pwsh-engine/generate-members.ps1) reads
 public member names, signatures and type metadata from PowerShell 7.7.1.
 Regenerate it explicitly with `pwsh -NoProfile -File crates/pwsh-engine/generate-members.ps1`
 and inspect the resulting Rust diff. Native calls dispatch to Rust handlers.
-An overload with no native implementation returns `Error::Unsupported`.
+
+The [catalog test](../../crates/pwsh-engine/src/members/coverage.rs) probes
+1,357 signatures across 46 receiver types, both directly and through
+`PSMethod.Invoke`. The count includes inherited interface signatures. Several
+signatures can select the same implementation. Each probe must return normally
+or produce a specific expected exception. A missing handler fails the test.
+Separate integration tests check values, mutations, aliasing and diagnostics.
+
+Direct calls can lend a typed array to a span parameter. For example,
+`(12).TryWriteBigEndian($bytes, [ref]$count)` writes into a sufficiently
+large byte array. A bound call passes arguments through `Object[]` and
+loses that conversion. See [PowerShell quirks](../../docs/powershell-quirks.md)
+for reflected methods that PowerShell cannot invoke and the policy for
+by-reference returns.
+
+The [culture generator](../../crates/pwsh-engine/generate-cultures.ps1)
+records numeric symbols, grouping, patterns and localized calendar names.
+Regenerate on Linux with ICU 72 installed using
+`DOTNET_ICU_VERSION_OVERRIDE=72 pwsh -NoProfile -File crates/pwsh-engine/generate-cultures.ps1`.
+Calendar arithmetic is Gregorian. String comparisons use ICU4X for linguistic
+ordering and the pinned case tables for ordinal comparisons. String hashes
+are seeded per process, so compare hash equality within one session.

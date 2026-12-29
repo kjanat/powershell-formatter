@@ -13,6 +13,24 @@ $receivers = [ordered]@{
 	View = @{}.Keys; OrderedView = ([ordered]@{}).Keys
 	Type = 'a'.GetType(); StringCollection = 'a'.ToUpper.OverloadDefinitions
 	Method = 'a'.ToUpper; Property = 'a'.Chars; MemberType = 'a'.ToUpper.MemberType
+	CharCursor = 'a'.GetEnumerator(); RuneCursor = 'a'.EnumerateRunes()
+	ArrayCursor = (1, 2).GetEnumerator(); HashCursor = @{}.GetEnumerator()
+	OrderedCursor = ([ordered]@{}).GetEnumerator()
+	ListCursor    = [Collections.ArrayList]::new().GetEnumerator()
+	RangeCursor   = [Collections.ArrayList]::new().GetEnumerator(0, 0)
+	StringCursor  = 'a'.ToString.OverloadDefinitions.GetEnumerator()
+	Reference     = [ref]1
+	Serialization = [Runtime.Serialization.SerializationInfo]::new([int], [Runtime.Serialization.FormatterConverter]::new())
+	TypeCode      = [TypeCode]::Int32
+	DateTime      = [datetime]::MinValue
+	Rune          = [Text.Rune]::new(97)
+	Culture       = [cultureinfo]::InvariantCulture
+	Comparison    = [StringComparison]::Ordinal
+	Options       = [StringSplitOptions]::None
+	Normalization = [Text.NormalizationForm]::FormC
+	Comparer      = [StringComparer]::Ordinal
+	Context       = [Runtime.Serialization.StreamingContext]::new(1)
+	Converter     = [Runtime.Serialization.FormatterConverter]::new()
 }
 # Share entries when both name and ordered overload lists match.
 $core = ', ' + [object].Assembly.FullName
@@ -23,6 +41,10 @@ foreach ($pair in $receivers.GetEnumerator()) {
 	$members = Get-Member -InputObject $value -Force -MemberType Method, ParameterizedProperty
 	foreach ($member in $members) {
 		$name = $member.Name
+		# Secondary return types expose their object identity, value rendering
+		# and the accessors needed to consume the result.
+		if ($pair.Key -in 'TypeCode', 'DateTime', 'Rune', 'Culture', 'Comparison', 'Options', 'Normalization', 'Comparer', 'Context', 'Converter' -and $name -notin 'ToString', 'GetType', 'Equals', 'GetHashCode') { continue }
+		if ($pair.Key -eq 'Serialization' -and $name -notin 'GetInt32', 'GetSingle', 'GetBoolean', 'GetValue', 'get_MemberCount', 'get_ObjectType', 'GetType', 'ToString', 'Equals', 'GetHashCode') { continue }
 		if ($pair.Key -eq 'Type' -and $name -notin 'Equals', 'GetType', 'ToString') { continue }
 		$full = $value.$name.GetType().FullName.Replace($core, '@C').Replace($automation, '@P')
 		$signatures = $value.$name.OverloadDefinitions
@@ -62,6 +84,14 @@ $source = @(
 	'        _ => return None,'
 	'    })'
 	'}'
+	''
+	'#[cfg(test)]'
+	'#[rustfmt::skip]'
+	'pub(super) const NAMES: &[&str] = &['
+	foreach ($name in ($groups.Values.Name | Sort-Object -Unique -Culture en-US)) {
+		'    "{0}",' -f $name.ToUpperInvariant()
+	}
+	'];'
 	''
 )
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'src/members/catalog.rs'), ($source -join "`n"))

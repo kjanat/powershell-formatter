@@ -86,6 +86,42 @@ if necessary. An existing floating-point value still converts from its
 binary representation. The [native regression](../crates/pwsh-engine/tests/data.rs)
 checks both paths. This example earns no execution matrix credit.
 
+## 5. Reflected methods and buffer arguments
+
+On Linux, PowerShell 7.7.1 advertises the `IBinaryInteger` overloads for
+`WriteBigEndian`. Passing a byte array fails even when the buffer is large
+enough. The direct `TryWriteBigEndian` call writes four bytes. Capturing that
+method and calling it through `Invoke` loses the array-to-span conversion.
+
+```powershell
+$n = 12
+$bytes = [byte[]]::new(4)
+$count = 0
+$n.WriteBigEndian.OverloadDefinitions
+$n.WriteBigEndian($bytes)                      # MethodCountCouldNotFindBest
+$n.TryWriteBigEndian($bytes, [ref]$count)      # True, count 4, bytes 0 0 0 12
+$n.TryWriteBigEndian.Invoke($bytes, [ref]$count) # MethodArgumentConversionInvalidCastArgument
+```
+
+These are observed binding rules. We preserve the errors and check that
+failed binding leaves both destinations untouched. The [buffer tests](../crates/pwsh-engine/tests/invocation.rs)
+also exercise character buffers and short destinations.
+
+## 6. Bound character references
+
+On Linux, `'a'.GetPinnableReference()` reports
+`System.InvalidOperationException` because the return type is `Char&`.
+With `'a'.GetPinnableReference.Invoke()` the observed character varied and
+could differ from the first character. We have no reliable expected value
+for that result in PowerShell 7.7.1.
+
+**We copy the first UTF-16 code unit for a bound call.** The empty string
+yields its zero terminator. This keeps the result valid after the receiver
+is collected. The [regression](../crates/pwsh-engine/tests/invocation.rs)
+also checks a supplementary character whose first unit is a high surrogate.
+Direct calls retain the reference-return diagnostic. This deliberate
+difference earns no exact parity credit.
+
 ## Maintaining the parser record
 
 Keep the raw SDK output unchanged. Record the exact upstream and native

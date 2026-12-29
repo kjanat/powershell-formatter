@@ -10,8 +10,11 @@ license.workspace      = true
 publish                = false
 
 [dependencies]
-pwsh-ast     = { path = "../pwsh-ast" }
-pwsh-runtime = { path = "../pwsh-runtime" }
+icu_collator.workspace          = true
+icu_locale.workspace            = true
+pwsh-ast                        = { path = "../pwsh-ast" }
+pwsh-runtime                    = { path = "../pwsh-runtime" }
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 serde.workspace      = true

@@ -58,7 +58,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Array | OrderedView, "CLEAR") => ("Clear", &[
             "void IList.Clear()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String | Hashtable | Array | Entries, "CLONE") => ("Clone", &[
+        (String | Hashtable | Array | Entries | CharCursor | ArrayCursor | HashCursor | ListCursor | RangeCursor, "CLONE") => ("Clone", &[
             "System.Object Clone()",
             "System.Object ICloneable.Clone()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
@@ -220,6 +220,13 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Entry, "DECONSTRUCT") => ("Deconstruct", &[
             "void Deconstruct([ref] System.Object key, [ref] System.Object value)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.VOID@P]]@C]]@P]]"),
+        (CharCursor | StringCursor, "DISPOSE") => ("Dispose", &[
+            "void Dispose()",
+            "void IDisposable.Dispose()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
+        (RuneCursor, "DISPOSE") => ("Dispose", &[
+            "void IDisposable.Dispose()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
         (String, "ENDSWITH") => ("EndsWith", &[
             "bool EndsWith(string value)",
             "bool EndsWith(string value, System.StringComparison comparisonType)",
@@ -232,9 +239,15 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (String, "ENUMERATERUNES") => ("EnumerateRunes", &[
             "System.Text.StringRuneEnumerator EnumerateRunes()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType, "EQUALS") => ("Equals", &[
+        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | Comparison | Options | Normalization | Context | Converter, "EQUALS") => ("Equals", &[
             "bool Equals(System.Object obj)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
+        (Rune, "EQUALS") => ("Equals", &[
+            "bool Equals(System.Object obj)",
+            "bool Equals(System.Text.Rune other)",
+            "bool Equals(System.Text.Rune other, System.StringComparison comparisonType)",
+            "bool IEquatable[Rune].Equals(System.Text.Rune other)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C]]@P]]"),
         (Boolean, "EQUALS") => ("Equals", &[
             "bool Equals(System.Object obj)",
             "bool Equals(bool obj)",
@@ -310,14 +323,33 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "bool Equals(System.Object obj)",
             "bool IStructuralEquatable.Equals(System.Object other, System.Collections.IEqualityComparer comparer)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Collections.IEqualityComparer@C],[System.Boolean@C]]@C]]@P]]"),
+        (Culture, "EQUALS") => ("Equals", &[
+            "bool Equals(System.Object value)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
+        (DateTime, "EQUALS") => ("Equals", &[
+            "bool Equals(System.Object value)",
+            "bool Equals(datetime value)",
+            "bool IEquatable[datetime].Equals(datetime other)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C],[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C]]@P]]@P]]"),
         (Decimal, "EQUALS") => ("Equals", &[
             "bool Equals(System.Object value)",
             "bool Equals(decimal value)",
             "bool IEquatable[decimal].Equals(decimal other)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C],[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C]]@P]]@P]]"),
+        (Comparer, "EQUALS") => ("Equals", &[
+            "bool Equals(string x, string y)",
+            "bool Equals(System.Object obj)",
+            "bool Equals(System.Object x, System.Object y)",
+            "bool IEqualityComparer.Equals(System.Object x, System.Object y)",
+            "bool IEqualityComparer[string].Equals(string x, string y)",
+            "bool IAlternateEqualityComparer[ReadOnlySpan[char],string].Equals(System.ReadOnlySpan[char] alternate, string other)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C],[System.Boolean@C]]@C]]@P]]@P]]@P]]"),
         (Array, "GET") => ("Get", &[
             "System.Object Get(int )",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]"),
+        (Serialization, "GETBOOLEAN") => ("GetBoolean", &[
+            "bool GetBoolean(string name)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Boolean@C]]@C]]@P]]"),
         (Byte, "GETBYTECOUNT") => ("GetByteCount", &[
             "int IBinaryInteger[byte].GetByteCount()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
@@ -378,6 +410,11 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (OrderedView, "GETENUMERATOR") => ("GetEnumerator", &[
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]"),
+        (RuneCursor, "GETENUMERATOR") => ("GetEnumerator", &[
+            "System.Text.StringRuneEnumerator GetEnumerator()",
+            "System.Collections.Generic.IEnumerator[System.Text.Rune] IEnumerable[Rune].GetEnumerator()",
+            "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.Text.Rune@C]]@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]"),
         (Decimal, "GETEXPONENTBYTECOUNT") => ("GetExponentByteCount", &[
             "int IFloatingPoint[decimal].GetExponentByteCount()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
@@ -396,7 +433,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Single, "GETEXPONENTSHORTESTBITLENGTH") => ("GetExponentShortestBitLength", &[
             "int IFloatingPoint[float].GetExponentShortestBitLength()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType, "GETHASHCODE") => ("GetHashCode", &[
+        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | DateTime | Rune | Culture | Comparison | Options | Normalization | Context | Converter, "GETHASHCODE") => ("GetHashCode", &[
             "int GetHashCode()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
         (String, "GETHASHCODE") => ("GetHashCode", &[
@@ -407,6 +444,17 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "int GetHashCode()",
             "int IStructuralEquatable.GetHashCode(System.Collections.IEqualityComparer comparer)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Collections.IEqualityComparer@C],[System.Int32@C]]@C]]@P]]"),
+        (Comparer, "GETHASHCODE") => ("GetHashCode", &[
+            "int GetHashCode(string obj)",
+            "int GetHashCode()",
+            "int GetHashCode(System.Object obj)",
+            "int IEqualityComparer.GetHashCode(System.Object obj)",
+            "int IEqualityComparer[string].GetHashCode(string obj)",
+            "int IAlternateEqualityComparer[ReadOnlySpan[char],string].GetHashCode(System.ReadOnlySpan[char] alternate)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.Int32@C]]@C]]@P]]@P]]@P]]"),
+        (Serialization, "GETINT32") => ("GetInt32", &[
+            "int GetInt32(string name)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Int32@C]]@C]]@P]]"),
         (Array, "GETLENGTH") => ("GetLength", &[
             "int GetLength(int dimension)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]"),
@@ -474,6 +522,9 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Single, "GETSIGNIFICANDBYTECOUNT") => ("GetSignificandByteCount", &[
             "int IFloatingPoint[float].GetSignificandByteCount()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
+        (Serialization, "GETSINGLE") => ("GetSingle", &[
+            "float GetSingle(string name)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Single@C]]@C]]@P]]"),
         (_, "GETTYPE") => ("GetType", &[
             "type GetType()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]"),
@@ -494,6 +545,9 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "System.Object GetValue(long index1, long index2, long index3)",
             "System.Object GetValue(Params long[] indices)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`2[[System.Int32[]@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`4[[System.Int32@C],[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int64@C],[System.Object@C]]@C],[System.Func`3[[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`4[[System.Int64@C],[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`2[[System.Int64[]@C],[System.Object@C]]@C]]@P]]"),
+        (Serialization, "GETVALUE") => ("GetValue", &[
+            "System.Object GetValue(string name, type type)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.String@C],[System.Type@C],[System.Object@C]]@C]]@P]]"),
         (Entries, "GET_CAPACITY") => ("get_Capacity", &[
             "int get_Capacity()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
@@ -513,6 +567,29 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "int ICollection.get_Count()",
             "int IReadOnlyCollection[string].get_Count()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C]]@P]]"),
+        (ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "GET_CURRENT") => ("get_Current", &[
+            "System.Object get_Current()",
+            "System.Object IEnumerator.get_Current()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
+        (RuneCursor, "GET_CURRENT") => ("get_Current", &[
+            "System.Text.Rune get_Current()",
+            "System.Text.Rune IEnumerator[Rune].get_Current()",
+            "System.Object IEnumerator.get_Current()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]"),
+        (CharCursor, "GET_CURRENT") => ("get_Current", &[
+            "char get_Current()",
+            "System.Object IEnumerator.get_Current()",
+            "char IEnumerator[char].get_Current()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Char@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Char@C]]@C]]@P]]@P]]"),
+        (StringCursor, "GET_CURRENT") => ("get_Current", &[
+            "string get_Current()",
+            "string IEnumerator[string].get_Current()",
+            "System.Object IEnumerator.get_Current()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]"),
+        (HashCursor | OrderedCursor, "GET_ENTRY") => ("get_Entry", &[
+            "System.Collections.DictionaryEntry get_Entry()",
+            "System.Collections.DictionaryEntry IDictionaryEnumerator.get_Entry()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.DictionaryEntry@C]]@C],[System.Func`1[[System.Collections.DictionaryEntry@C]]@C]]@P]]"),
         (Ordered, "GET_ISFIXEDSIZE") => ("get_IsFixedSize", &[
             "bool IDictionary.get_IsFixedSize()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
@@ -584,6 +661,10 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Entry, "GET_KEY") => ("get_Key", &[
             "System.Object get_Key()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]"),
+        (HashCursor | OrderedCursor, "GET_KEY") => ("get_Key", &[
+            "System.Object get_Key()",
+            "System.Object IDictionaryEnumerator.get_Key()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
         (Hashtable | Ordered, "GET_KEYS") => ("get_Keys", &[
             "System.Collections.ICollection get_Keys()",
             "System.Collections.ICollection IDictionary.get_Keys()",
@@ -594,12 +675,18 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Array, "GET_LONGLENGTH") => ("get_LongLength", &[
             "long get_LongLength()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int64@C]]@C]]@P]]"),
+        (Serialization, "GET_MEMBERCOUNT") => ("get_MemberCount", &[
+            "int get_MemberCount()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
         (Method | Property, "GET_MEMBERTYPE") => ("get_MemberType", &[
             "System.Management.Automation.PSMemberTypes get_MemberType()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSMemberTypes@P]]@C]]@P]]"),
         (Method | Property, "GET_NAME") => ("get_Name", &[
             "string get_Name()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
+        (Serialization, "GET_OBJECTTYPE") => ("get_ObjectType", &[
+            "type get_ObjectType()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]"),
         (Method | Property, "GET_OVERLOADDEFINITIONS") => ("get_OverloadDefinitions", &[
             "System.Collections.ObjectModel.Collection[string] get_OverloadDefinitions()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.ObjectModel.Collection`1[[System.String@C]]@C]]@C]]@P]]"),
@@ -619,9 +706,13 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Method | Property, "GET_TYPENAMEOFVALUE") => ("get_TypeNameOfValue", &[
             "string get_TypeNameOfValue()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (Entry | Method | Property, "GET_VALUE") => ("get_Value", &[
+        (Entry | Method | Property | Reference, "GET_VALUE") => ("get_Value", &[
             "System.Object get_Value()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]"),
+        (HashCursor | OrderedCursor, "GET_VALUE") => ("get_Value", &[
+            "System.Object get_Value()",
+            "System.Object IDictionaryEnumerator.get_Value()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
         (Hashtable | Ordered, "GET_VALUES") => ("get_Values", &[
             "System.Collections.ICollection get_Values()",
             "System.Collections.ICollection IDictionary.get_Values()",
@@ -749,6 +840,10 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "int LastIndexOfAny(char[] anyOf, int startIndex)",
             "int LastIndexOfAny(char[] anyOf, int startIndex, int count)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]"),
+        (CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor, "MOVENEXT") => ("MoveNext", &[
+            "bool MoveNext()",
+            "bool IEnumerator.MoveNext()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
         (String, "NORMALIZE") => ("Normalize", &[
             "string Normalize()",
             "string Normalize(System.Text.NormalizationForm normalizationForm)",
@@ -818,6 +913,13 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "string ReplaceLineEndings()",
             "string ReplaceLineEndings(string replacementText)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C]]@P]]"),
+        (RuneCursor | StringCursor, "RESET") => ("Reset", &[
+            "void IEnumerator.Reset()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
+        (CharCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "RESET") => ("Reset", &[
+            "void Reset()",
+            "void IEnumerator.Reset()",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
         (Entries, "REVERSE") => ("Reverse", &[
             "void Reverse()",
             "void Reverse(int index, int count)",
@@ -866,7 +968,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Entry, "SET_KEY") => ("set_Key", &[
             "void set_Key(System.Object value)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entry | Method | Property, "SET_VALUE") => ("set_Value", &[
+        (Entry | Method | Property | Reference, "SET_VALUE") => ("set_Value", &[
             "void set_Value(System.Object value)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
         (Entries, "SORT") => ("Sort", &[
@@ -953,9 +1055,13 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSINGLE") => ("ToSingle", &[
             "float IConvertible.ToSingle(System.IFormatProvider provider)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Single@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property, "TOSTRING") => ("ToString", &[
+        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | Culture | Comparer | Context, "TOSTRING") => ("ToString", &[
             "string ToString()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
+        (Rune, "TOSTRING") => ("ToString", &[
+            "string ToString()",
+            "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]"),
         (String | Boolean, "TOSTRING") => ("ToString", &[
             "string ToString()",
             "string ToString(System.IFormatProvider provider)",
@@ -983,7 +1089,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "string IConvertible.ToString(System.IFormatProvider provider)",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]"),
-        (Decimal | MemberType, "TOSTRING") => ("ToString", &[
+        (Decimal | MemberType | TypeCode | DateTime | Comparison | Options | Normalization, "TOSTRING") => ("ToString", &[
             "string ToString()",
             "string ToString(string format)",
             "string ToString(System.IFormatProvider provider)",
@@ -991,6 +1097,11 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]"),
+        (Converter, "TOSTRING") => ("ToString", &[
+            "string ToString(System.Object value)",
+            "string ToString()",
+            "string IFormatterConverter.ToString(System.Object value)",
+        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Object@C],[System.String@C]]@C]]@P]]@P]]"),
         (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOTYPE") => ("ToType", &[
             "System.Object IConvertible.ToType(type conversionType, System.IFormatProvider provider)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Type@C],[System.IFormatProvider@C],[System.Object@C]]@C]]@P]]"),
@@ -1299,3 +1410,153 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[rustfmt::skip]
+pub(super) const NAMES: &[&str] = &[
+    "ADD",
+    "ADDRANGE",
+    "ADDRESS",
+    "ASREADONLY",
+    "BINARYSEARCH",
+    "CHARS",
+    "CLEAR",
+    "CLONE",
+    "COMPARETO",
+    "CONTAINS",
+    "CONTAINSKEY",
+    "CONTAINSVALUE",
+    "COPY",
+    "COPYTO",
+    "DECONSTRUCT",
+    "DISPOSE",
+    "ENDSWITH",
+    "ENUMERATERUNES",
+    "EQUALS",
+    "GET",
+    "GET_CAPACITY",
+    "GET_CHARS",
+    "GET_COUNT",
+    "GET_CURRENT",
+    "GET_ENTRY",
+    "GET_ISFIXEDSIZE",
+    "GET_ISGETTABLE",
+    "GET_ISINSTANCE",
+    "GET_ISREADONLY",
+    "GET_ISSETTABLE",
+    "GET_ISSYNCHRONIZED",
+    "GET_ITEM",
+    "GET_KEY",
+    "GET_KEYS",
+    "GET_LENGTH",
+    "GET_LONGLENGTH",
+    "GET_MEMBERCOUNT",
+    "GET_MEMBERTYPE",
+    "GET_NAME",
+    "GET_OBJECTTYPE",
+    "GET_OVERLOADDEFINITIONS",
+    "GET_RANK",
+    "GET_SCALE",
+    "GET_SYNCROOT",
+    "GET_TYPENAMEOFVALUE",
+    "GET_VALUE",
+    "GET_VALUES",
+    "GETBOOLEAN",
+    "GETBYTECOUNT",
+    "GETENUMERATOR",
+    "GETEXPONENTBYTECOUNT",
+    "GETEXPONENTSHORTESTBITLENGTH",
+    "GETHASHCODE",
+    "GETINT32",
+    "GETLENGTH",
+    "GETLONGLENGTH",
+    "GETLOWERBOUND",
+    "GETOBJECTDATA",
+    "GETPINNABLEREFERENCE",
+    "GETRANGE",
+    "GETSHORTESTBITLENGTH",
+    "GETSIGNIFICANDBITLENGTH",
+    "GETSIGNIFICANDBYTECOUNT",
+    "GETSINGLE",
+    "GETTYPE",
+    "GETTYPECODE",
+    "GETUPPERBOUND",
+    "GETVALUE",
+    "HASFLAG",
+    "INDEXOF",
+    "INDEXOFANY",
+    "INITIALIZE",
+    "INSERT",
+    "INSERTRANGE",
+    "INVOKE",
+    "INVOKESET",
+    "ISNORMALIZED",
+    "ITEM",
+    "LASTINDEXOF",
+    "LASTINDEXOFANY",
+    "MOVENEXT",
+    "NORMALIZE",
+    "ONDESERIALIZATION",
+    "PADLEFT",
+    "PADRIGHT",
+    "REMOVE",
+    "REMOVEAT",
+    "REMOVERANGE",
+    "REPLACE",
+    "REPLACELINEENDINGS",
+    "RESET",
+    "REVERSE",
+    "SET",
+    "SET_CAPACITY",
+    "SET_ITEM",
+    "SET_KEY",
+    "SET_VALUE",
+    "SETRANGE",
+    "SETVALUE",
+    "SORT",
+    "SPLIT",
+    "STARTSWITH",
+    "SUBSTRING",
+    "TOARRAY",
+    "TOBOOLEAN",
+    "TOBYTE",
+    "TOCHAR",
+    "TOCHARARRAY",
+    "TODATETIME",
+    "TODECIMAL",
+    "TODOUBLE",
+    "TOINT16",
+    "TOINT32",
+    "TOINT64",
+    "TOLOWER",
+    "TOLOWERINVARIANT",
+    "TOLOWERORDINAL",
+    "TOSBYTE",
+    "TOSINGLE",
+    "TOSTRING",
+    "TOTYPE",
+    "TOUINT16",
+    "TOUINT32",
+    "TOUINT64",
+    "TOUPPER",
+    "TOUPPERINVARIANT",
+    "TOUPPERORDINAL",
+    "TRIM",
+    "TRIMEND",
+    "TRIMSTART",
+    "TRIMTOSIZE",
+    "TRYCOPYTO",
+    "TRYFORMAT",
+    "TRYWRITEBIGENDIAN",
+    "TRYWRITEEXPONENTBIGENDIAN",
+    "TRYWRITEEXPONENTLITTLEENDIAN",
+    "TRYWRITELITTLEENDIAN",
+    "TRYWRITESIGNIFICANDBIGENDIAN",
+    "TRYWRITESIGNIFICANDLITTLEENDIAN",
+    "WRITEBIGENDIAN",
+    "WRITEEXPONENTBIGENDIAN",
+    "WRITEEXPONENTLITTLEENDIAN",
+    "WRITELITTLEENDIAN",
+    "WRITESIGNIFICANDBIGENDIAN",
+    "WRITESIGNIFICANDLITTLEENDIAN",
+];

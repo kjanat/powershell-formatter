@@ -3,7 +3,7 @@ use crate::data;
 use pwsh_runtime::Output;
 
 // Fixed parameters, optional parameters, and a final ParamArray all participate
-// in overload selection, even for methods without an execution handler yet.
+// in overload selection, including the synthesized array accessors.
 fn accepts_count(frame: &Frame<'_>, method: &BoundMember, count: usize) -> bool {
     if matches!(method.name, "Get" | "Set" | "Address")
         && let Value::Object(h) = method.receiver
@@ -37,15 +37,15 @@ fn accepts_count(frame: &Frame<'_>, method: &BoundMember, count: usize) -> bool 
     })
 }
 
-fn count_error(name: &str, count: usize) -> String {
+pub(super) fn count_error(name: &str, count: usize) -> String {
     format!(r#"Cannot find an overload for "{name}" and the argument count: "{count}"."#)
 }
 
-fn call_error(name: &str, count: usize, detail: &str) -> String {
+pub(super) fn call_error(name: &str, count: usize, detail: &str) -> String {
     format!(r#"Exception calling "{name}" with "{count}" argument(s): "{detail}""#)
 }
 
-fn property_error(
+pub(super) fn property_error(
     span: Span,
     name: &str,
     count: Option<usize>,
@@ -72,7 +72,13 @@ fn property_error(
     }
 }
 
-fn conversion_error(value: &Value, ty: &str, method: &str, parameter: &str, span: Span) -> Error {
+pub(super) fn conversion_error(
+    value: &Value,
+    ty: &str,
+    method: &str,
+    parameter: &str,
+    span: Span,
+) -> Error {
     let Some(text) = data::scalar_string(value) else {
         return Error::Unsupported(span);
     };
@@ -300,62 +306,98 @@ pub(crate) fn invoke(
     let runtime = |_| unsupported();
     let result = match (method.name, args) {
         ("GetType", []) => Value::Type(type_name(frame, &receiver, span)?.into()),
-        ("ToString", [] | [Value::Null]) => match &receiver {
-            Value::Single(n) => string(pwsh_runtime::invariant_single(*n)),
-            Value::Double(n) => string(pwsh_runtime::invariant_double(*n)),
-            Value::Type(name) => string(super::display_type(name)),
-            Value::MemberType(kind) => string(match kind {
-                MemberKind::Method => "Method",
-                MemberKind::ParameterizedProperty => "ParameterizedProperty",
-            }),
-            Value::Object(h) => match frame.inspect(*h).map_err(runtime)? {
-                Object::Member(m) => string(signatures(frame, m, span)?.join(", ")),
-                _ => string(type_name(frame, &receiver, span)?),
-            },
-            _ => string(data::scalar_string(&receiver).ok_or_else(unsupported)?),
-        },
-        ("Equals", [other]) => Value::Boolean(receiver.clr_equals(other)),
-        ("CompareTo", [Value::Null]) if receiver.scalar_type().is_some() => Value::Int32(1),
-        ("CompareTo", [other])
-            if receiver.scalar_type().is_some() && !matches!(receiver, Value::String(_)) =>
-        {
-            let ty = receiver.scalar_type().unwrap();
-            let ord = compare(&receiver, other).ok_or_else(|| {
-                exception("ArgumentException", format!("Object must be of type {ty}."))
-            })?;
-            Value::Int32(ord as i32)
+        ("GetEnumerator" | "EnumerateRunes", _) => return cursors::create(frame, &receiver, method.name, args, span, &exception, bound),
+        ("TryFormat" | "TryCopyTo" | "Deconstruct", _) => return buffers::invoke(frame, &receiver, method.name, args, span, &exception, bound),
+        (name, _) if name.starts_with("TryWrite") || (name == "CopyTo" && argc == 1 && matches!(receiver, Value::String(_) | Value::Utf16(_))) => {
+            return buffers::invoke(frame, &receiver, name, args, span, &exception, bound);
         }
-        ("GetHashCode", []) if matches!(receiver, Value::Boolean(_)) => {
-            Value::Int32(i32::from(receiver == Value::Boolean(true)))
+        ("GetObjectData" | "OnDeserialization", _) => return auxiliary::serialize(frame, &receiver, method.name, args, span, &exception, bound),
+        ("GetPinnableReference", []) if let Value::String(s) = &receiver => {
+            if !bound {
+                return Err(auxiliary::byref_error("Char", span));
+            }
+            // Materialize the pointed-to value. Never expose a raw reference.
+            Value::Char(s.encode_utf16().next().unwrap_or(0))
         }
-        ("GetByteCount" | "GetShortestBitLength" | "GetHashCode", [])
-            if integer_width(&receiver).is_some() =>
-        {
-            let bytes = integer_width(&receiver).unwrap();
-            let n = data::integer(&receiver).unwrap();
-            Value::Int32(match method.name {
-                "GetByteCount" => bytes,
-                "GetShortestBitLength" => {
-                    if n < 0 {
-                        129 - n.leading_ones() as i32
-                    } else {
-                        128 - n.leading_zeros() as i32
-                    }
-                }
-                _ if matches!(receiver, Value::Char(_)) => (n | (n << 16)) as i32,
-                _ if bytes == 8 => (n ^ (n >> 32)) as i32,
-                _ => n as i32,
-            })
+        ("GetPinnableReference", []) if let Value::Utf16(s) = &receiver => {
+            if !bound {
+                return Err(auxiliary::byref_error("Char", span));
+            }
+            Value::Char(s.first().copied().unwrap_or(0))
         }
-        ("ToString", [Value::String(format)])
-            if integer_width(&receiver).is_some() && !matches!(receiver, Value::Char(_)) =>
+        ("get_Length", []) if let Value::String(s) = &receiver => size(s.encode_utf16().count(), span)?,
+        ("get_Length", []) if let Value::Utf16(s) = &receiver => size(s.len(), span)?,
+        (name, _)
+            if let Value::Utf16(s) = &receiver
+                && !auxiliary::convertible(name) =>
         {
-            integer_format(
-                data::integer(&receiver).unwrap(),
-                integer_width(&receiver).unwrap(),
-                format,
-                span,
-            )?
+            return strings::invoke_utf16(frame, s, name, args, span, &exception, bound.then_some(outer_count));
+        }
+        (name, _)
+            if let Value::String(s) = &receiver
+                && !auxiliary::convertible(name) =>
+        {
+            return strings::invoke(frame, s, name, args, span, &exception, bound.then_some(outer_count));
+        }
+        (name, _)
+            if receiver.scalar_type().is_some()
+                || matches!(receiver, Value::MemberType(_) | Value::Enum("System.Management.Automation.PSMemberTypes", _)) =>
+        {
+            return scalars::invoke(frame, &receiver, name, args, span, &exception, bound);
+        }
+        (name, _)
+            if let Value::Object(h) = receiver
+                && matches!(frame.inspect(h), Ok(Object::Enumerator(_)))
+                && !matches!(name, "ToString" | "Equals" | "GetHashCode") =>
+        {
+            return cursors::invoke(frame, h, name, span, &exception);
+        }
+        ("set_Value", [value])
+            if let Value::Object(h) = receiver
+                && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
+        {
+            frame.set_reference(h, value.clone()).map_err(runtime)?;
+            return Ok(None);
+        }
+        ("set_Value", [_])
+            if let Value::Object(h) = receiver
+                && matches!(frame.inspect(h), Ok(Object::Member(_))) =>
+        {
+            return Err(exception(
+                "ExtendedTypeSystemException",
+                format!(
+                    r#"Cannot set the Value property for PSMemberInfo object of type "{}"."#,
+                    type_name(frame, &receiver, span)?
+                ),
+            ));
+        }
+        (name, _) if matches!(receiver, Value::Rune(_) | Value::Comparer(_)) && matches!(name, "Equals" | "GetHashCode") => {
+            auxiliary::comparison(frame, &receiver, name, args, span, &exception, bound)?
+        }
+        ("Equals", [other]) => Value::Boolean(auxiliary::equal(frame, &receiver, other)),
+        ("GetHashCode", []) => Value::Int32(auxiliary::hash(frame, &receiver)),
+        ("ToString", [])
+            if let Value::Object(h) = receiver
+                && let Ok(Object::Member(m)) = frame.inspect(h) =>
+        {
+            string(signatures(frame, m, span)?.join(", "))
+        }
+        ("ToString", [])
+            if let Value::Object(h) = receiver
+                && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
+        {
+            return collections::invoke(frame, h, method.name, args, span, &exception);
+        }
+        ("ToString", _) => auxiliary::display(frame, &receiver, args, span)?,
+        ("get_Count", [])
+            if let Value::Object(h) = receiver
+                && matches!(frame.inspect(h), Ok(Object::List(_)))
+                && frame.list_count(h).is_err() =>
+        {
+            return Err(exception(
+                "InvalidOperationException",
+                "This range in the underlying list is invalid. A possible cause is that elements were removed.".into(),
+            ));
         }
         (getter, []) if getter.starts_with("get_") => {
             let property_name = &getter[4..];
@@ -369,230 +411,56 @@ pub(crate) fn invoke(
             }
         }
         (method, args) => match &receiver {
-            Value::String(s) => match (method, args) {
-                ("Clone", []) => receiver,
-                ("ToUpper" | "ToUpperInvariant", []) => string(
-                    s.chars()
-                        .map(|c| {
-                            if method == "ToUpper" && c == 'ı' {
-                                'I'
-                            } else if c == 'ſ' {
-                                'S'
-                            } else {
-                                pwsh_runtime::ordinal_uppercase(c)
-                            }
-                        })
-                        .collect::<String>(),
-                ),
-                ("ToUpperOrdinal", []) => string(
-                    s.chars()
-                        .map(pwsh_runtime::ordinal_uppercase)
-                        .collect::<String>(),
-                ),
-                ("ToLower" | "ToLowerInvariant" | "ToLowerOrdinal", []) => string(
-                    s.chars()
-                        .map(|c| {
-                            if method == "ToLower" && c == 'İ' {
-                                'i'
-                            } else {
-                                pwsh_runtime::invariant_lowercase(c)
-                            }
-                        })
-                        .collect::<String>(),
-                ),
-                ("Trim", []) => string(s.trim()),
-                ("TrimStart", []) => string(s.trim_start()),
-                ("TrimEnd", []) => string(s.trim_end()),
-                ("StartsWith", [Value::String(q)]) => Value::Boolean(s.starts_with(q.as_ref())),
-                ("EndsWith", [Value::String(q)]) => Value::Boolean(s.ends_with(q.as_ref())),
-                ("Contains", [Value::String(q)]) => Value::Boolean(s.contains(q.as_ref())),
-                ("Contains" | "StartsWith" | "EndsWith" | "IndexOf" | "LastIndexOf", [q])
-                    if integer_width(q).is_some() =>
-                {
-                    let unit = data::integer(q)
-                        .and_then(|n| u16::try_from(n).ok())
-                        .ok_or_else(|| {
-                            conversion_error(
-                                q,
-                                "Char",
-                                method,
-                                if bound { "0" } else { "value" },
-                                span,
-                            )
-                        })?;
-                    let mut units = s.encode_utf16();
-                    match method {
-                        "Contains" => Value::Boolean(units.any(|c| c == unit)),
-                        "StartsWith" => Value::Boolean(units.next() == Some(unit)),
-                        "EndsWith" => Value::Boolean(units.last() == Some(unit)),
-                        _ => {
-                            let mut matches = units.enumerate().filter(|(_, c)| *c == unit);
-                            let found = if method == "IndexOf" {
-                                matches.next()
-                            } else {
-                                matches.last()
-                            };
-                            match found {
-                                Some((i, _)) => size(i, span)?,
-                                None => Value::Int32(-1),
-                            }
-                        }
-                    }
-                }
-                ("IndexOf" | "LastIndexOf", [Value::String(q)]) => {
-                    let found = if method == "IndexOf" {
-                        s.find(q.as_ref())
-                    } else {
-                        s.rfind(q.as_ref())
-                    };
-                    match found {
-                        Some(i) => size(s[..i].encode_utf16().count(), span)?,
-                        None => Value::Int32(-1),
-                    }
-                }
-                ("Replace", [Value::String(old), Value::String(new)]) if !old.is_empty() => {
-                    string(s.replace(old.as_ref(), new))
-                }
-                ("Split", [Value::String(delimiter)]) if !delimiter.is_empty() => {
-                    let items: Vec<_> = s.split(delimiter.as_ref()).map(string).collect();
-                    Value::Object(
-                        frame
-                            .typed_array("String", vec![items.len()], items)
-                            .map_err(runtime)?,
-                    )
-                }
-                ("Chars" | "get_Chars", [arg]) => {
-                    let i = index(arg, 0, "index")?;
-                    let unit = usize::try_from(i)
-                        .ok()
-                        .and_then(|i| s.encode_utf16().nth(i));
-                    let Some(unit) = unit else {
-                        let detail = "Index was outside the bounds of the array.";
-                        return Err(exception("IndexOutOfRangeException", detail.into()));
-                    };
-                    Value::Char(unit)
-                }
-                ("ToCharArray", []) => {
-                    let units: Vec<_> = s.encode_utf16().map(Value::Char).collect();
-                    Value::Object(
-                        frame
-                            .typed_array("Char", vec![units.len()], units)
-                            .map_err(runtime)?,
-                    )
-                }
-                ("Substring", [arg] | [arg, _]) => {
-                    let start = index(arg, 0, "startIndex")?;
-                    let length = args.get(1).map(|arg| index(arg, 1, "length")).transpose()?;
-                    let units: Vec<_> = s.encode_utf16().collect();
-                    let out_of_range = |message: &str| {
-                        exception("ArgumentOutOfRangeException", message.to_owned())
-                    };
-                    let from = usize::try_from(start).map_err(|_| {
-                        out_of_range(
-                            "startIndex cannot be less than zero. (Parameter 'startIndex')",
-                        )
-                    })?;
-                    let tail=units.get(from..).ok_or_else(||{
-                        out_of_range("startIndex cannot be larger than length of string. (Parameter 'startIndex')")
-                    })?;
-                    let part = if let Some(len) = length {
-                        let len = usize::try_from(len).map_err(|_| {
-                            out_of_range("length cannot be less than zero. (Parameter 'length')")
-                        })?;
-                        tail.get(..len).ok_or_else(||{
-                            out_of_range("Index and length must refer to a location within the string. (Parameter 'length')")
-                        })?
-                    } else {
-                        tail
-                    };
-                    string(String::from_utf16(part).map_err(|_| unsupported())?)
-                }
-                (
-                    "Substring" | "ToUpper" | "ToLower" | "ToUpperInvariant" | "ToLowerInvariant",
-                    _,
-                ) => return Err(no_overload()),
-                _ => return Err(unsupported()),
-            },
             Value::Object(h) => match frame.inspect(*h).map_err(runtime)? {
-                Object::StringCollection(_) => {
-                    return super::collection_call(frame, *h, method, args, span);
+                Object::SerializationInfo(_) => auxiliary::field(frame, *h, method, args, span, &exception, bound)?,
+                Object::Dictionary(_) if frame.is_read_only(*h) && matches!(method, "Add" | "set_Item" | "Clear" | "Remove" | "RemoveAt" | "Insert") => {
+                    return collections::invoke(frame, *h, method, args, span, &exception);
                 }
                 Object::Dictionary(map) => match (method, args) {
-                    ("Add" | "set_Item", [Value::Null, _])
-                    | (
-                        "Contains" | "ContainsKey" | "Item" | "get_Item" | "Remove",
-                        [Value::Null],
-                    ) => {
-                        return Err(exception(
-                            "ArgumentNullException",
-                            "Value cannot be null. (Parameter 'key')".into(),
-                        ));
-                    }
-                    ("Add", [Value::String(key), value]) => {
-                        if map.get(key).is_some() {
-                            let spelling = map
-                                .entries()
-                                .filter_map(|(k, _)| {
-                                    if let Value::String(s) = k {
-                                        Some(s.as_ref())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .find(|k| identifier(k) == identifier(key))
-                                .unwrap_or(key);
-                            return Err(exception(
-                                "ArgumentException",
-                                format!(
-                                    "Item has already been added. Key in dictionary: '{spelling}'  Key being added: '{key}'"
-                                ),
-                            ));
-                        }
-                        frame.set(*h, key, value.clone()).map_err(runtime)?;
-                        return Ok(None);
+                    ("Add" | "set_Item", [Value::Null, _]) | ("Contains" | "ContainsKey" | "Item" | "get_Item" | "Remove", [Value::Null]) => {
+                        return Err(exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()));
                     }
                     ("Add", [key, value]) => {
-                        if map.get_key(key).is_some() {
-                            let k =
-                                data::scalar_string(key).unwrap_or_else(|| "System.Object".into());
+                        if let Some(first) = map.original_key(key) {
+                            let text = |v: &Value| data::scalar_string(v).or_else(|| type_name(frame, v, span).ok()).unwrap_or_default();
+                            let original = text(first);
+                            let added = text(key);
+                            frame.prepare_insert(*h).map_err(runtime)?;
                             return Err(exception(
                                 "ArgumentException",
-                                format!(
-                                    "Item has already been added. Key in dictionary: '{k}'  Key being added: '{k}'"
-                                ),
+                                format!("Item has already been added. Key in dictionary: '{original}'  Key being added: '{added}'"),
                             ));
                         }
-                        frame
-                            .set_key(*h, key.clone(), value.clone())
-                            .map_err(runtime)?;
+                        frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Contains" | "ContainsKey", [key]) => {
-                        Value::Boolean(map.get_key(key).is_some())
+                    ("Contains" | "ContainsKey", [key]) => Value::Boolean(map.get_key(key).is_some()),
+                    ("ContainsValue", [query]) => Value::Boolean(map.entries().any(|(_, v)| auxiliary::equal(frame, v, query))),
+                    ("Item" | "get_Item", [Value::String(key)]) => map.get(key).cloned().unwrap_or(Value::Null),
+                    ("Item" | "get_Item", [Value::Int32(index)]) if map.order() == Order::Ordered => {
+                        map.entries().nth(*index as usize).map(|(_, v)| v.clone()).ok_or_else(|| {
+                            exception(
+                                "ArgumentOutOfRangeException",
+                                "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')".into(),
+                            )
+                        })?
                     }
-                    ("ContainsValue", [query]) => {
-                        Value::Boolean(map.entries().any(|(_, v)| v.clr_equals(query)))
-                    }
-                    ("Item" | "get_Item", [Value::String(key)]) => {
-                        map.get(key).cloned().unwrap_or(Value::Null)
-                    }
-                    ("Item" | "get_Item", [Value::Int32(index)])
-                        if map.order() == Order::Ordered =>
-                    {
-                        map.entries()
-                            .nth(*index as usize)
-                            .map(|(_, v)| v.clone())
-                            .ok_or_else(||exception("ArgumentOutOfRangeException","Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')".into()))?
-                    }
-                    ("Item" | "get_Item", [key]) => {
-                        map.get_key(key).cloned().unwrap_or(Value::Null)
-                    }
+                    ("Item" | "get_Item", [key]) => map.get_key(key).cloned().unwrap_or(Value::Null),
                     ("set_Item", [index, value]) => {
-                        let key = match index{
-                            Value::Int32(i) if map.order() == Order::Ordered => map.entries().nth(*i as usize).ok_or_else(||exception("ArgumentOutOfRangeException",data::ORDERED_SET_RANGE.into()))?.0.clone(),
-                            key=>key.clone(),
-                        };
-                        frame.set_key(*h,key,value.clone()).map_err(runtime)?;
+                        if let Value::Int32(i) = index
+                            && map.order() == Order::Ordered
+                        {
+                            frame.set_key_at(*h, *i as usize, value.clone()).map_err(|e| match e {
+                                pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_SET_RANGE.into()),
+                                pwsh_runtime::Error::NullKey => exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()),
+                                _ => exception("InvalidCastException", "Specified cast is not valid.".into()),
+                            })?;
+                        } else {
+                            frame.set_key(*h, index.clone(), value.clone()).map_err(|e| match e {
+                                pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_ITEM_RANGE.into()),
+                                _ => runtime(e),
+                            })?;
+                        }
                         return Ok(None);
                     }
                     ("Remove", [key]) => {
@@ -603,28 +471,16 @@ pub(crate) fn invoke(
                         frame.clear(*h).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Clone", []) => {
-                        let pairs: Vec<_> = map
-                            .entries()
-                            .map(|(k, v)| (k.to_owned(), v.clone()))
-                            .collect();
-                        let clone = frame.dictionary(map.order());
-                        for (k, v) in pairs {
-                            frame.set_key(clone, k, v).map_err(runtime)?
-                        }
-                        Value::Object(clone)
-                    }
-                    _ => return Err(unsupported()),
+                    ("Clone", []) => Value::Object(frame.clone_dictionary(*h).map_err(runtime)?),
+                    _ => return collections::invoke(frame, *h, method, args, span, &exception),
                 },
                 Object::Array(a) => match (method, args) {
                     ("GetLength" | "GetLongLength" | "GetLowerBound" | "GetUpperBound", [arg]) => {
                         let dim = index(arg, 0, "dimension")?;
-                        let n = *a.dimensions().get(dim as usize).ok_or_else(|| {
-                            exception(
-                                "IndexOutOfRangeException",
-                                "Array does not have that many dimensions.".into(),
-                            )
-                        })?;
+                        let n = *a
+                            .dimensions()
+                            .get(dim as usize)
+                            .ok_or_else(|| exception("IndexOutOfRangeException", "Array does not have that many dimensions.".into()))?;
                         match method {
                             "GetLowerBound" => Value::Int32(0),
                             "GetUpperBound" => Value::Int32(n as i32 - 1),
@@ -632,24 +488,20 @@ pub(crate) fn invoke(
                             _ => size(n, span)?,
                         }
                     }
-                    (
-                        "Item" | "get_Item" | "GetValue" | "Get" | "Set" | "SetValue" | "set_Item",
-                        _,
-                    ) => {
+                    ("Item" | "get_Item" | "GetValue" | "Get" | "Set" | "SetValue" | "set_Item" | "Address", _) => {
+                        if method == "Address" && !bound {
+                            return Err(auxiliary::byref_error(a.element_type(), span));
+                        }
                         let (indices, write) = match method {
                             "SetValue" => (&args[1..], Some(&args[0])),
                             "Set" | "set_Item" => (&args[..argc - 1], args.last()),
                             _ => (args, None),
                         };
-                        if matches!(method, "SetValue" | "GetValue")
-                            && matches!(indices, [Value::Null])
-                        {
+                        if matches!(method, "SetValue" | "GetValue") && matches!(indices, [Value::Null]) {
                             return Err(Error::Invocation {
                                 span,
                                 id: "MethodCountCouldNotFindBest",
-                                message: format!(
-                                    r#"Multiple ambiguous overloads found for "{name}" and the argument count: "{argc}"."#
-                                ),
+                                message: format!(r#"Multiple ambiguous overloads found for "{name}" and the argument count: "{argc}"."#),
                             });
                         }
                         let mut packed = false;
@@ -689,28 +541,17 @@ pub(crate) fn invoke(
                             {
                                 return Err(exception(
                                     "ArgumentOutOfRangeException",
-                                    format!(
-                                        "Arrays larger than 2GB are not supported. (Parameter '{parameter}')"
-                                    ),
+                                    format!("Arrays larger than 2GB are not supported. (Parameter '{parameter}')"),
                                 ));
                             }
-                            coords.push(index(
-                                arg,
-                                i + usize::from(method == "SetValue"),
-                                parameter,
-                            )?);
+                            coords.push(index(arg, i + usize::from(method == "SetValue"), parameter)?);
                         }
                         // CLR methods reject negative indices. Only PowerShell
                         // subscripting resolves these relative to the end.
                         let offset = a
                             .offset(&coords)
                             .filter(|_| coords.iter().all(|n| *n >= 0))
-                            .ok_or_else(|| {
-                                exception(
-                                    "IndexOutOfRangeException",
-                                    "Index was outside the bounds of the array.".into(),
-                                )
-                            })?;
+                            .ok_or_else(|| exception("IndexOutOfRangeException", "Index was outside the bounds of the array.".into()))?;
                         let Some(value) = write else {
                             return Ok(Some(a[offset].clone()));
                         };
@@ -719,15 +560,8 @@ pub(crate) fn invoke(
                         // and IList.set_Item accept Object and let the CLR perform
                         // only primitive widening or a reference assignment.
                         let value = if method == "Set" {
-                            data::convert(frame, &element, value.clone(), span).map_err(|_| {
-                                conversion_error(
-                                    value,
-                                    &element,
-                                    method,
-                                    &(argc - 1).to_string(),
-                                    span,
-                                )
-                            })?
+                            data::convert(frame, &element, value.clone(), span)
+                                .map_err(|_| conversion_error(value, &element, method, &(argc - 1).to_string(), span))?
                         } else if value == &Value::Null {
                             Value::default_for(&element).ok_or_else(unsupported)?
                         } else if let Some(from) = value.scalar_type()
@@ -737,48 +571,43 @@ pub(crate) fn invoke(
                             && !element.ends_with(']')
                         {
                             if !can_widen(from, &element) {
-                                return Err(exception("ArgumentException","Cannot widen from source type to target type either because the source type is a not a primitive type or the conversion cannot be accomplished.".into()));
+                                return Err(exception(
+                                    "ArgumentException",
+                                    "Cannot widen from source type to target type either because the source type is a not a primitive type or the conversion cannot be accomplished.".into(),
+                                ));
                             }
                             data::convert(frame, &element, value.clone(), span)?
                         } else {
                             value.clone()
                         };
-                        frame.replace(*h, offset, value).map_err(|_| {
-                            exception(
-                                "InvalidCastException",
-                                "Object cannot be stored in an array of this type.".into(),
-                            )
-                        })?;
+                        frame
+                            .replace(*h, offset, value)
+                            .map_err(|_| exception("InvalidCastException", "Object cannot be stored in an array of this type.".into()))?;
                         return Ok(None);
                     }
-                    ("Contains", [query]) => Value::Boolean(a.iter().any(|v|v.clr_equals(query))),
-                    ("IndexOf", [query]) => match a.iter().position(|v| v.clr_equals(query)) {
+                    ("Contains" | "IndexOf", [_]) if a.dimensions().len() != 1 => {
+                        return Err(exception("RankException", "Only single dimension arrays are supported here.".into()));
+                    }
+                    ("Contains", [query]) => Value::Boolean(a.iter().any(|v| auxiliary::equal(frame, v, query))),
+                    ("IndexOf", [query]) => match a.iter().position(|v| auxiliary::equal(frame, v, query)) {
                         Some(i) => size(i, span)?,
                         None => Value::Int32(-1),
                     },
                     ("Clone", []) => {
-                        let (element, dimensions, items) = (
-                            a.element_type().to_owned(),
-                            a.dimensions().to_vec(),
-                            a.to_vec(),
-                        );
-                        Value::Object(
-                            frame
-                                .typed_array(&element, dimensions, items)
-                                .map_err(runtime)?,
-                        )
+                        let (element, dimensions, items) = (a.element_type().to_owned(), a.dimensions().to_vec(), a.to_vec());
+                        Value::Object(frame.typed_array(&element, dimensions, items).map_err(runtime)?)
                     }
-                    _ => return Err(unsupported()),
+                    _ => return collections::invoke(frame, *h, method, args, span, &exception),
                 },
-                _ => return Err(unsupported()),
+                _ => return collections::invoke(frame, *h, method, args, span, &exception),
             },
-            _ => return Err(unsupported()),
+            _ => return Err(no_overload()),
         },
     };
     Ok(Some(result))
 }
 
-fn can_widen(from: &str, to: &str) -> bool {
+pub(super) fn can_widen(from: &str, to: &str) -> bool {
     match from {
         "Byte" => matches!(to, "Char" | "Int16" | "UInt16") || can_widen("UInt16", to),
         "SByte" => to == "Int16" || can_widen("Int16", to),
@@ -793,7 +622,7 @@ fn can_widen(from: &str, to: &str) -> bool {
     }
 }
 
-fn integer_width(value: &Value) -> Option<i32> {
+pub(super) fn integer_width(value: &Value) -> Option<i32> {
     Some(match value {
         Value::Byte(_) | Value::SByte(_) => 1,
         Value::Int16(_) | Value::UInt16(_) | Value::Char(_) => 2,
@@ -803,7 +632,7 @@ fn integer_width(value: &Value) -> Option<i32> {
     })
 }
 
-fn compare(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+pub(super) fn compare(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     if a.scalar_type() != b.scalar_type() {
         return None;
     }
@@ -832,29 +661,18 @@ fn compare(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     })
 }
 
-fn integer_format(n: i128, bytes: i32, format: &str, span: Span) -> Result<Value, Error> {
-    let Some((kind, precision)) = format.split_at_checked(1) else {
-        return Ok(string(n.to_string()));
-    };
-    let width = if precision.is_empty() {
-        0
-    } else {
-        usize::from(
-            precision
-                .parse::<u16>()
-                .map_err(|_| Error::Unsupported(span))?,
-        )
-    };
+pub(super) fn integer_format(
+    n: i128,
+    bytes: i32,
+    format: &str,
+    span: Span,
+) -> Result<Value, Error> {
     let bits = n & ((1i128 << (8 * bytes)) - 1);
-    Ok(string(match kind {
-        "X" => format!("{bits:0width$X}"),
-        "x" => format!("{bits:0width$x}"),
-        "D" | "d" => format!(
-            "{}{:0width$}",
-            if n < 0 { "-" } else { "" },
-            n.unsigned_abs()
-        ),
-        "B" | "b" => format!("{bits:0width$b}"),
+    Ok(string(match format {
+        "X" => format!("{bits:X}"),
+        "x" => format!("{bits:x}"),
+        "D" | "d" => n.to_string(),
+        "B" | "b" => format!("{bits:b}"),
         _ => return Err(Error::Unsupported(span)),
     }))
 }

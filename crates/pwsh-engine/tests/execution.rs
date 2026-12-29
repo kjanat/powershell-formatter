@@ -700,3 +700,173 @@ fn ordered_indexer_errors_distinguish_bound_property_method_and_subscript() {
     assert_eq!(records[5]["id"], "System.ArgumentOutOfRangeException");
     assert_eq!(records[6]["value"]["value"], "2");
 }
+
+#[test]
+fn stream_preferences_follow_scope_and_explicit_parameters_win() {
+    let result =
+        native_result("$ErrorActionPreference='Stop'; Write-Error 'bad'; 42", &[]).unwrap();
+    assert_eq!(result["records"], json!([]));
+    assert_eq!(
+        result["termination"]["id"],
+        "Microsoft.PowerShell.Commands.WriteErrorException"
+    );
+    let result=native_result("$ErrorActionPreference='Stop'; Write-Error bad -ErrorAction Continue; $WarningPreference='SilentlyContinue'; Write-Warning hidden; Write-Warning shown -WarningAction Continue; $ProgressPreference='Ignore'; Write-Progress Scan; 42",&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["stream"], "error");
+    assert_eq!(records[1]["message"], "shown");
+    assert_eq!(records[2]["value"]["value"], "42");
+    let result=native_result("$VerbosePreference='Continue';function F { Write-Verbose a; $VerbosePreference='SilentlyContinue'; Write-Verbose b }; F; Write-Verbose c; Write-Verbose d -Verbose:$false; $DebugPreference='Stop'; Write-Debug e; 42",&[]).unwrap();
+    assert_eq!(
+        result["records"],
+        json!([{"stream":"verbose","message":"a"},{"stream":"verbose","message":"c"},{"stream":"debug","message":"e"}])
+    );
+    assert_eq!(
+        result["termination"]["id"],
+        "ActionPreferenceStop,Microsoft.PowerShell.Commands.WriteDebugCommand"
+    );
+    let result=native_result("$ErrorActionPreference='SilentlyContinue';$true=1;$ErrorActionPreference='Stop';@{}.oops();42",&[]).unwrap();
+    assert_eq!(result["records"], json!([]));
+    assert_eq!(result["termination"]["id"], "MethodNotFound");
+}
+
+#[test]
+fn parameter_binding_errors_use_the_callers_preference_before_common_parameters() {
+    let result = native_result(
+        r#"
+        $before=41
+        $before=Write-Progress Scan -PercentComplete 120 -ErrorAction Stop
+        $before
+        Write-Progress Scan -PercentComplete 120 -EA SilentlyContinue
+        $ErrorActionPreference='SilentlyContinue'
+        Write-Progress Scan -PercentComplete 120 -EA Stop
+        $ErrorActionPreference='Stop'
+        Write-Progress Scan -PercentComplete 120 -ErrorAction Continue
+        42
+    "#,
+        &[],
+    )
+    .unwrap();
+    let id = "ParameterArgumentValidationError,Microsoft.PowerShell.Commands.WriteProgressCommand";
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["id"], id);
+    assert_eq!(records[1]["value"]["value"], "41");
+    assert_eq!(records[2]["id"], id);
+    assert_eq!(result["termination"]["id"], id);
+}
+
+#[test]
+fn preference_variables_are_typed_in_the_root_scope_and_can_be_shadowed() {
+    let result=native_result(r#"
+        $ErrorActionPreference.GetType().FullName
+        $InformationPreference.ToString()
+        $WarningPreference='sil'
+        $WarningPreference.ToString()
+        $WarningPreference='not-a-preference'
+        Write-Warning hidden
+        Write-Warning shown -wa ([System.Management.Automation.ActionPreference]::Continue)
+        function F {$WarningPreference='Continue'; $WarningPreference.GetType().Name; Write-Warning local}
+        F
+        Write-Warning hidden
+        Write-Error oops -EA bad
+        Write-Error oops -EA Suspend
+        23
+    "#,&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 10);
+    assert_eq!(
+        records[0]["value"]["value"],
+        "System.Management.Automation.ActionPreference"
+    );
+    assert_eq!(records[1]["value"]["value"], "SilentlyContinue");
+    assert_eq!(records[2]["value"]["value"], "SilentlyContinue");
+    assert_eq!(records[3]["id"], "RuntimeException");
+    assert!(
+        records[3]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not-a-preference")
+    );
+    assert_eq!(records[4]["message"], "shown");
+    assert_eq!(records[5]["value"]["value"], "String");
+    assert_eq!(records[6]["message"], "local");
+    assert_eq!(
+        records[7]["id"],
+        "CannotConvertArgumentNoMessage,Microsoft.PowerShell.Commands.WriteErrorCommand"
+    );
+    assert_eq!(
+        records[8]["id"],
+        "ParameterBindingFailed,Microsoft.PowerShell.Commands.WriteErrorCommand"
+    );
+    assert_eq!(records[9]["value"]["value"], "23");
+}
+
+#[test]
+fn information_stop_preserves_the_object_record_before_the_error() {
+    use pwsh_engine::Error;
+    use pwsh_engine::Event;
+    use std::ops::ControlFlow::Continue;
+    let mut session = pwsh_runtime::Session::default();
+    let mut records = vec![];
+    let result = pwsh_engine::execute(
+        &mut session,
+        "$InformationPreference='Stop'; Write-Information @{a=3}; 22",
+        &[],
+        |_, event| {
+            let Event::Information(value) = event else {
+                panic!()
+            };
+            records.push(value);
+            Continue(())
+        },
+    );
+    let Err(Error::WriteError { id, message }) = result else {
+        panic!()
+    };
+    assert_eq!(
+        id,
+        "ActionPreferenceStop,Microsoft.PowerShell.Commands.WriteInformationCommand"
+    );
+    assert!(message.ends_with("Stop: System.Collections.Hashtable"));
+    assert_eq!(records.len(), 1);
+    assert_eq!(session.live_objects(), 1);
+    drop(records);
+    session.collect();
+    assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
+fn inquire_reports_unavailable_host_after_emitting_the_warning() {
+    let result = native_result("Write-Warning hi -WarningAction Inquire; 32", &[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records[0]["message"], "hi");
+    assert_eq!(
+        records[1]["id"],
+        "HostFunctionNotImplemented,Microsoft.PowerShell.Commands.WriteWarningCommand"
+    );
+    assert_eq!(records[2]["value"]["value"], "32");
+}
+
+#[test]
+fn action_preference_cast_accepts_unique_prefixes_including_reserved_values() {
+    let result = native_result(
+        r#"
+        ([System.Management.Automation.ActionPreference]'sil').ToString()
+        ([System.Management.Automation.ActionPreference]'sus').ToString()
+        [System.Management.Automation.ActionPreference]'s'
+        [System.Management.Automation.ActionPreference]42
+        "#,
+        &[],
+    )
+    .unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0]["value"]["value"], "SilentlyContinue");
+    assert_eq!(records[1]["value"]["value"], "Suspend");
+    assert_eq!(
+        records[2]["id"],
+        "SubstringDisambiguationEnumParseThrewAnException"
+    );
+    assert_eq!(records[3]["id"], "UndefinedIntegerToEnum");
+}

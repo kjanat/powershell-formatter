@@ -1,0 +1,289 @@
+use super::*;
+
+const SINGLE: &str = "Only single dimensional arrays are supported for the requested action.";
+const CAST: &str = "At least one element in the source array could not be cast down to the destination array type.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Array,
+    List,
+    StringCollection,
+    Dictionary,
+    OrderedView,
+}
+
+impl Call<'_> {
+    pub(super) fn values(&self, frame: &mut Frame<'_>, h: Handle) -> Result<Vec<Value>, Error> {
+        match frame.inspect(h).map_err(|e| self.runtime(e))? {
+            Object::Array(a) => Ok(a.to_vec()),
+            Object::StringCollection(items) => Ok(items.clone()),
+            Object::View(v) if v.kind != ViewKind::Entries => Ok(enumerate_view(frame, *v)),
+            Object::View(_) | Object::List(_) => frame.list_boxes(h).map_err(|e| self.runtime(e)),
+            Object::Dictionary(map) => {
+                let pairs = map
+                    .entries()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>();
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| {
+                        frame
+                            .entry(k, v)
+                            .map(Value::Object)
+                            .map_err(|e| self.runtime(e))
+                    })
+                    .collect()
+            }
+            _ => Err(self.invalid_interface(frame, &Value::Object(h), "c", "ICollection")),
+        }
+    }
+
+    pub(super) fn copy(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {
+        let mut element = "Object".to_owned();
+        let mut rank = 1;
+        let src = match frame.inspect(self.h).map_err(|e| self.runtime(e))? {
+            Object::Array(a) => {
+                element = a.element_type().to_owned();
+                rank = a.dimensions().len();
+                Source::Array
+            }
+            Object::StringCollection(_) => Source::StringCollection,
+            Object::View(v) if v.kind == ViewKind::Entries => Source::List,
+            Object::View(v) if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) => {
+                Source::OrderedView
+            }
+            Object::Dictionary(_) | Object::View(_) => Source::Dictionary,
+            Object::List(_) => Source::List,
+            _ => return Err(Error::Unsupported(self.span)),
+        };
+        let mut values = self.values(frame, self.h)?;
+        let dictionary = matches!(src, Source::Dictionary | Source::OrderedView);
+        let param = if matches!(src, Source::Dictionary | Source::List) {
+            "arrayIndex"
+        } else {
+            "index"
+        };
+        let (target, index) = match self.args {
+            [dst] => (dst, 0),
+            [dst, index] => {
+                if src == Source::Array
+                    && let Some(n) = data::integer(index)
+                    && i64::try_from(n).is_ok()
+                    && i32::try_from(n).is_err()
+                {
+                    return Err(self.bounds("index", "Arrays larger than 2GB are not supported."));
+                }
+                (dst, self.int(index, param)?)
+            }
+            [from, dst, index, count] => {
+                let i = self.int(from, "index")?;
+                let n = self.int(count, "count")?;
+                if i < 0 {
+                    return Err(self.bad_value("sourceIndex", i, "greater than or equal to '0'"));
+                }
+                if n < 0 {
+                    return Err(self.bad_value("length", n, "a non-negative value"));
+                }
+                let range = i as usize..i as usize + n as usize;
+                values = values
+                    .get(range)
+                    .ok_or_else(|| self.fail("ArgumentException", OFFSET))?
+                    .to_vec();
+                (dst, self.int(index, "arrayIndex")?)
+            }
+            _ => return Err(Error::Unsupported(self.span)),
+        };
+        if *target == Value::Null {
+            return Err(self.null(if dictionary {
+                "array"
+            } else {
+                "destinationArray"
+            }));
+        }
+        // Public Collection<string>.CopyTo binds to string[]. An object[]
+        // argument is converted to a temporary array before any writes.
+        let target_type = if src == Source::StringCollection {
+            "String[]"
+        } else {
+            "Array"
+        };
+        let destination=data::convert(frame,target_type,target.clone(),self.span)
+            .map_err(|e|{
+                if let Error::Invocation{message,..}=e {
+                    let actual=type_name(frame,target,self.span).unwrap_or_default();
+                    return Error::Invocation{
+                        id:"MethodArgumentConversionInvalidCastArgument",span:self.span,
+                        message:format!(r#"Cannot convert argument "array", with value: "{actual}", for "CopyTo" to type "System.{target_type}": "{message}""#)
+                    }
+                }
+                e
+            })?;
+        let Value::Object(dest) = destination else {
+            return Err(Error::Unsupported(self.span));
+        };
+        let Ok(Object::Array(a)) = frame.inspect(dest) else {
+            return Err(Error::Unsupported(self.span));
+        };
+        let (ty, len, dims) = (a.element_type().to_owned(), a.len(), a.dimensions().len());
+        if dims != 1 {
+            let msg = match src {
+                Source::OrderedView => "Array was not a one-dimensional array.".into(),
+                Source::Array => SINGLE.to_owned(),
+                _ => format!("{SINGLE} (Parameter 'array')"),
+            };
+            return Err((self.exception)("ArgumentException", msg));
+        }
+        if rank != 1 {
+            return Err(self.fail(
+                "RankException",
+                "The specified arrays must have the same number of dimensions.",
+            ));
+        }
+        if index < 0 {
+            if dictionary {
+                return Err(self.bad_value(param, index, "a non-negative value"));
+            }
+            return Err(self.bad_value("destinationIndex", index, "greater than or equal to '0'"));
+        }
+        let offset = index as usize;
+        if offset + values.len() > len && src != Source::OrderedView {
+            let detail = if dictionary {
+                "Destination array is not long enough to copy all the items in the collection. Check array index and length."
+            } else {
+                "Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"
+            };
+            return Err(self.fail("ArgumentException", detail));
+        }
+        let widen = super::super::invoke::can_widen(&element, &ty);
+        if src == Source::Array
+            && element != ty
+            && element != "Object"
+            && ty != "Object"
+            && !widen
+            && !signed_pair(&element, &ty)
+            && !(element.ends_with(']') && ty.ends_with(']'))
+        {
+            return Err(self.fail(
+                "ArrayTypeMismatchException",
+                "Source array type cannot be assigned to destination array type.",
+            ));
+        }
+        // Snapshotting before writes also preserves overlapping CopyTo semantics.
+        for (i, v) in values.into_iter().enumerate() {
+            if i + offset >= len {
+                return Err(self.fail(
+                    "IndexOutOfRangeException",
+                    "Index was outside the bounds of the array.",
+                ));
+            }
+            let value = if dictionary {
+                if v == Value::Null {
+                    Value::default_for(&ty).ok_or(Error::Unsupported(self.span))?
+                } else if v
+                    .scalar_type()
+                    .is_some_and(|from| super::super::invoke::can_widen(from, &ty))
+                {
+                    data::convert(frame, &ty, v, self.span)?
+                } else {
+                    v
+                }
+            } else if widen {
+                data::convert(frame, &ty, v, self.span)?
+            } else if signed_pair(&element, &ty) {
+                reinterpret(v)
+            } else {
+                v
+            };
+            if frame.replace(dest, i + offset, value.clone()).is_err() {
+                if dictionary {
+                    return Err(self.fail(
+                        "InvalidCastException",
+                        "Object cannot be stored in an array of this type.",
+                    ));
+                }
+                return Err(self.cast_error(frame, &value, &ty));
+            }
+        }
+        Ok(None)
+    }
+
+    fn cast_error(&self, frame: &Frame<'_>, v: &Value, ty: &str) -> Error {
+        if ty == "String" || ty.ends_with(']') {
+            let name = type_name(frame, v, self.span).unwrap_or_default();
+            (self.exception)(
+                "InvalidCastException",
+                format!("Unable to cast object of type '{name}' to type 'System.{ty}'."),
+            )
+        } else {
+            self.fail("InvalidCastException", CAST)
+        }
+    }
+
+    pub(super) fn to_array(
+        &self,
+        frame: &mut Frame<'_>,
+        items: Vec<Value>,
+    ) -> Result<Output, Error> {
+        let name;
+        let ty = match self.args {
+            [] => "Object",
+            [Value::Null] => return Err(self.null("type")),
+            [Value::Type(name)] => name.strip_prefix("System.").unwrap_or(name),
+            [arg] => {
+                let text = data::scalar_string(arg)
+                    .or_else(|| type_name(frame, arg, self.span).ok())
+                    .unwrap_or_default();
+                name=data::type_name(&text).ok_or_else(|| Error::Invocation {
+                    span:self.span,
+                    id:"MethodArgumentConversionInvalidCastArgument",
+                    message:format!(r#"Cannot convert argument "type", with value: "{text}", for "ToArray" to type "System.Type": "Cannot convert the "{text}" value of type "System.String" to type "System.Type".""#)
+                })?;
+                &name
+            }
+            _ => return Err(Error::Unsupported(self.span)),
+        };
+        if ty != "Object" {
+            for v in &items {
+                if v.scalar_type() == Some(ty)
+                    || *v == Value::Null && (ty == "String" || ty.ends_with(']'))
+                    || matches!(v,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::Array(a)) if a.assignable_to(ty)))
+                {
+                    continue;
+                }
+                return Err(self.cast_error(frame, v, ty));
+            }
+        }
+        let h = frame
+            .typed_array(ty, vec![items.len()], items)
+            .map_err(|e| self.runtime(e))?;
+        Ok(Some(Value::Object(h)))
+    }
+}
+
+fn signed_pair(a: &str, b: &str) -> bool {
+    matches!(
+        (a, b),
+        ("Byte", "SByte")
+            | ("SByte", "Byte")
+            | ("Int16", "UInt16")
+            | ("UInt16", "Int16")
+            | ("Int32", "UInt32")
+            | ("UInt32", "Int32")
+            | ("Int64", "UInt64")
+            | ("UInt64", "Int64")
+    )
+}
+
+fn reinterpret(v: Value) -> Value {
+    match v {
+        Value::Byte(n) => Value::SByte(n as i8),
+        Value::SByte(n) => Value::Byte(n as u8),
+        Value::Int16(n) => Value::UInt16(n as u16),
+        Value::UInt16(n) => Value::Int16(n as i16),
+        Value::Int32(n) => Value::UInt32(n as u32),
+        Value::UInt32(n) => Value::Int32(n as i32),
+        Value::Int64(n) => Value::UInt64(n as u64),
+        Value::UInt64(n) => Value::Int64(n as i64),
+        _ => unreachable!(),
+    }
+}

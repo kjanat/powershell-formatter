@@ -116,6 +116,238 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
     }))
 }
 
+pub(super) const ACTION_TYPE: &str = "System.Management.Automation.ActionPreference";
+pub(super) const ACTION_NAMES: &[&str] = &[
+    "SilentlyContinue",
+    "Stop",
+    "Continue",
+    "Inquire",
+    "Ignore",
+    "Suspend",
+    "Break",
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Silent = 0,
+    Stop = 1,
+    Continue = 2,
+    Inquire = 3,
+    Ignore = 4,
+    Break = 6,
+}
+
+fn default_action(name: &str) -> Option<Action> {
+    match name {
+        "DEBUGPREFERENCE" | "VERBOSEPREFERENCE" | "INFORMATIONPREFERENCE" => Some(Action::Silent),
+        "ERRORACTIONPREFERENCE" | "WARNINGPREFERENCE" | "PROGRESSPREFERENCE" => {
+            Some(Action::Continue)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn default_preference(name: &str) -> Option<Value> {
+    default_action(name).map(|a| Value::Enum(ACTION_TYPE, a as i32))
+}
+
+enum InvalidAction {
+    Conversion(String),
+    Assignment(String),
+}
+
+fn action_code(value: &Value) -> Result<i32, (&'static str, String)> {
+    if let Value::Enum(ACTION_TYPE, code @ 0..=6) = value {
+        return Ok(*code);
+    }
+    let text = data::scalar_string(value).unwrap_or_default();
+    let invalid_number = || {
+        let subject = if matches!(value, Value::Null | Value::AutomationNull) {
+            "null".into()
+        } else {
+            format!(r#"value "{text}""#)
+        };
+        format!(
+            r#"Cannot convert {subject} to type "{ACTION_TYPE}" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}"."#,
+            ACTION_NAMES.join(",")
+        )
+    };
+    let invalid = |reason: String| {
+        let id = if matches!(value, Value::Boolean(_)) {
+            "InvalidCastIConvertible"
+        } else {
+            "SubstringDisambiguationEnumParseThrewAnException"
+        };
+        (
+            id,
+            format!(r#"Cannot convert value "{text}" to type "{ACTION_TYPE}". Error: "{reason}""#),
+        )
+    };
+    if matches!(value, Value::Null | Value::AutomationNull) {
+        return Err(("nullToEnumInvalidCast", invalid_number()));
+    }
+    if matches!(value, Value::Boolean(_)) {
+        return Err(invalid(format!(
+            "Invalid cast from 'System.Boolean' to '{ACTION_TYPE}'."
+        )));
+    }
+    let mut code = 0;
+    for part in text.split(',').map(str::trim) {
+        if let Ok(n) = part.parse::<i32>() {
+            code |= n;
+            continue;
+        }
+        let matches: Vec<_> = ACTION_NAMES
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                name.get(..part.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(part))
+            })
+            .collect();
+        match matches.as_slice() {
+            [(n, _)] => code |= *n as i32,
+            [] => {
+                return Err(invalid(format!(
+                    "Unable to match the identifier name {part} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}",
+                    ACTION_NAMES.join(", ")
+                )));
+            }
+            _ => {
+                let names = matches
+                    .iter()
+                    .map(|(_, n)| **n)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid(format!(
+                    "The identifier name {part} cannot be processed because it is either too similar or identical to the following enumerator names: {names}. Use a more specific identifier name."
+                )));
+            }
+        }
+    }
+    if !(0..=6).contains(&code) {
+        let id = if matches!(value, Value::String(_)) {
+            "EnumParseUndefined"
+        } else {
+            "UndefinedIntegerToEnum"
+        };
+        return Err((id, invalid_number()));
+    }
+    Ok(code)
+}
+
+// Suspend is a named enum value. Only preference assignment and common
+// parameter binding reject it.
+pub(super) fn cast_action(value: &Value, span: Span) -> Result<Value, Error> {
+    action_code(value)
+        .map(|code| Value::Enum(ACTION_TYPE, code))
+        .map_err(|(id, message)| Error::Invocation { span, id, message })
+}
+
+fn parse_action(value: &Value) -> Result<Action, InvalidAction> {
+    let code = action_code(value).map_err(|(id, message)| match id {
+        "nullToEnumInvalidCast" => InvalidAction::Assignment(message),
+        _ => InvalidAction::Conversion(message),
+    })?;
+    Ok(match code {
+        0 => Action::Silent,
+        1 => Action::Stop,
+        2 => Action::Continue,
+        3 => Action::Inquire,
+        4 => Action::Ignore,
+        5 => return Err(InvalidAction::Assignment(concat!(
+            "The Suspend ActionPreference value is reserved for future use and is not supported at this time. ",
+            r#"For more information about preference variables, see the Help topic, "about_Preference_Variables.""#,
+        ).into())),
+        6 => Action::Break,
+        _ => unreachable!("action_code validates defined enum values"),
+    })
+}
+
+// Only the built-in variables in the root scope are type-constrained.
+// A function can shadow one with an ordinary string variable.
+pub(super) fn bind_preference(key: &str, value: Value, span: Span) -> Result<Value, Error> {
+    if default_action(key).is_none() {
+        return Ok(value);
+    }
+    match parse_action(&value) {
+        Ok(a) => Ok(Value::Enum(ACTION_TYPE, a as i32)),
+        Err(InvalidAction::Conversion(message) | InvalidAction::Assignment(message)) => {
+            Err(Error::Invocation {
+                span,
+                id: "RuntimeException",
+                message,
+            })
+        }
+    }
+}
+
+fn action(scopes: &[Scope<'_>], frame: &Frame<'_>, name: &str) -> Action {
+    lookup(scopes, frame, name)
+        .and_then(|v| parse_action(v).ok())
+        .unwrap_or_else(|| default_action(name).unwrap())
+}
+
+fn no_prompt(message: &str) -> String {
+    format!(
+        "A command that prompts the user failed because the host program or the command type does not support user interaction. The host was attempting to request confirmation with the following message: {message}"
+    )
+}
+
+// Binding happens before the command's common parameters take effect.
+fn command_error(
+    scopes: &mut [Scope<'_>],
+    frame: &Frame<'_>,
+    error: Error,
+) -> Result<Option<Event>, Error> {
+    scopes.last_mut().unwrap().assignment = None;
+    match action(scopes, frame, "ERRORACTIONPREFERENCE") {
+        Action::Continue => Ok(Some(Event::Error(error))),
+        Action::Stop | Action::Break => Err(error),
+        Action::Silent | Action::Ignore => Ok(None),
+        Action::Inquire => Err(Error::WriteError {
+            id: "HostFunctionNotImplemented".into(),
+            message: no_prompt(match &error {
+                Error::WriteError { message, .. } => message,
+                _ => "",
+            }),
+        }),
+    }
+}
+
+fn action_parameter(key: &str) -> Option<&'static str> {
+    match key {
+        "EA" | "ERRORACTION" => Some("ErrorAction"),
+        "WA" | "WARNINGACTION" => Some("WarningAction"),
+        "INFA" | "INFORMATIONACTION" => Some("InformationAction"),
+        "PROGA" | "PROGRESSACTION" => Some("ProgressAction"),
+        _ => None,
+    }
+}
+
+// Apply the caller's preference to errors raised outside command binding.
+pub(super) fn runtime_error(
+    scopes: &[Scope<'_>],
+    frame: &Frame<'_>,
+    error: Error,
+) -> Result<Option<Event>, Error> {
+    let Some((id, message)) = error.stream_record() else {
+        return Err(error);
+    };
+    match action(scopes, frame, "ERRORACTIONPREFERENCE") {
+        Action::Continue => Ok(Some(Event::Error(error))),
+        Action::Inquire => Err(Error::WriteError {
+            id: "HostFunctionNotImplemented".into(),
+            message: no_prompt(&message),
+        }),
+        Action::Stop | Action::Break => Err(Error::WriteError {
+            id: id.into(),
+            message,
+        }),
+        Action::Silent | Action::Ignore => Ok(None),
+    }
+}
+
 pub(super) fn builtin(
     ast: &Ast,
     scopes: &mut [Scope<'_>],
@@ -131,6 +363,26 @@ pub(super) fn builtin(
         "WRITE-ERROR" | "WRITE-WARNING" | "WRITE-VERBOSE" | "WRITE-DEBUG" => &["MESSAGE"],
         _ => return Err(unsupported()),
     };
+    let stream = match cmd {
+        "WRITE-ERROR" => "Error",
+        "WRITE-WARNING" => "Warning",
+        "WRITE-INFORMATION" => "Information",
+        "WRITE-PROGRESS" => "Progress",
+        "WRITE-VERBOSE" => "Verbose",
+        "WRITE-DEBUG" => "Debug",
+        _ => return Err(unsupported()),
+    };
+    let pref = if stream == "Error" {
+        "ERRORACTIONPREFERENCE"
+    } else {
+        &identifier(&format!("{stream}Preference"))
+    };
+    let param = if matches!(stream, "Verbose" | "Debug") {
+        identifier(stream)
+    } else {
+        identifier(&format!("{stream}Action"))
+    };
+    let mut explicit_action = None;
     let mut params = HashMap::new();
     let mut unnamed = vec![];
     let mut iter = args.iter();
@@ -148,6 +400,39 @@ pub(super) fn builtin(
                 None if switch => Value::Boolean(true),
                 None => read(ast, scopes, frame, *iter.next().ok_or_else(unsupported)?)?,
             };
+            if let Some(parameter) = action_parameter(&key) {
+                match parse_action(&value) {
+                    Ok(action) if parameter.eq_ignore_ascii_case(&param) => {
+                        explicit_action = Some(action)
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let (kind, message) = match error {
+                            InvalidAction::Conversion(message) => (
+                                "CannotConvertArgumentNoMessage",
+                                format!("Cannot bind parameter '{parameter}'. {message}"),
+                            ),
+                            InvalidAction::Assignment(message) => (
+                                "ParameterBindingFailed",
+                                format!(
+                                    r#"Cannot bind parameter '{parameter}' to the target. Exception setting "{parameter}": "{message}""#
+                                ),
+                            ),
+                        };
+                        return command_error(
+                            scopes,
+                            frame,
+                            Error::WriteError {
+                                id: format!(
+                                    "{kind},Microsoft.PowerShell.Commands.Write{stream}Command"
+                                ),
+                                message,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             if params.insert(key, value).is_some() {
                 return Err(unsupported());
             }
@@ -162,26 +447,22 @@ pub(super) fn builtin(
             .ok_or_else(unsupported)?;
         params.insert((*key).to_owned(), value);
     }
+    let mut stream_action = action(scopes, frame, pref);
+    if matches!(param.as_str(), "VERBOSE" | "DEBUG")
+        && let Some(explicit) = params.remove(&param)
+    {
+        stream_action = if switch(Some(explicit), ast.span(id))? {
+            Action::Continue
+        } else {
+            Action::Silent
+        };
+    } else if let Some(explicit) = explicit_action {
+        stream_action = explicit;
+    }
     let mut take = |key: &str| params.remove(key);
     let text = |v: &Value| data::scalar_string(v).ok_or_else(unsupported);
-    let action = match cmd {
-        "WRITE-ERROR" => take("ERRORACTION"),
-        "WRITE-WARNING" => take("WARNINGACTION"),
-        "WRITE-INFORMATION" => take("INFORMATIONACTION"),
-        "WRITE-PROGRESS" => take("PROGRESSACTION"),
-        _ => None,
-    };
-    let action = action
-        .as_ref()
-        .map(text)
-        .transpose()?
-        .map(|s| identifier(&s));
-    let mut quiet = match action.as_deref() {
-        Some("IGNORE") => true,
-        Some("SILENTLYCONTINUE") => cmd != "WRITE-INFORMATION",
-        None | Some("CONTINUE" | "STOP") => false,
-        _ => return Err(unsupported()),
-    };
+    let quiet = stream_action == Action::Ignore
+        || (stream_action == Action::Silent && cmd != "WRITE-INFORMATION");
     let event = match cmd {
         "WRITE-INFORMATION" => {
             let value = take("MESSAGEDATA").ok_or_else(unsupported)?;
@@ -189,9 +470,8 @@ pub(super) fn builtin(
         }
         "WRITE-PROGRESS" => {
             let event = progress(&mut params, ast.span(id))?;
-            if matches!(event, Event::Error(_)) {
-                scopes.last_mut().unwrap().assignment = None;
-                quiet = false;
+            if let Event::Error(error) = event {
+                return command_error(scopes, frame, error);
             }
             event
         }
@@ -216,10 +496,6 @@ pub(super) fn builtin(
                 }
                 "WRITE-VERBOSE" | "WRITE-DEBUG" => {
                     let verbose = cmd == "WRITE-VERBOSE";
-                    quiet = !switch(
-                        take(if verbose { "VERBOSE" } else { "DEBUG" }),
-                        ast.span(id),
-                    )?;
                     if verbose {
                         Event::Verbose(message)
                     } else {
@@ -233,23 +509,64 @@ pub(super) fn builtin(
     if !params.is_empty() {
         return Err(unsupported());
     }
-    if action.as_deref() == Some("STOP") {
-        // Warning, information and progress records arrive before the throw.
-        // Defer termination so a sink can still cancel on that last record.
-        let (stream, detail) = match event {
-            Event::Warning(ref message) => ("Warning", message.clone()),
-            Event::Information(ref value) => ("Information", text(value.value())?),
-            Event::Progress(ref p) => ("Progress", p.activity.clone().unwrap_or_default()),
-            Event::Error(_) if cmd == "WRITE-PROGRESS" => return Ok(Some(event)),
-            Event::Error(error) => return Err(error),
-            _ => return Err(unsupported()),
+    if stream_action == Action::Break {
+        return command_error(
+            scopes,
+            frame,
+            Error::WriteError {
+                id: format!("NotImplemented,Microsoft.PowerShell.Commands.Write{stream}Command"),
+                message: "The method or operation is not implemented.".into(),
+            },
+        );
+    }
+    if stream_action == Action::Inquire && stream != "Debug" {
+        let detail = match &event {
+            Event::Error(Error::WriteError { message, .. }) => message.as_str(),
+            _ => "Continue with this operation?",
         };
-        scopes.last_mut().unwrap().deferred_error = Some(Error::WriteError {
+        let error = Error::WriteError {
+            id: format!(
+                "HostFunctionNotImplemented,Microsoft.PowerShell.Commands.Write{stream}Command"
+            ),
+            message: no_prompt(detail),
+        };
+        let next = command_error(scopes, frame, error);
+        if matches!(event, Event::Error(_)) {
+            return next;
+        }
+        scopes.last_mut().unwrap().deferred_event = Some(next);
+    }
+    if stream_action == Action::Stop {
+        // Non-error streams emit their record before terminating. Keep
+        // cancellation possible between the record and the deferred error.
+        let detail = match &event {
+            Event::Warning(s) | Event::Verbose(s) | Event::Debug(s) => s.clone(),
+            Event::Information(value) => match value.value() {
+                Value::Null | Value::AutomationNull => {
+                    "System.Management.Automation.InformationRecord".into()
+                }
+                value => {
+                    match members::invoke(frame, value.clone(), "ToString", &[], ast.span(id))? {
+                        Some(Value::String(s)) => s.to_string(),
+                        _ => return Err(unsupported()),
+                    }
+                }
+            },
+            Event::Progress(p) => p.activity.clone().unwrap_or_default(),
+            _ => {
+                if let Event::Error(error) = event {
+                    return Err(error);
+                } else {
+                    return Err(unsupported());
+                }
+            }
+        };
+        scopes.last_mut().unwrap().deferred_event = Some(Err(Error::WriteError {
             id: format!("ActionPreferenceStop,Microsoft.PowerShell.Commands.Write{stream}Command"),
             message: format!(
                 r#"The running command stopped because the preference variable "{stream}Preference" or common parameter is set to Stop: {detail}"#
             ),
-        });
+        }));
     }
     Ok((!quiet).then_some(event))
 }

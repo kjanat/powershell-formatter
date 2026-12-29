@@ -8,6 +8,7 @@ pub(super) fn enumerable(frame: &mut Frame<'_>, value: Value) -> Vec<Value> {
         match frame.inspect(h) {
             Ok(Object::Array(a)) => return a.to_vec(),
             Ok(Object::StringCollection(items)) => return items.clone(),
+            Ok(Object::List(_)) => return frame.list_items(h).unwrap_or_default(),
             Ok(Object::View(view)) => return members::enumerate_view(frame, *view),
             _ => {}
         }
@@ -167,7 +168,10 @@ pub(super) fn eval(
                     "NULL" => Value::Null,
                     "TRUE" => Value::Boolean(true),
                     "FALSE" => Value::Boolean(false),
-                    _ => lookup(scopes, &key).cloned().unwrap_or(Value::Null),
+                    _ => lookup(scopes, frame, &key)
+                        .cloned()
+                        .or_else(|| crate::commands::default_preference(&key))
+                        .unwrap_or(Value::Null),
                 }
             }
             Node::ConstantExpression { value } => data::constant(value, span)?,
@@ -175,6 +179,9 @@ pub(super) fn eval(
             Node::ArrayLiteral { .. } => array(frame, args.collect()),
             Node::Hashtable { .. } => {
                 let h = frame.dictionary(Order::Unordered);
+                frame
+                    .set_initial_capacity(h, args.len() / 2)
+                    .map_err(|_| unsupported())?;
                 while let Some(key) = args.next() {
                     frame
                         .set_key(h, key, args.next().unwrap())
@@ -182,14 +189,51 @@ pub(super) fn eval(
                 }
                 Value::Object(h)
             }
+            Node::TypeExpression { type_name } => {
+                members::types::literal(&type_name.full_name, span)?
+            }
             Node::ConvertExpression {
-                type_constraint, ..
+                type_constraint,
+                child,
             } => {
                 let Node::TypeConstraint { type_name } = &ast[*type_constraint] else {
                     return Err(unsupported());
                 };
                 let value = args.next().unwrap();
-                if type_name.full_name.eq_ignore_ascii_case("ordered") {
+                if type_name.full_name.eq_ignore_ascii_case("ref") {
+                    let ty = members::reference_type(frame, &value, span)?;
+                    if let Node::VariableExpression { .. } = ast[*child] {
+                        let key = identifier(variable(ast, *child)?);
+                        let scope = ancestors(scopes)
+                            .find(|s| s.variables.contains_key(&key))
+                            .ok_or_else(|| Error::Invocation {
+                                span,
+                                id: "NonExistingVariableReference",
+                                message:
+                                    "[ref] cannot be applied to a variable that does not exist."
+                                        .into(),
+                            })?;
+                        let mut cells = scope.references.borrow_mut();
+                        let cell = *cells.entry(key.clone()).or_insert_with(|| {
+                            frame.typed_reference(value, Some(ty)).expect("live value")
+                        });
+                        if matches!(key.as_str(), "_" | "PSITEM") {
+                            cells.insert("_".into(), cell);
+                            cells.insert("PSITEM".into(), cell);
+                        }
+                        Value::Object(cell)
+                    } else {
+                        Value::Object(
+                            frame
+                                .typed_reference(value, Some(ty))
+                                .map_err(|_| unsupported())?,
+                        )
+                    }
+                } else if let Some(result) =
+                    members::types::cast(&type_name.full_name, &value, span)
+                {
+                    result?
+                } else if type_name.full_name.eq_ignore_ascii_case("ordered") {
                     let Value::Object(h) = value else {
                         return Err(unsupported());
                     };
@@ -202,6 +246,9 @@ pub(super) fn eval(
                         .map(|(k, v)| (k.to_owned(), v.clone()))
                         .collect();
                     let ordered = frame.dictionary(Order::Ordered);
+                    frame
+                        .set_initial_capacity(ordered, entries.len())
+                        .map_err(|_| unsupported())?;
                     for (k, v) in entries {
                         frame.set_key(ordered, k, v).map_err(|_| unsupported())?;
                     }
@@ -211,11 +258,15 @@ pub(super) fn eval(
                         identifier(&type_name.full_name).as_str(),
                         "STRING" | "SYSTEM.STRING"
                     ) {
-                        if value == Value::AutomationNull {
+                        if let Value::Utf16(_) = value {
+                            value
+                        } else if let Value::Char(c @ 0xd800..=0xdfff) = value {
+                            Value::Utf16(vec![c].into())
+                        } else if value == Value::AutomationNull {
                             Value::Null
                         } else {
                             Value::String(
-                                data::join_string(frame, &value, span, &separator(scopes)?)
+                                data::join_string(frame, &value, span, &separator(scopes, frame)?)
                                     .ok_or_else(unsupported)?
                                     .into(),
                             )
@@ -257,10 +308,7 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if !key.eq_ignore_ascii_case("MaxValue") {
-                        return Err(unsupported());
-                    }
-                    data::max_value(&type_name.full_name, span)?
+                    members::types::static_value(&type_name.full_name, key, span)?
                 } else {
                     members::read(frame, args.next().unwrap(), key, span)?
                 }
@@ -278,10 +326,13 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if !key.eq_ignore_ascii_case("new") {
-                        return Err(unsupported());
-                    }
-                    data::new_array(frame, &type_name.full_name, &args.collect::<Vec<_>>(), span)?
+                    members::types::construct(
+                        frame,
+                        &type_name.full_name,
+                        key,
+                        &args.collect::<Vec<_>>(),
+                        span,
+                    )?
                 } else {
                     let receiver = args.next().unwrap();
                     values.push(members::invoke(

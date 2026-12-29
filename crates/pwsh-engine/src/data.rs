@@ -13,10 +13,11 @@ use pwsh_runtime::Order;
 use pwsh_runtime::Value;
 use pwsh_runtime::split_array_type;
 
+pub(super) const ORDERED_ITEM_RANGE: &str = "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')";
 pub(super) const ORDERED_SET_RANGE: &str =
     "Specified argument was out of the range of valid values. (Parameter 'index')";
 
-fn type_name(name: &str) -> Option<String> {
+pub(super) fn type_name(name: &str) -> Option<String> {
     let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
     let name = base.to_ascii_lowercase();
     let base = match name.strip_prefix("system.").unwrap_or(&name) {
@@ -221,6 +222,12 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         Value::Boolean(true) => "True".into(),
         Value::Boolean(false) => "False".into(),
         Value::String(s) => s.to_string(),
+        Value::TypeCode(code) => {
+            crate::members::types::enum_name("TypeCode", i32::from(*code))?.into()
+        }
+        Value::Enum(name, n) => crate::members::types::enum_name(name, *n)?.into(),
+        Value::Rune(c) => c.to_string(),
+        Value::Culture(name) => name.to_string(),
         Value::Decimal(d) => d.to_string(),
         Value::Single(n) => pwsh_runtime::powershell_single(*n),
         Value::Double(n) => pwsh_runtime::powershell_double(*n),
@@ -439,6 +446,11 @@ pub(super) fn convert(
                 }
                 work.push(Work::Finish(element, results.len()));
                 if element == "Char"
+                    && let Value::Utf16(s) = &value
+                {
+                    remaining = remaining.checked_sub(s.len()).ok_or_else(unsupported)?;
+                    results.extend(s.iter().copied().map(Value::Char));
+                } else if element == "Char"
                     && let Value::String(s) = &value
                 {
                     remaining = remaining
@@ -564,15 +576,40 @@ pub(super) fn index(
 ) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
     // A one-item slice is still an Object[], unlike a single scalar index.
-    let slice = matches!(key, Value::Object(h) if matches!(frame.inspect(h), Ok(Object::Array(_) | Object::View(_) | Object::StringCollection(_))));
+    let slice = matches!(key, Value::Object(h) if matches!(frame.inspect(h), Ok(Object::Array(_) | Object::View(_) | Object::List(_) | Object::StringCollection(_))));
     let indices = enumerable(frame, key);
     let object = match target {
         Value::Object(h) => Some(frame.inspect(*h).map_err(|_| unsupported())?),
         Value::Null => return Err(unsupported()),
         _ => None,
     };
-    if let Some(Object::View(view)) = object {
-        let entries = crate::members::enumerate_view(frame, *view);
+    if !slice
+        && let Value::Object(h) = target
+        && matches!(
+            object,
+            Some(
+                Object::List(_)
+                    | Object::View(pwsh_runtime::DictionaryView {
+                        kind: pwsh_runtime::ViewKind::Entries,
+                        ..
+                    })
+            )
+        )
+    {
+        let n = indices
+            .first()
+            .and_then(subscript)
+            .ok_or_else(unsupported)?;
+        let Ok(count) = frame.list_count(*h) else {
+            return Ok(Value::Null);
+        };
+        let Some(i) = position(count, n) else {
+            return Ok(Value::Null);
+        };
+        return frame.list_item(*h, i).map_err(|_| unsupported());
+    }
+    if matches!(object, Some(Object::View(_) | Object::List(_))) {
+        let entries = enumerable(frame, target.clone());
         let mut values = Vec::new();
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;
@@ -589,6 +626,7 @@ pub(super) fn index(
             .map_err(|_| unsupported());
     }
     let text = match target {
+        Value::Utf16(s) => Some(s.to_vec()),
         Value::String(s) => Some(s.encode_utf16().collect::<Vec<_>>()),
         _ => None,
     };
@@ -655,6 +693,14 @@ pub(super) fn index(
         .map_err(|_| unsupported())
 }
 
+pub(super) fn read_only(span: Span) -> Error {
+    Error::Invocation {
+        span,
+        id: "System.NotSupportedException",
+        message: "The OrderedDictionary is read-only and cannot be modified.".into(),
+    }
+}
+
 pub(super) fn set_index(
     frame: &mut Frame<'_>,
     target: &Value,
@@ -693,21 +739,52 @@ pub(super) fn set_index(
                 .replace_string(*h, index, text)
                 .map_err(|_| unsupported())
         }
+        Object::List(_)
+        | Object::View(pwsh_runtime::DictionaryView {
+            kind: pwsh_runtime::ViewKind::Entries,
+            ..
+        }) => {
+            let i = position(
+                frame.list_count(*h).map_err(|_| unsupported())?,
+                subscript(&key).ok_or_else(unsupported)?,
+            )
+            .ok_or_else(unsupported)?;
+            crate::members::invoke(
+                frame,
+                target.clone(),
+                "set_Item",
+                &[Value::Int32(i as i32), value],
+                span,
+            )
+            .map(|_| ())
+        }
         Object::Dictionary(map) => {
-            let key = match key {
-                Value::Int32(i) if map.order() == Order::Ordered => map
-                    .entries()
-                    .nth(i as usize)
-                    .ok_or_else(|| Error::Invocation {
+            if frame.is_read_only(*h) {
+                return Err(read_only(span));
+            }
+            if let Value::Int32(i) = key
+                && map.order() == Order::Ordered
+            {
+                frame
+                    .set_key_at(*h, i as usize, value)
+                    .map_err(|_| Error::Invocation {
                         span,
                         id: "System.ArgumentOutOfRangeException",
                         message: ORDERED_SET_RANGE.into(),
-                    })?
-                    .0
-                    .clone(),
-                key => key,
-            };
-            frame.set_key(*h, key, value).map_err(|_| unsupported())
+                    })
+            } else {
+                frame.set_key(*h, key, value).map_err(|e| {
+                    if e == pwsh_runtime::Error::IndexOutOfBounds {
+                        Error::Invocation {
+                            span,
+                            id: "System.ArgumentOutOfRangeException",
+                            message: ORDERED_ITEM_RANGE.into(),
+                        }
+                    } else {
+                        unsupported()
+                    }
+                })
+            }
         }
         _ => Err(unsupported()),
     }

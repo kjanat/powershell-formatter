@@ -162,3 +162,375 @@ fn narrow_element_overflow_and_wide_indices_are_recoverable() {
         ]
     );
 }
+
+#[test]
+fn rectangular_search_reports_clr_rank_errors_and_continues() {
+    assert_eq!(
+        events(
+            "$a=[int[,]]::new(1,1); $a.Contains(0); $a.IndexOf(0); $a.Contains.Invoke(0); $a.IndexOf.Invoke(0); 42"
+        ),
+        [
+            Err("RankException"),
+            Err("RankException"),
+            Err("DotNetMethodException"),
+            Err("DotNetMethodException"),
+            Ok(Value::Int32(42))
+        ]
+    );
+}
+
+#[test]
+fn enumeration_flattens_each_member_result_once() {
+    assert_eq!(
+        events("$rows=@(@{x=1,2},@{x=3,4}); $rows.x.Count; $rows.x[2]; $rows.x | % { $_ * 2 }"),
+        [4, 3, 2, 4, 6, 8].map(|n| Ok(Value::Int32(n)))
+    );
+    assert_eq!(
+        events("$rows=@(@{x=1,$null},@{y=2},@{x=3,4}); $rows.x"),
+        [
+            Ok(Value::Int32(1)),
+            Ok(Value::Null),
+            Ok(Value::Int32(3)),
+            Ok(Value::Int32(4))
+        ]
+    );
+}
+
+#[test]
+fn cursors_advance_live_arrays_and_isolate_cloned_positions() {
+    assert_eq!(
+        events(
+            "$a=1,2,3;$e=$a.GetEnumerator();$e.MoveNext();$a[0]=77;$e.Current; $f=$e.Clone(); $e; $e.MoveNext(); $f.MoveNext(); $f.get_Current();$f.Reset();$f.MoveNext();$f.Current"
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(77)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Int32(3)),
+            Ok(Value::Boolean(false)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(77))
+        ]
+    );
+    assert_eq!(
+        events("$h=@{a=3};$e=$h.GetEnumerator();$h.a=4;$e.MoveNext();$e.Reset();42"),
+        [
+            Err("InvalidOperationException"),
+            Err("InvalidOperationException"),
+            Ok(Value::Int32(42))
+        ]
+    );
+}
+
+#[test]
+fn rune_and_char_enumerators_keep_distinct_dispose_and_utf16_semantics() {
+    assert_eq!(
+        events(
+            "$e='😀b'.EnumerateRunes(); $e.MoveNext();$e.Current.Value; $e.Current.Utf16SequenceLength; $e.Dispose();$e.MoveNext();$e.Current.Value; $c='😀'.GetEnumerator();$c.MoveNext();$c.Current; $c.Dispose();$c.MoveNext();$c.get_Current()"
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(0x1f600)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(98)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Char(0xd83d)),
+            Err("NullReferenceException"),
+            Err("NullReferenceException")
+        ]
+    );
+}
+
+#[test]
+fn dictionary_entries_are_copies_and_deconstruct_writes_both_cells() {
+    assert_eq!(
+        events(
+            "$d=[ordered]@{x=42}; $e=$d.GetEnumerator();$e.get_Current();$e.MoveNext();$e.Current.set_Value(9);$e.Value;$k=0;$v=0;$e.Entry.Deconstruct([ref]$k,[ref]$v);$k;$v;$e.Entry.Deconstruct(1,2)"
+        ),
+        [
+            Err("InvalidOperationException"),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(42)),
+            Ok(Value::String("x".into())),
+            Ok(Value::Int32(42)),
+            Err("NonRefArgumentToRefParameterMsg")
+        ]
+    );
+    assert_eq!(
+        events("$ro=([ordered]@{x=1}).AsReadOnly();$ro.x=2;$ro['x']=3;$ro.x"),
+        [
+            Err("System.NotSupportedException"),
+            Err("System.NotSupportedException"),
+            Ok(Value::Int32(1))
+        ]
+    );
+}
+
+#[test]
+fn typed_buffers_distinguish_direct_and_bound_span_calls() {
+    assert_eq!(
+        events(
+            "$b=[byte[]]::new(4); $n=9; $r=[ref]$n; (12).TryWriteBigEndian($b,$r);$n;$b[3];(12).TryWriteLittleEndian.Invoke($b,$r);$b[0];$r.Value=17;$n; $n=27;$r.Value"
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(4)),
+            Ok(Value::Byte(12)),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Ok(Value::Byte(0)),
+            Ok(Value::Int32(17)),
+            Ok(Value::Int32(27))
+        ]
+    );
+    assert_eq!(
+        events(
+            "$b=[byte[]]::new(2);$n=7;(12).TryWriteBigEndian($b,[ref]$n);$n;(12).TryFormat($b,[ref]$n,'X2');$n;$b;(12).TryFormat($b,1);(12).TryFormat($b,[ref]$missing)"
+        ),
+        [
+            Ok(Value::Boolean(false)),
+            Ok(Value::Int32(0)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Byte(48)),
+            Ok(Value::Byte(67)),
+            Err("NonRefArgumentToRefParameterMsg"),
+            Err("NonExistingVariableReference")
+        ]
+    );
+    assert_eq!(
+        events(
+            "$c=[char[]]::new(2); 'yes'.TryCopyTo($c); 'xy'.CopyTo($c); $c; 'xyz'.CopyTo($c);'a'.TryCopyTo.Invoke($c);'a'.GetPinnableReference();(1,2).Address(0);(1,2).Address.Invoke(1)"
+        ),
+        [
+            Ok(Value::Boolean(false)),
+            Ok(Value::Char(120)),
+            Ok(Value::Char(121)),
+            Err("ArgumentException"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("System.InvalidOperationException"),
+            Err("System.InvalidOperationException"),
+            Ok(Value::Int32(2))
+        ]
+    );
+}
+
+#[test]
+fn serialization_writes_typed_fields_without_deserializing_code() {
+    assert_eq!(
+        events(
+            "$ctx=[Runtime.Serialization.StreamingContext]::new(1);$f=[Runtime.Serialization.FormatterConverter]::new();$i=[Runtime.Serialization.SerializationInfo]::new([decimal],$f); $n=-1.10d; $n.GetObjectData($i,$ctx);$i.MemberCount;$i.GetInt32('lo');$i.GetInt32('flags');$n.GetObjectData($i,$ctx);$n.OnDeserialization($null)"
+        ),
+        [
+            Ok(Value::Int32(4)),
+            Ok(Value::Int32(110)),
+            Ok(Value::Int32(-2147352576)),
+            Err("SerializationException")
+        ]
+    );
+    assert_eq!(
+        events(
+            "$d=@{a=42};$ctx=[Runtime.Serialization.StreamingContext]::new(1);$f=[Runtime.Serialization.FormatterConverter]::new();$i=[Runtime.Serialization.SerializationInfo]::new($d.GetType(),$f);$d.GetObjectData($i,$ctx);$i.MemberCount;$i.GetInt32('HashSize');$i.GetInt32('Version');$i.GetValue('Values',[object[]]);([ordered]@{}).OnDeserialization($null)"
+        ),
+        [
+            Ok(Value::Int32(6)),
+            Ok(Value::Int32(3)),
+            Ok(Value::Int32(1)),
+            Ok(Value::Int32(42)),
+            Err("SerializationException")
+        ]
+    );
+}
+
+#[test]
+fn list_entries_distinguish_temporary_boxes_and_copies() {
+    assert_eq!(
+        events(
+            "$d=[ordered]@{A=2;B=4};$d.set_Item('a',66);$d.Keys.get_Item(0); $l=$d.Keys.SyncRoot; $l.Item(0).set_Value(88);$d[0];$d.A; $e=$l.Item(0);$e.set_Value(99); $d[0]; $e.Value; $s=$l[0].set_Value;$s.Invoke(111);$d[0]"
+        ),
+        [
+            Ok(Value::String("a".into())),
+            Ok(Value::Int32(88)),
+            Ok(Value::Int32(66)),
+            Ok(Value::Int32(88)),
+            Ok(Value::Int32(99)),
+            Ok(Value::Int32(88))
+        ]
+    );
+    assert_eq!(
+        events(
+            "$d=[ordered]@{}; $l=$d.Keys.SyncRoot; $l.AddRange((1,2,3,4)); $r=$l.GetRange(1,2); $l.Clear(); $r.Count;$r.get_Count(); $r.Capacity;$r.get_Capacity(); $r.SyncRoot.Equals($l); $r.get_IsReadOnly()"
+        ),
+        [
+            Ok(Value::Null),
+            Err("InvalidOperationException"),
+            Ok(Value::Int32(4)),
+            Ok(Value::Int32(4)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(false))
+        ]
+    );
+}
+
+#[test]
+fn typed_references_and_cursor_sources_survive_collection() {
+    let source = format!(
+        "$a=1,2;$e=$a.GetEnumerator();$next=$e.MoveNext;$a=$null; $n=42;$r=[ref]$n; $n='changed';{} $r.GetType().Name; $r.Value; $next.Invoke();$e.Current; $e",
+        "$junk=@{};".repeat(140)
+    );
+    assert_eq!(
+        events(&source),
+        [
+            Ok(Value::String("PSReference`1".into())),
+            Ok(Value::String("changed".into())),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(1)),
+            Ok(Value::Int32(2))
+        ]
+    );
+}
+
+#[test]
+fn unsupported_span_conversions_do_not_overwrite_destinations() {
+    assert_eq!(
+        events(
+            "$dest=[byte[]]::new(8);$n=11; $true.TryFormat($dest,[ref]$n); (3).TryFormat($dest,[ref]$n,$null,$null);(3).TryFormat($dest,[ref]$n,'X','en-US');$dest[0];$n"
+        ),
+        [
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodCountCouldNotFindBest"),
+            Ok(Value::Byte(0)),
+            Ok(Value::Int32(11))
+        ]
+    );
+}
+
+#[test]
+fn remove_at_checks_backing_entries_before_mutation() {
+    assert_eq!(
+        events(
+            "$d=[ordered]@{};$a=$d.Keys.SyncRoot;$a.Add(7);$a.Add($null);$d.RemoveAt(0);$d.RemoveAt(1);$d.Count"
+        ),
+        [
+            Ok(Value::Int32(0)),
+            Ok(Value::Int32(1)),
+            Err("InvalidCastException"),
+            Err("NullReferenceException"),
+            Ok(Value::Int32(2))
+        ]
+    );
+}
+
+#[test]
+fn bound_reference_returns_copy_one_utf16_code_unit() {
+    assert_eq!(
+        events(
+            "'ab'.GetPinnableReference.Invoke();'😀'.GetPinnableReference.Invoke();''.GetPinnableReference.Invoke()"
+        ),
+        [
+            Ok(Value::Char(97)),
+            Ok(Value::Char(0xd83d)),
+            Ok(Value::Char(0))
+        ]
+    );
+}
+
+#[test]
+fn span_conversion_errors_respect_overload_and_call_path() {
+    assert_eq!(
+        events(
+            r#"
+        $m='a'.ToUpper.MemberType
+        $c=[char[]]::new(16)
+        $n=17
+        $m.TryFormat($c,[ref]$n,$null,$null)
+        $m.TryFormat($c,[ref]$n,'G',7)
+        (3).TryFormat($c,[ref]$n,$null)
+        (3).TryWriteLittleEndian.Invoke('abc',1)
+        (3).TryWriteLittleEndian('abc',1)
+        $n
+        $m.TryFormat($c,[ref]$n,'D',$null)
+        $n
+        $c[0]
+    "#
+        ),
+        [
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("NonRefArgumentToRefParameterMsg"),
+            Ok(Value::Int32(17)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Char(54))
+        ]
+    );
+}
+
+#[test]
+fn serialization_get_value_converts_the_stored_field_to_the_requested_type() {
+    assert_eq!(
+        events(
+            r#"
+        $ctx=[Runtime.Serialization.StreamingContext]::new(1)
+        $f=[Runtime.Serialization.FormatterConverter]::new()
+        $i=[Runtime.Serialization.SerializationInfo]::new([decimal],$f)
+        $n=-1.10d
+        $n.GetObjectData($i,$ctx)
+        $i.GetValue('lo',[string])
+        $i.GetValue.Invoke('lo',[long])
+        $i.GetValue('lo',$null)
+        $i.GetValue('lo','abc')
+        $i.GetValue('lo',[object[]])
+        $i.GetValue($null,[int])
+        $i.GetInt32('lo')
+    "#
+        ),
+        [
+            Ok(Value::String("110".into())),
+            Ok(Value::Int64(110)),
+            Err("ArgumentNullException"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("InvalidCastException"),
+            Err("SerializationException"),
+            Ok(Value::Int32(110))
+        ]
+    );
+}
+
+#[test]
+fn serialization_preserves_box_aliases_and_fields_added_before_a_collision() {
+    assert_eq!(
+        events(
+            r#"
+        $ctx=[Runtime.Serialization.StreamingContext]::new(1)
+        $f=[Runtime.Serialization.FormatterConverter]::new()
+        $i=[Runtime.Serialization.SerializationInfo]::new([int],$f)
+        $o=[ordered]@{A=2}
+        $d=@{A=2}
+        $o.GetObjectData($i,$ctx)
+        $d.GetObjectData($i,$ctx)
+        $i.MemberCount
+        $i.GetValue('ArrayList','array')[0].set_Value(88)
+        $o[0]
+        $i.GetValue('Version','datetime')
+        $n=1.5d
+        $n.GetObjectData($i,$ctx)
+        $i.MemberCount
+        $i.GetInt32('lo')
+    "#
+        ),
+        [
+            Err("SerializationException"),
+            Ok(Value::Int32(6)),
+            Ok(Value::Int32(88)),
+            Err("InvalidCastException"),
+            Ok(Value::Int32(10)),
+            Ok(Value::Int32(15))
+        ]
+    );
+}
