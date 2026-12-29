@@ -31,7 +31,7 @@
 			"input": []
 		},
 		"containers": {
-			"source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }; $grid = [int[,]]::new(2,3); $grid[1,0] = 7; ,$grid",
+			"source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }; $grid = [int[,]]::new(2,3); $grid[1,0] = 7; ,$grid; ,([int[][]]@(@(1,2),@(3,4),$null))",
 			"input": []
 		},
 		"pipeline-input": {

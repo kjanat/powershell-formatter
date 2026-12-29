@@ -140,6 +140,67 @@ fn valid_decimal(value: &str) -> bool {
             .is_ok_and(|n| n < 1 << 96)
 }
 
+// Array covariance allows String[] in an Object[] slot, but not Int32[].
+// Both descriptors are independently checked by valid_elements.
+fn compatible_element(expected: &str, actual: &str) -> bool {
+    if expected == actual {
+        return true;
+    }
+    let Some(suffix) = expected.strip_prefix("Object") else {
+        return false;
+    };
+    actual.strip_suffix(suffix).is_some_and(|base| {
+        matches!(base, "String" | "Hashtable" | "OrderedDictionary") || base.ends_with(']')
+    })
+}
+
+// Type.Name appends one rank suffix per array layer, e.g. Int32[,][].
+// Check the entire descriptor even when the array contains no items.
+fn valid_elements(element: &str, items: &[Typed]) -> bool {
+    use Typed::*;
+    let mut base = element;
+    let mut outer = None;
+    while let Some((inner, suffix)) = base.rsplit_once('[') {
+        let Some(commas) = suffix.strip_suffix(']') else {
+            return false;
+        };
+        if commas.len() >= 32 || !commas.bytes().all(|b| b == b',') {
+            return false;
+        }
+        outer.get_or_insert((inner, commas.len() + 1));
+        base = inner;
+    }
+    let accepts: fn(&Typed) -> bool = match base {
+        "Object" => |_| true,
+        "String" => |v| matches!(v, String { .. } | Null {}),
+        "Hashtable" => |v| matches!(v, Hashtable { .. } | Null {}),
+        "OrderedDictionary" => |v| matches!(v, OrderedDictionary { .. } | Null {}),
+        "Boolean" => |v| matches!(v, Boolean { .. }),
+        "Byte" => |v| matches!(v, Byte { .. }),
+        "SByte" => |v| matches!(v, SByte { .. }),
+        "Int16" => |v| matches!(v, Int16 { .. }),
+        "UInt16" => |v| matches!(v, UInt16 { .. }),
+        "Int32" => |v| matches!(v, Int32 { .. }),
+        "UInt32" => |v| matches!(v, UInt32 { .. }),
+        "Int64" => |v| matches!(v, Int64 { .. }),
+        "UInt64" => |v| matches!(v, UInt64 { .. }),
+        "Decimal" => |v| matches!(v, Decimal { .. }),
+        "Single" => |v| matches!(v, Single { .. }),
+        "Double" => |v| matches!(v, Double { .. }),
+        _ => return false,
+    };
+    let Some((inner, rank)) = outer else {
+        return items.iter().all(accepts);
+    };
+    items.iter().all(|item| match item {
+        Null {} => true,
+        Array {
+            element, lengths, ..
+        } => lengths.len() == rank && compatible_element(inner, element),
+        _ => false,
+    })
+}
+
 impl Typed {
     fn valid(&self) -> bool {
         match self {
@@ -163,11 +224,12 @@ impl Typed {
                 lengths,
                 lower_bounds,
                 items,
-                ..
+                element,
             } => {
                 !lengths.is_empty()
                     && lengths.len() == lower_bounds.len()
                     && lengths.iter().copied().try_fold(1, usize::checked_mul) == Some(items.len())
+                    && valid_elements(element, items)
                     && items.iter().all(Self::valid)
             }
             Self::Hashtable { entries } | Self::OrderedDictionary { entries } => {
@@ -246,13 +308,49 @@ fn reject_invalid_recordings() {
         ("Double", "1e400"),
     ] {
         let mut result = SNAPSHOT["cases"]["containers"]["result"].clone();
-        result["records"][0]["value"]["entries"][0]["value"]["items"][0] =
+        result["records"][0]["value"]["entries"][2]["value"]["items"][0] =
             json!({"type":kind,"value":text});
         assert!(decode(&result).is_err(), "{kind} {text}");
     }
     let mut result = SNAPSHOT["cases"]["empty"]["result"].clone();
     result["termination"]["status"] = 7.into();
     assert!(decode(&result).is_err());
+}
+
+#[test]
+fn array_declarations_constrain_items_even_in_nested_arrays() {
+    let mut result = SNAPSHOT["cases"]["containers"]["result"].clone();
+    assert_eq!(result["records"][3]["value"]["element"], "Int32[]");
+    assert!(decode(&result).is_ok());
+    for name in ["String[]", "Int32[,]", "Int32", "banana[]"] {
+        result["records"][3]["value"]["element"] = name.into();
+        assert!(decode(&result).is_err(), "{name}");
+    }
+
+    let mut result = SNAPSHOT["cases"]["array"]["result"].clone();
+    let mut accepts = |name: &str, items: Vec<Value>| {
+        result["records"][0]["value"] = json!({
+            "type":"Array", "element":name, "lengths":[items.len()],
+            "lowerBounds":[0], "items":items
+        });
+        decode(&result).is_ok()
+    };
+    let nested = |element: &str| {
+        json!({
+            "type":"Array","element":element,"lengths":[0],"lowerBounds":[0],"items":[]
+        })
+    };
+    assert!(accepts("Object[]", vec![nested("String")]));
+    assert!(!accepts("Object[]", vec![nested("Int32")]));
+    assert!(!accepts("Object[]", vec![nested("banana[]")]));
+    let string = json!({"type":"String","value":"x"});
+    assert!(!accepts("Int32", vec![string.clone()]));
+    assert!(!accepts("Int32", vec![json!({"type":"Null"})]));
+    assert!(accepts("Object", vec![string, json!({"type":"Null"})]));
+    assert!(accepts("Int32[]", vec![]));
+    for name in ["banana", "banana[]", "banana[,][]", "Int32[foo]", ""] {
+        assert!(!accepts(name, vec![]), "{name}");
+    }
 }
 
 #[test]
