@@ -341,3 +341,23 @@ fn string_members_distinguish_read_only_and_parameterized_properties() {
         ));
     }
 }
+
+#[test]
+fn bound_members_are_distinct_from_absent_keys() {
+    assert_eq!(
+        outputs(
+            "$a=@{}; $a.Item.Count; $a.Add.Count; $a.Keys.Count; $a.x=1; $a.y=2; $a.Values.Count; $a.Keys.Length; $x='abc'; $x.Chars.Count"
+        ),
+        [1, 1, 0, 2, 1, 1].map(Value::Int32)
+    );
+    for source in ["$a=@{}; $a.Item", "$a=@{}; $a.Add"] {
+        assert!(matches!(
+            run(&mut Session::default(), source, |_| panic!()),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    assert_eq!(
+        outputs("$a=@{}; $a.Item=1; $a.Add=2; $a.item; $a.ADD; $a.missing"),
+        [Value::Int32(1), Value::Int32(2), Value::Null]
+    );
+}

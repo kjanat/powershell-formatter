@@ -214,13 +214,23 @@ fn read(
             _ => return Err(Error::Unsupported(ast.span(id))),
         }
     };
-    for (member, key) in keys.into_iter().rev() {
+    while let Some((member, key)) = keys.pop() {
         let property = identifier(key);
         let unsupported = || Error::Unsupported(ast.span(member));
         let size = |n| {
             i32::try_from(n)
                 .map(Value::Int32)
                 .map_err(|_| unsupported())
+        };
+        // Bound methods and collection views can answer scalar queries
+        // without materializing a CLR wrapper or losing the receiver.
+        let mut member_size = |count: usize| {
+            let (_, next) = keys.pop().ok_or_else(unsupported)?;
+            match identifier(next).as_str() {
+                "COUNT" => size(count),
+                "LENGTH" => Ok(Value::Int32(1)),
+                _ => Err(unsupported()),
+            }
         };
         if matches!(
             property.as_str(),
@@ -242,13 +252,21 @@ fn read(
                         "LENGTH" => Value::Int32(1),
                         "ISREADONLY" | "ISFIXEDSIZE" | "ISSYNCHRONIZED" => Value::Boolean(false),
                         "SYNCROOT" => Value::Object(*h),
-                        "KEYS" | "VALUES" => return Err(unsupported()),
+                        // These return collections or bound members. A missing
+                        // key would silently turn them into a null record.
+                        "KEYS" | "VALUES" => member_size(map.entries().count())?,
+                        "ITEM" | "ADD" | "CLEAR" | "CLONE" | "CONTAINS" | "CONTAINSKEY"
+                        | "CONTAINSVALUE" | "COPYTO" | "GET_ITEM" | "SET_ITEM"
+                        | "GETENUMERATOR" | "GET_ISREADONLY" | "GET_ISFIXEDSIZE"
+                        | "GET_ISSYNCHRONIZED" | "GET_KEYS" | "GET_VALUES" | "REMOVE"
+                        | "GET_SYNCROOT" | "GET_COUNT" | "GETOBJECTDATA" | "ONDESERIALIZATION"
+                        | "GETTYPE" | "TOSTRING" | "EQUALS" | "GETHASHCODE" => member_size(1)?,
                         _ => Value::Null,
                     }
                 }
             }
             (Value::Null, "COUNT" | "LENGTH") => Value::Int32(0),
-            (Value::String(_), "CHARS") => return Err(unsupported()),
+            (Value::String(_), "CHARS") => member_size(1)?,
             (Value::String(text), "LENGTH") => size(text.encode_utf16().count())?,
             (_, "COUNT" | "LENGTH") => Value::Int32(1),
             _ => Value::Null,
