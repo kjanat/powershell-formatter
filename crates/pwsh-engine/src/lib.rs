@@ -104,6 +104,9 @@ struct Scope<'a> {
     pending: Option<Pending>,
     caller: Option<usize>,
     shared: Option<usize>,
+    // Named blocks update their enclosing item. A pipeline stage has
+    // a private item even when it shares other variables with its caller.
+    item_owner: Option<usize>,
     variables: HashMap<String, Value>,
     functions: HashMap<String, NodeId>,
 }
@@ -149,6 +152,7 @@ fn block(ast: &Ast, id: NodeId) -> Result<Scope<'_>, Error> {
         pending: None,
         caller: None,
         shared: None,
+        item_owner: None,
         variables: HashMap::new(),
         functions: HashMap::new(),
     })
@@ -343,7 +347,12 @@ fn store(
             Target::Variable(target) => {
                 let key = writable(ast, target, false)?;
                 if matches!(key.as_str(), "_" | "PSITEM") {
-                    let vars = &mut scopes.last_mut().unwrap().variables;
+                    let owner = scopes
+                        .last()
+                        .unwrap()
+                        .item_owner
+                        .unwrap_or(scopes.len() - 1);
+                    let vars = &mut scopes[owner].variables;
                     vars.insert("_".into(), value.clone());
                     vars.insert("PSITEM".into(), value.clone());
                 } else if key != "NULL" {
@@ -827,6 +836,10 @@ pub fn execute(
                 None
             } else if top == 0 {
                 inputs.next().map(|s| Value::String(s.as_str().into()))
+            } else if scope.function.is_some() {
+                // A direct call enters process once without a pipeline item.
+                // Writes in begin cannot supply the process input.
+                None
             } else {
                 scope.variables.get("_").cloned()
             };
@@ -854,6 +867,7 @@ pub fn execute(
                     functions: HashMap::new(),
                     caller: Some(top),
                     shared: Some(scope.shared.unwrap_or(top)),
+                    item_owner: Some(top),
                     pending: None,
                     stages: scope.stages.clone(),
                     process: None,

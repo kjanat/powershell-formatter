@@ -432,3 +432,22 @@ fn reflected_method_types_keep_array_brackets_and_respect_delegate_arity() {
         ]
     );
 }
+
+#[test]
+fn collection_search_uses_clr_equality_without_coercion() {
+    assert_eq!(
+        values(
+            "$h=@{x=1.0d}; $h.ContainsValue(1.00d); $a=1.0d,5; $a.Contains(1.00d); $a.IndexOf(1.00d); $a.Contains(1); $a.IndexOf(5L); $b=$h,@{}; $b.Contains($h); $b.Contains(@{}); $n=[double]'NaN'; $c=$n,1; $c.IndexOf($n)"
+        ),
+        [
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Int32(0),
+            Value::Boolean(false),
+            Value::Int32(-1),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Int32(0)
+        ]
+    );
+}

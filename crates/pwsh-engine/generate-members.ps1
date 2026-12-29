@@ -44,7 +44,8 @@ $source = @(
 	'//! Array Get, Set and Address signatures are specialized at lookup time.'
 	'use super::Receiver;'
 	'use super::Receiver::*;'
-	'pub(super) const CORE: &str = "{0}";' -f $core
+	'pub(super) const CORE: &str ='
+	'    "{0}";' -f $core
 	'pub(super) const AUTOMATION: &str = "{0}";' -f $automation
 	''
 	'#[rustfmt::skip]'

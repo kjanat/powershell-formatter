@@ -67,6 +67,19 @@ pub enum Value {
     Object(Handle),
 }
 
+impl Value {
+    /// CLR object equality for collections. Strings compare ordinally,
+    /// numeric types remain distinct and heap objects keep their identity.
+    pub fn clr_equals(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Single(x), Self::Single(y)) if x.is_nan() && y.is_nan() => true,
+            (Self::Double(x), Self::Double(y)) if x.is_nan() && y.is_nan() => true,
+            (Self::Decimal(x), Self::Decimal(y)) => x.normalized() == y.normalized(),
+            _ => self == other,
+        }
+    }
+}
+
 /// Exact base-ten representation. The three coefficient words are low to high.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Decimal {
@@ -235,12 +248,9 @@ impl Dictionary {
         if let Value::String(s) = key {
             return self.string_position(s);
         }
-        self.entries.iter().position(|(name, _)| match (name, key) {
-            (Value::Single(x), Value::Single(y)) if x.is_nan() && y.is_nan() => true,
-            (Value::Double(x), Value::Double(y)) if x.is_nan() && y.is_nan() => true,
-            (Value::Decimal(x), Value::Decimal(y)) => x.normalized() == y.normalized(),
-            _ => name == key,
-        })
+        self.entries
+            .iter()
+            .position(|(name, _)| name.clr_equals(key))
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {

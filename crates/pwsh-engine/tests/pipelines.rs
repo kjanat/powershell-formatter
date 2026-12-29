@@ -115,3 +115,33 @@ fn functions_defined_in_shared_scopes_survive() {
         [Value::String("1|2|3".into())]
     );
 }
+
+#[test]
+fn named_blocks_share_the_item_but_pipeline_stages_restore_it() {
+    assert_eq!(
+        outputs(
+            "function Test-X { begin { $_=87 } process { $_ } end { $PSItem } }; Test-X",
+            &["a"]
+        ),
+        [Value::Null, Value::Null]
+    );
+    assert_eq!(
+        outputs("process { $_=42 } end { $_; $PSItem }", &["a"]),
+        [42, 42].map(Value::Int32)
+    );
+    assert_eq!(
+        outputs(
+            "process { $PSItem=42; 1,2 | ForEach-Object { $_=3; $PSItem }; $_ } end { $_; $PSItem }",
+            &["a"]
+        ),
+        [3, 3, 42, 42, 42].map(Value::Int32)
+    );
+    assert_eq!(
+        outputs("begin {$_=42; $PSItem} process {$_} end {$_}", &["a"]),
+        [
+            Value::Int32(42),
+            Value::String("a".into()),
+            Value::String("a".into())
+        ]
+    );
+}

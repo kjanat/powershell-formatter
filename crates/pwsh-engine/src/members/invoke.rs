@@ -314,9 +314,7 @@ pub(crate) fn invoke(
             },
             _ => string(data::scalar_string(&receiver).ok_or_else(unsupported)?),
         },
-        ("Equals", [other]) => Value::Boolean(
-            compare(&receiver, other).map_or_else(|| receiver == *other, |ord| ord.is_eq()),
-        ),
+        ("Equals", [other]) => Value::Boolean(receiver.clr_equals(other)),
         ("CompareTo", [Value::Null]) if receiver.scalar_type().is_some() => Value::Int32(1),
         ("CompareTo", [other])
             if receiver.scalar_type().is_some() && !matches!(receiver, Value::String(_)) =>
@@ -573,7 +571,7 @@ pub(crate) fn invoke(
                         Value::Boolean(map.get_key(key).is_some())
                     }
                     ("ContainsValue", [query]) => {
-                        Value::Boolean(map.entries().any(|(_, v)| v == query))
+                        Value::Boolean(map.entries().any(|(_, v)| v.clr_equals(query)))
                     }
                     ("Item" | "get_Item", [Value::String(key)]) => {
                         map.get(key).cloned().unwrap_or(Value::Null)
@@ -753,8 +751,8 @@ pub(crate) fn invoke(
                         })?;
                         return Ok(None);
                     }
-                    ("Contains", [query]) => Value::Boolean(a.contains(query)),
-                    ("IndexOf", [query]) => match a.iter().position(|v| v == query) {
+                    ("Contains", [query]) => Value::Boolean(a.iter().any(|v|v.clr_equals(query))),
+                    ("IndexOf", [query]) => match a.iter().position(|v| v.clr_equals(query)) {
                         Some(i) => size(i, span)?,
                         None => Value::Int32(-1),
                     },
