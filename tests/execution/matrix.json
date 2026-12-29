@@ -1,11 +1,12 @@
 {
 	"language": {
+		"dictionary-aliasing": { "status": "supported", "cases": ["object-alias", "parameter-mutation"] },
 		"function-return": { "status": "unsupported", "cases": ["function-output"] },
 		"range-and-multiply": { "status": "unsupported", "cases": ["range", "function-output"] },
-		"pipeline-enumeration": { "status": "unsupported", "cases": ["empty", "null", "array", "enumerated"] },
+		"pipeline-enumeration": { "status": "partial", "cases": ["empty", "null", "array", "enumerated"] },
 		"scalar-types": { "status": "unsupported", "cases": ["scalars"] },
 		"containers": { "status": "unsupported", "cases": ["containers"] },
-		"throw": { "status": "unsupported", "cases": ["throw"] }
+		"throw": { "status": "supported", "cases": ["throw"] }
 	},
 	"builtins": {
 		"ForEach-Object": { "status": "unsupported", "cases": ["range", "function-output"] },
@@ -19,6 +20,6 @@
 	"host": {
 		"pipeline-input": { "status": "unsupported", "cases": ["pipeline-input"] },
 		"ordered-streams": { "status": "unsupported", "cases": ["streams", "progress"] },
-		"termination": { "status": "unsupported", "cases": ["throw", "exit"] }
+		"termination": { "status": "partial", "cases": ["throw", "exit"] }
 	}
 }

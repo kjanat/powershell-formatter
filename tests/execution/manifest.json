@@ -53,6 +53,14 @@
 		"exit": {
 			"source": "1; exit 7; 2",
 			"input": []
+		},
+		"object-alias": {
+			"source": "$a = @{}\n$b = $a\n$b.answer = 42\n$a.answer\n$a.self = $a\n$a = $b = $null",
+			"input": []
+		},
+		"parameter-mutation": {
+			"source": "function Set-Answer($item, $number) { $item.answer = $number }\n$a = @{}\nSet-Answer $a 73\n$a.Answer",
+			"input": []
 		}
 	}
 }

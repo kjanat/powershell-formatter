@@ -1,0 +1,21 @@
+[package]
+name                   = "pwsh-engine"
+version.workspace      = true
+authors.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+description            = "Native execution of PowerShell syntax trees"
+repository.workspace   = true
+license.workspace      = true
+publish                = false
+
+[dependencies]
+pwsh-ast     = { path = "../pwsh-ast" }
+pwsh-runtime = { path = "../pwsh-runtime" }
+
+[dev-dependencies]
+serde.workspace      = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -330,6 +330,11 @@ impl Frame<'_> {
         Ok(Retained { value, _root: root })
     }
 
+    /// Occupied slots since the last collection, including host roots.
+    pub fn live_objects(&self) -> usize {
+        self.session.live_objects()
+    }
+
     /// Explicit safepoint. Pass every live script value, including temporaries.
     /// Omitted handles may become stale. Host roots are always included.
     pub fn collect(&mut self, roots: &[Value]) -> Result<(), Error> {

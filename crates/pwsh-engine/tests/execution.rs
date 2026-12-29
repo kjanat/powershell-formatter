@@ -1,4 +1,4 @@
-//! Offline execution contract. No subprocess, parser or CLR dependency.
+//! Offline execution contract. Native results are checked without a subprocess or CLR.
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -547,8 +547,23 @@ fn matrix_requires_native_evidence() {
     );
     let fixtures = SNAPSHOT["cases"].as_object().unwrap();
     let mut covered = BTreeSet::new();
-    // Reference recordings alone never establish native runtime support.
-    let native: BTreeMap<String, Value> = BTreeMap::new();
+    let native: BTreeMap<String, Value> = [
+        "object-alias",
+        "parameter-mutation",
+        "empty",
+        "null",
+        "throw",
+    ]
+    .into_iter()
+    .map(|case| {
+        let fixture = &fixtures[case];
+        assert_eq!(fixture["input"], json!([]));
+        (
+            case.to_owned(),
+            native_result(fixture["source"].as_str().unwrap()),
+        )
+    })
+    .collect();
     for (case, actual) in &native {
         compare(case, actual).unwrap();
     }
@@ -574,4 +589,40 @@ fn matrix_requires_native_evidence() {
         }
     }
     assert_eq!(covered, fixtures.keys().cloned().collect());
+}
+
+fn native_result(source: &str) -> Value {
+    use pwsh_runtime::Value as RuntimeValue;
+    use std::ops::ControlFlow;
+    let mut session = pwsh_runtime::Session::default();
+    let mut records = Vec::new();
+    let result = pwsh_engine::run(&mut session, source, |record| {
+        let value = match record.value() {
+            RuntimeValue::Int32(n) => Typed::Int32 {
+                value: n.to_string(),
+            },
+            RuntimeValue::Null => Typed::Null {},
+            other => panic!("unexpected output {other:?}"),
+        };
+        records.push(Record::Success { value });
+        ControlFlow::Continue(())
+    });
+    let termination = match result {
+        Ok(ControlFlow::Continue(())) => Termination::Completed { status: 0 },
+        Err(pwsh_engine::Error::Throw { value, .. }) => {
+            let RuntimeValue::String(message) = value.value() else {
+                panic!("expected string throw")
+            };
+            Termination::Throw {
+                status: 1,
+                id: message.to_string(),
+            }
+        }
+        other => panic!("unexpected termination {other:?}"),
+    };
+    assert_eq!(session.live_objects(), 0);
+    json!(Execution {
+        records,
+        termination
+    })
 }

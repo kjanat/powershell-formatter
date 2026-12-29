@@ -1,32 +1,41 @@
 # PowerShell values
 
-A single-threaded Rust host owns a [Session]. A [Frame] borrows it for one run.
+A single-threaded Rust host owns a `Session`. A `Frame` borrows it for one run.
 This crate supplies storage. Parsing and evaluation live outside the value layer.
 
 ```rust
-use pwsh_runtime::{Object, Order, Session, Value};
+use pwsh_runtime::Object;
+use pwsh_runtime::Order;
+use pwsh_runtime::Session;
+use pwsh_runtime::Value;
 
-let mut session = Session::default();
-let returned = {
-    let mut frame = session.frame();
-    let a = frame.dictionary(Order::Unordered);
-    let b = a;
-    frame.set(b, "answer", Value::Int32(42))?;
-    frame.set(a, "self", Value::Object(a))?;
-    frame.retain(Value::Object(a))?
-};
-let Value::Object(id) = *returned.value() else { unreachable!() };
-let Object::Dictionary(map) = session.inspect(id)? else { unreachable!() };
-assert_eq!(map.get("Answer"), Some(&Value::Int32(42)));
-drop(returned);
-session.collect();
-assert_eq!(session.live_objects(), 0);
-# Ok::<(), pwsh_runtime::Error>(())
+fn main() -> Result<(), pwsh_runtime::Error> {
+    let mut session = Session::default();
+    let returned = {
+        let mut frame = session.frame();
+        let a = frame.dictionary(Order::Unordered);
+        let b = a;
+        frame.set(b, "answer", Value::Int32(42))?;
+        frame.set(a, "self", Value::Object(a))?;
+        frame.retain(Value::Object(a))?
+    };
+    let Value::Object(id) = *returned.value() else {
+        unreachable!()
+    };
+    let Object::Dictionary(map) = session.inspect(id)? else {
+        unreachable!()
+    };
+    assert_eq!(map.get("Answer"), Some(&Value::Int32(42)));
+    drop(returned);
+    session.collect();
+    assert_eq!(session.live_objects(), 0);
+    Ok(())
+}
 ```
 
 ## Equality and identity
 
-- [Output] models one emission opportunity. `None` emits nothing and
+- `Output` models one emission opportunity. `None` emits nothing and
   `Some(Value::Null)` emits a null record.
 - Scalars live inline. Equality requires the same variant. Floats use Rust
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
@@ -50,15 +59,15 @@ reject foreign and expired handles. Generation exhaustion stops allocation
 before any ID repeats.
 
 Plain handles are weak. Allocation never triggers collection. For a long run,
-call [Frame::collect] at a safe point with every live script root, including
+call `Frame::collect` at a safe point with every live script root, including
 temporaries and parameters from suspended calls. Omitting a root can invalidate it.
 Dropping the frame on return, error, cancellation or unwinding collects with
-no script roots. A host should use [Frame::retain] for escaping values, including
+no script roots. A host should use `Frame::retain` for escaping values, including
 any session variables it wants to keep between runs.
 
-A [Retained] object holds a reference-counted root token. The slot holds a weak
+A `Retained` object holds a reference-counted root token. The slot holds a weak
 token and container edges hold only handles. Cloning the root extends its lifetime.
-After the last root drops, use [Session::collect] or wait for the next frame exit.
+After the last root drops, use `Session::collect` or wait for the next frame exit.
 Dropping the session invalidates even retained object handles. Scalars and strings
 remain usable independently.
 
@@ -71,16 +80,51 @@ can grow until frame exit.
 ## Measurements
 
 ```sh
-cargo test --locked --offline -p pwsh-runtime steady_state -- --nocapture
+cargo test --locked --offline -p pwsh-runtime -p pwsh-engine -- --nocapture
 cargo bench --locked --offline -p pwsh-runtime --bench values
 ```
 
-On x86-64 Linux with Rust 1.101, Divan measured zero allocations per Int32
-clone and equality check. Constructing the control string allocated once
-(24 bytes). Value occupied 24 bytes, Handle 16, Retained 32, Object 32 and
-each optional slot 48, excluding payload buffers and root tokens. These sizes
-depend on the target and compiler.
+On x86-64 Linux with Rust 1.101, Divan reported zero allocations for
+construction, cloning and equality across all 13 inline variants. Cloning
+and comparing a shared string also allocated nothing. Constructing the
+control string `answer` allocated once (24 bytes).
 
-Across 10,000 iterations in one session, a retained dictionary and array
-referencing each other occupied two slots. Every release and collection left
-zero live objects, and the slot count stayed at two. The test measures slot reuse.
+| Layout        | Bytes |
+| ------------- | ----: |
+| Value         |    24 |
+| Handle        |    16 |
+| Retained      |    32 |
+| Object        |    32 |
+| Optional slot |    48 |
+
+Sizes exclude payload buffers and root tokens and depend on compiler and target.
+
+The two storage benchmarks each build a set of two-array cycles and return a
+reference to the first pair. The temporary arena uses plain indices. Keeping
+that index valid pins the entire arena. The session uses tagged values and
+traces from the retained handle. Timings include setup and teardown with a
+fresh store per iteration.
+
+| Dead pairs | Arena median | Session median | Arena arrays kept | Session arrays kept |
+| ---------: | -----------: | -------------: | ----------------: | ------------------: |
+|          0 |      37.6 ns |         145 ns |                 2 |                   2 |
+|         64 |      3.97 µs |        8.34 µs |               130 |                   2 |
+|      1,024 |      67.1 µs |         145 µs |             2,050 |                   2 |
+
+The arena was faster and had a lower peak allocation at 1,024 dead pairs
+(115 KB versus 248 KB). Session tracing lets a host keep an escaping graph
+and release the other payloads without copying objects or breaking aliases.
+Slot capacity remains available for reuse.
+
+The steady-state test uses one session for 10,000 dictionary and array cycles.
+Each retained pair occupied two slots. Every release and collection left zero
+live objects, and the slot count stayed at two.
+
+## Native execution
+
+`pwsh_engine::run` parses the script and uses a frame for the run. The output
+sink receives retained records and can cancel the entire call stack by
+returning `ControlFlow::Break(())`. Thrown objects stay rooted while the error
+is held. Between statements the engine collects at 64 occupied slots, then
+at twice the surviving count with a minimum of 64. It supplies object locals
+from every active scope, including suspended callers.

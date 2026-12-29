@@ -609,6 +609,44 @@
           "status": 7
         }
       }
+    },
+    "object-alias": {
+      "source": "$a = @{}\n$b = $a\n$b.answer = 42\n$a.answer\n$a.self = $a\n$a = $b = $null",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "42"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "parameter-mutation": {
+      "source": "function Set-Answer($item, $number) { $item.answer = $number }\n$a = @{}\nSet-Answer $a 73\n$a.Answer",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "73"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
     }
   }
 }

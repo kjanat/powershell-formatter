@@ -10,7 +10,7 @@ PowerShell installed.
 The [execution runner](../tests/execution/README.md) **executes** only the
 reviewed programs in its own manifest. It records typed output, stream order
 and termination for the CLR-free engine. Run it manually after reviewing the
-code. Ordinary Rust tests read the checked-in recording.
+code. Ordinary Rust tests compare native results with the checked-in recording.
 
 ## tests/powershell-oracle — the tokenizer oracle
 

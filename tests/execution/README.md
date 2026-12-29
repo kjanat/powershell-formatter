@@ -7,12 +7,12 @@ expression after the return never runs.
 Run the Rust checks from the repository root with cached dependencies.
 
 ```sh
-cargo test --locked --offline -p pwsh-runtime
+cargo test --locked --offline -p pwsh-runtime -p pwsh-engine
 ```
 
 These tests check the recorded sources, inputs, version, typed results and feature
 matrix offline. The comparator reports the first differing field, for example
-`scalars.records[0].value.type` when an Int32 becomes an Int64. Replaying a script
+`scalars.records[0].value.type` when an Int32 becomes an Int64. Regenerating results with PowerShell
 requires the separate opt-in step below.
 
 ## Verify or refresh
@@ -48,5 +48,5 @@ A continued error stays in the record sequence and permits successful completion
 When adding a case, link its ID in [matrix.json](matrix.json), refresh, inspect
 the diff and rerun the Rust checks. Track language features, built-ins and host
 capabilities separately. A row is `supported` when all linked cases match native
-results, `partial` when some match and `unsupported` when none match. All rows
-start unsupported until the Rust engine supplies results.
+results, `partial` when some match and `unsupported` when none match.
+The engine tests execute each claimed case and compare its typed records and termination with the recording.

@@ -494,6 +494,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwsh-engine"
+version = "0.2.0"
+dependencies = [
+ "pwsh-ast",
+ "pwsh-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pwsh-formatter"
 version = "0.2.0"
 dependencies = [
@@ -529,8 +539,6 @@ name = "pwsh-runtime"
 version = "0.2.0"
 dependencies = [
  "divan",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ immutable). Create tags bare: `git tag <version>`.
 
 ## Execution oracle
 
-Use `cargo test --locked --offline -p pwsh-runtime` for routine checks with
+Use `cargo test --locked --offline -p pwsh-runtime -p pwsh-engine` for routine checks with
 cached dependencies. The [opt-in runner](tests/execution/README.md) executes
 reviewed manifest examples with your permissions. Keep parser, formatter,
 fuzz and downloaded corpus inputs out of that manifest.
