@@ -22,6 +22,7 @@ use crate::Span;
 use crate::SyntaxToken;
 use crate::Token;
 use crate::TokenKind as K;
+pub use number::parse_decimal;
 use pwsh_parser::Cursor;
 use pwsh_parser::DiagnosticCode;
 use pwsh_parser::Operator as Op;

@@ -200,6 +200,13 @@ fn fit_decimal(digits: &str, scale: i64) -> Option<(u128, usize)> {
     None
 }
 
+/// Parse signed base-ten text with an optional exponent using the decimal
+/// literal rounding rules. The input has no suffix or unit multiplier.
+pub fn parse_decimal(text: &str) -> Option<Constant> {
+    let magnitude = text.strip_prefix(['+', '-']).unwrap_or(text);
+    decimal(&magnitude.to_ascii_lowercase(), text.starts_with('-'), 1)
+}
+
 fn decimal(number: &str, negative: bool, multiplier: u64) -> Option<Constant> {
     let (mantissa, exponent) = match number.split_once('e') {
         Some((mantissa, exponent)) => {

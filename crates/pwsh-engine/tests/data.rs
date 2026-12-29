@@ -377,3 +377,31 @@ fn string_casts_join_only_the_outer_collection() {
         .map(|s| Value::String(s.into()))
     );
 }
+
+#[test]
+fn decimal_text_keeps_its_precision_and_scale() {
+    let result = scalars(
+        "[decimal]'1.1'; [decimal]'1.1000'; [decimal]'1.1E-2'; [decimal]'1.23456789012345678901234567895'; [decimal]'1,234.50'; [decimal]'1.5kb'; [decimal]1.1; [decimal]'  -0.00300  '; [decimal]'79228162514264337593543950335'",
+    );
+    let actual = result
+        .iter()
+        .map(|v| match v {
+            Value::Decimal(d) => d.to_string(),
+            _ => panic!(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            "1.1",
+            "1.1000",
+            "0.011",
+            "1.2345678901234567890123456790",
+            "1234.50",
+            "1536",
+            "1.1000000000000000888178419700",
+            "-0.00300",
+            "79228162514264337593543950335"
+        ]
+    );
+}

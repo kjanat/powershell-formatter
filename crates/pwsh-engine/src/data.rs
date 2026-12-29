@@ -302,6 +302,34 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     if !matches!(name, "Boolean" | "Char" | "String")
         && let Value::String(s) = &value
     {
+        if name == "Decimal" {
+            // Preserve scale and round once, even when the input has an
+            // exponent. PowerShell's Double detour loses decimal digits.
+            let text = s.trim();
+            let integer_part = text.split(['.', 'e', 'E']).next()?;
+            let ungrouped;
+            let number = if integer_part.contains(',')
+                && !integer_part.trim_start_matches(['+', '-']).starts_with(',')
+            {
+                ungrouped = integer_part.replace(',', "") + &text[integer_part.len()..];
+                &ungrouped
+            } else {
+                text
+            };
+            if let Some(parsed) = pwsh_ast::parse_decimal(number) {
+                return decimal(&parsed.value).map(Value::Decimal);
+            }
+            // Only radix, unit and suffix forms need the literal fallback.
+            // A plain decimal outside the coefficient range must not be
+            // rounded back into range by floating-point conversion.
+            if !number.is_empty()
+                && number
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                return None;
+            }
+        }
         let number = numeric_string(s)?;
         return scalar(frame, name, number, span).or_else(|| hex_integer(name, s));
     }

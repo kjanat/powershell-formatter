@@ -17,6 +17,7 @@ pub use parse::ParseContext;
 pub use parse::ParseError;
 pub use parse::ParseResult;
 pub use parse::parse;
+pub use parse::parse_decimal;
 pub use parse::parse_with_context;
 pub use pwsh_parser::Keyword;
 pub use pwsh_parser::LineIndex;

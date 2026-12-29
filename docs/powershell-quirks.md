@@ -1,8 +1,8 @@
-# PowerShell parser quirks
+# PowerShell quirks
 
 [Tracker #95](https://github.com/kjanat/powershell-formatter/issues/95) follows
 the [formatter's upstream log](pssa-quirks.md). These observations reproduce
-on PowerShell **7.7.1** using the public parser. They are candidates for
+on PowerShell **7.7.1**. They are candidates for
 upstream reports. Confirmation on the development branch is still pending.
 
 Run the following with `pwsh -NoProfile`. It only parses text.
@@ -63,7 +63,30 @@ range to locate the invalid block.
 
 [Class example](../tests/powershell-oracle/ast/fixtures/recovery-clean-block.json)
 
-## Maintaining the record
+## 4. Casting decimal text loses precision
+
+Run this separate, fixed conversion example with `pwsh -NoProfile`.
+
+```powershell
+foreach ($text in '1.1', '1.1000', '1.1E-2') {
+  ([decimal]$text).ToString([cultureinfo]::InvariantCulture)
+}
+```
+
+| Input    | PowerShell 7.7.1                 | Native   |
+| -------- | -------------------------------- | -------- |
+| `1.1`    | `1.1000000000000000888178419700` | `1.1`    |
+| `1.1000` | `1.1000000000000000888178419700` | `1.1000` |
+| `1.1E-2` | `0.0109999999999999993616217608` | `0.011`  |
+
+The first two strings collapse to the same value as the floating-point
+expression `[decimal]1.1`. Both source strings fit exactly into a decimal.
+**We parse base-ten text directly**, preserving its scale and rounding once
+if necessary. An existing floating-point value still converts from its
+binary representation. The [native regression](../crates/pwsh-engine/tests/data.rs)
+checks both paths. This example earns no execution matrix credit.
+
+## Maintaining the parser record
 
 Keep the raw SDK output unchanged. Record the exact upstream and native
 values by JSON pointer in [differences.json](../tests/powershell-oracle/ast/differences.json).
