@@ -1,6 +1,9 @@
 use super::*;
 
 pub(super) fn enumerable(frame: &mut Frame<'_>, value: Value) -> Vec<Value> {
+    if value == Value::AutomationNull {
+        return Vec::new();
+    }
     if let Value::Object(h) = value {
         match frame.inspect(h) {
             Ok(Object::Array(a)) => return a.to_vec(),
@@ -173,11 +176,8 @@ pub(super) fn eval(
             Node::Hashtable { .. } => {
                 let h = frame.dictionary(Order::Unordered);
                 while let Some(key) = args.next() {
-                    let Value::String(key) = key else {
-                        return Err(unsupported());
-                    };
                     frame
-                        .set(h, &key, args.next().unwrap())
+                        .set_key(h, key, args.next().unwrap())
                         .map_err(|_| unsupported())?;
                 }
                 Value::Object(h)
@@ -203,7 +203,7 @@ pub(super) fn eval(
                         .collect();
                     let ordered = frame.dictionary(Order::Ordered);
                     for (k, v) in entries {
-                        frame.set(ordered, &k, v).map_err(|_| unsupported())?;
+                        frame.set_key(ordered, k, v).map_err(|_| unsupported())?;
                     }
                     Value::Object(ordered)
                 } else {
@@ -211,11 +211,15 @@ pub(super) fn eval(
                         identifier(&type_name.full_name).as_str(),
                         "STRING" | "SYSTEM.STRING"
                     ) {
-                        Value::String(
-                            data::join_string(frame, &value, span, &separator(scopes)?)
-                                .ok_or_else(unsupported)?
-                                .into(),
-                        )
+                        if value == Value::AutomationNull {
+                            Value::Null
+                        } else {
+                            Value::String(
+                                data::join_string(frame, &value, span, &separator(scopes)?)
+                                    .ok_or_else(unsupported)?
+                                    .into(),
+                            )
+                        }
                     } else {
                         data::convert(frame, &type_name.full_name, value, span)?
                     }

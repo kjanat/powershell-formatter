@@ -115,10 +115,17 @@ pub(crate) fn invoke(
     let mut outer_count = 0;
     let mut setting = false;
     let mut arguments = std::borrow::Cow::Borrowed(args);
+    if arguments.contains(&Value::AutomationNull) {
+        for arg in arguments.to_mut() {
+            if *arg == Value::AutomationNull {
+                *arg = Value::Null;
+            }
+        }
+    }
     // Each Invoke consumes one bound receiver. An arbitrarily long chain
     // such as $m.Invoke.Invoke...Invoke() uses no native recursion.
     let method = loop {
-        if receiver == Value::Null {
+        if matches!(receiver, Value::Null | Value::AutomationNull) {
             return Err(Error::Invocation {
                 span,
                 id: "InvokeMethodOnNull",
@@ -527,8 +534,14 @@ pub(crate) fn invoke(
                         if map.get(key).is_some() {
                             let spelling = map
                                 .entries()
-                                .find(|(k, _)| identifier(k) == identifier(key))
-                                .map(|(k, _)| k)
+                                .filter_map(|(k, _)| {
+                                    if let Value::String(s) = k {
+                                        Some(s.as_ref())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .find(|k| identifier(k) == identifier(key))
                                 .unwrap_or(key);
                             return Err(exception(
                                 "ArgumentException",
@@ -540,8 +553,24 @@ pub(crate) fn invoke(
                         frame.set(*h, key, value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Contains" | "ContainsKey", [Value::String(key)]) => {
-                        Value::Boolean(map.get(key).is_some())
+                    ("Add", [key, value]) => {
+                        if map.get_key(key).is_some() {
+                            let k =
+                                data::scalar_string(key).unwrap_or_else(|| "System.Object".into());
+                            return Err(exception(
+                                "ArgumentException",
+                                format!(
+                                    "Item has already been added. Key in dictionary: '{k}'  Key being added: '{k}'"
+                                ),
+                            ));
+                        }
+                        frame
+                            .set_key(*h, key.clone(), value.clone())
+                            .map_err(runtime)?;
+                        return Ok(None);
+                    }
+                    ("Contains" | "ContainsKey", [key]) => {
+                        Value::Boolean(map.get_key(key).is_some())
                     }
                     ("ContainsValue", [query]) => {
                         Value::Boolean(map.entries().any(|(_, v)| v == query))
@@ -555,14 +584,21 @@ pub(crate) fn invoke(
                         map.entries()
                             .nth(*index as usize)
                             .map(|(_, v)| v.clone())
-                            .ok_or_else(unsupported)?
+                            .ok_or_else(||exception("ArgumentOutOfRangeException","Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')".into()))?
+                    }
+                    ("Item" | "get_Item", [key]) => {
+                        map.get_key(key).cloned().unwrap_or(Value::Null)
                     }
                     ("set_Item", [index, value]) => {
-                        set_item(frame, *h, index, value, span)?;
+                        let key = match index{
+                            Value::Int32(i) if map.order() == Order::Ordered => map.entries().nth(*i as usize).ok_or_else(||exception("ArgumentOutOfRangeException",data::ORDERED_SET_RANGE.into()))?.0.clone(),
+                            key=>key.clone(),
+                        };
+                        frame.set_key(*h,key,value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Remove", [Value::String(key)]) => {
-                        frame.remove(*h, key).map_err(runtime)?;
+                    ("Remove", [key]) => {
+                        frame.remove_key(*h, key).map_err(runtime)?;
                         return Ok(None);
                     }
                     ("Clear", []) => {
@@ -576,7 +612,7 @@ pub(crate) fn invoke(
                             .collect();
                         let clone = frame.dictionary(map.order());
                         for (k, v) in pairs {
-                            frame.set(clone, &k, v).map_err(runtime)?
+                            frame.set_key(clone, k, v).map_err(runtime)?
                         }
                         Value::Object(clone)
                     }
@@ -742,29 +778,6 @@ pub(crate) fn invoke(
         },
     };
     Ok(Some(result))
-}
-
-fn set_item(
-    frame: &mut Frame<'_>,
-    h: Handle,
-    index: &Value,
-    value: &Value,
-    span: Span,
-) -> Result<(), Error> {
-    let unsupported = || Error::Unsupported(span);
-    match (frame.inspect(h), index) {
-        (Ok(Object::Dictionary(_)), Value::String(key)) => frame.set(h, key, value.clone()),
-        (Ok(Object::Dictionary(map)), Value::Int32(i)) if map.order() == Order::Ordered => {
-            let key = map
-                .entries()
-                .nth(*i as usize)
-                .map(|(k, _)| k.to_owned())
-                .ok_or_else(unsupported)?;
-            frame.set(h, &key, value.clone())
-        }
-        _ => return Err(unsupported()),
-    }
-    .map_err(|_| unsupported())
 }
 
 fn can_widen(from: &str, to: &str) -> bool {

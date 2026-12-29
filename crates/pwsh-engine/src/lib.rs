@@ -276,7 +276,7 @@ fn assign<'a>(
         }
         return result;
     }
-    let value = read(ast, scopes, frame, id)?;
+    let value = eval(ast, scopes, frame, id)?.unwrap_or(Value::AutomationNull);
     store(ast, scopes, frame, targets, value)?;
     Ok(None)
 }
@@ -294,7 +294,15 @@ fn store(
                 if matches!(frame.inspect(h), Ok(Object::Dictionary(_))) =>
             {
                 frame
-                    .set(h, key, value.clone())
+                    .set(
+                        h,
+                        key,
+                        if value == Value::AutomationNull {
+                            Value::Null
+                        } else {
+                            value.clone()
+                        },
+                    )
                     .map_err(|_| Error::ExpectedDictionary(span))?
             }
             Target::Member(receiver, key, span) => {
@@ -303,7 +311,7 @@ fn store(
                     name: key.to_owned(),
                 };
                 return Err(match receiver {
-                    Value::Null => Error::PropertyNotFound(binding),
+                    Value::Null | Value::AutomationNull => Error::PropertyNotFound(binding),
                     Value::Object(h)
                         if matches!(frame.inspect(h), Ok(Object::Array(_)))
                             && matches!(
@@ -452,7 +460,7 @@ fn lookup<'a>(scopes: &'a [Scope<'_>], key: &str) -> Option<&'a Value> {
 
 fn separator(scopes: &[Scope<'_>]) -> Result<String, Error> {
     match lookup(scopes, "OFS") {
-        None | Some(Value::Null) => Ok(" ".into()),
+        None | Some(Value::Null | Value::AutomationNull) => Ok(" ".into()),
         Some(v) => data::scalar_string(v).ok_or(Error::Unsupported(Span::new(0, 0))),
     }
 }
@@ -660,7 +668,7 @@ fn step<'a>(
                 None => Value::Null,
             };
             let span = ast.span(id);
-            let error_id = if value == Value::Null {
+            let error_id = if matches!(value, Value::Null | Value::AutomationNull) {
                 "ScriptHalted".into()
             } else {
                 data::join_string(frame, &value, span, separator(scopes)?.as_str())
@@ -763,6 +771,9 @@ pub fn execute(
                 scope.pending = None;
                 continue;
             };
+            if value == Value::AutomationNull {
+                continue;
+            }
             if let Some((&stage, tail)) = pending.stages.split_first() {
                 let Some(script) = stage.script else {
                     let sink = scopes[stage.owner]
@@ -796,7 +807,7 @@ pub fn execute(
         }) = scope.assignment.take()
         {
             let value = match outputs.len() {
-                0 => Value::Null,
+                0 => Value::AutomationNull,
                 1 => outputs.pop().unwrap(),
                 _ => Value::Object(frame.array(outputs).expect("pipeline values")),
             };

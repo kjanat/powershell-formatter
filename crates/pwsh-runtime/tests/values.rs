@@ -59,7 +59,10 @@ fn ordered_updates_keep_first_spelling_and_position() {
     assert_eq!(map.order(), Order::Ordered);
     assert_eq!(
         map.entries().collect::<Vec<_>>(),
-        [("Zulu", &Value::Int32(1)), ("Alpha", &Value::Null)]
+        [
+            (&Value::String("Zulu".into()), &Value::Int32(1)),
+            (&Value::String("Alpha".into()), &Value::Null)
+        ]
     );
 }
 
@@ -180,4 +183,40 @@ fn deep_cycle_uses_a_worklist() {
     drop(root);
     session.collect();
     assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
+fn keys_preserve_type_and_keep_objects_alive() {
+    let mut session = Session::default();
+    let mut f = session.frame();
+    let d = f.dictionary(Order::Unordered);
+    let key = f.dictionary(Order::Unordered);
+    f.set_key(d, Value::Object(key), Value::Int32(1)).unwrap();
+    f.set_key(key, Value::Object(d), Value::Int32(2)).unwrap();
+    f.set_key(d, Value::Int32(1), Value::Int32(3)).unwrap();
+    f.set_key(
+        d,
+        Value::Decimal(Decimal::new([10, 0, 0], false, 1).unwrap()),
+        Value::Int32(4),
+    )
+    .unwrap();
+    assert_eq!(f.set_key(d, Value::Null, Value::Null), Err(Error::NullKey));
+    f.collect(&[Value::Object(d)]).unwrap();
+    assert!(f.inspect(key).is_ok());
+    let Object::Dictionary(map) = f.inspect(d).unwrap() else {
+        panic!()
+    };
+    assert_eq!(map.get("1"), None);
+    assert_eq!(map.get_key(&Value::Int64(1)), None);
+    assert_eq!(map.get_key(&Value::Int32(1)), Some(&Value::Int32(3)));
+    assert_eq!(
+        map.get_key(&Value::Decimal(Decimal::new([1, 0, 0], false, 0).unwrap())),
+        Some(&Value::Int32(4))
+    );
+    f.remove_key(d, &Value::Object(key)).unwrap();
+    f.collect(&[Value::Object(d)]).unwrap();
+    assert_eq!(
+        f.set_key(d, Value::Object(key), Value::Null),
+        Err(Error::StaleHandle)
+    );
 }

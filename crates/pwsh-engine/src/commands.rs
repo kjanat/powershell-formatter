@@ -26,7 +26,7 @@ pub struct Progress {
 
 fn switch(value: Option<Value>, span: Span) -> Result<bool, Error> {
     match value {
-        None | Some(Value::Null) => Ok(false),
+        None | Some(Value::Null | Value::AutomationNull) => Ok(false),
         Some(Value::Boolean(flag)) => Ok(flag),
         Some(Value::Int32(n)) => Ok(n != 0),
         _ => Err(Error::Unsupported(span)),
@@ -52,7 +52,7 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
     let status = string("STATUS")?.unwrap_or_else(|| "Processing".into());
     let current_operation = params
         .remove("CURRENTOPERATION")
-        .filter(|v| !matches!(v, Value::Null))
+        .filter(|v| !matches!(v, Value::Null | Value::AutomationNull))
         .map(|v| data::scalar_string(&v).ok_or_else(unsupported))
         .transpose()?;
     let completed = switch(params.remove("COMPLETED"), span)?;

@@ -43,6 +43,8 @@ pub type Output = Option<Value>;
 /// PowerShell operators will supply their own conversions and case semantics.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// An assignment whose pipeline emitted no success records.
+    AutomationNull,
     Null,
     Boolean(bool),
     Byte(u8),
@@ -80,6 +82,17 @@ impl Decimal {
             negative,
             scale,
         })
+    }
+
+    // Decimal.Equals ignores trailing zeros and the sign of zero.
+    fn normalized(self) -> (bool, u128, u8) {
+        let mut magnitude = self.magnitude();
+        let mut scale = self.scale;
+        while scale > 0 && magnitude.is_multiple_of(10) {
+            magnitude /= 10;
+            scale -= 1;
+        }
+        (self.negative && magnitude != 0, magnitude, scale)
     }
 
     pub fn magnitude(self) -> u128 {
@@ -136,6 +149,7 @@ pub enum Error {
     InvalidArrayShape,
     InvalidElementType,
     ExpectedDictionary,
+    NullKey,
     IndexOutOfBounds,
 }
 
@@ -146,7 +160,7 @@ pub enum Object {
     Dictionary(Dictionary),
     Member(Box<BoundMember>),
     View(DictionaryView),
-    Entry(Box<(String, Value)>),
+    Entry(Box<(Value, Value)>),
     StringCollection(Vec<Value>),
 }
 
@@ -190,7 +204,7 @@ pub enum Order {
 #[derive(Debug)]
 pub struct Dictionary {
     order: Order,
-    entries: Vec<(String, Value)>,
+    entries: Vec<(Value, Value)>,
 }
 
 impl Dictionary {
@@ -198,14 +212,15 @@ impl Dictionary {
         self.order
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.entries
-            .iter()
-            .map(|(key, value)| (key.as_str(), value))
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&Value, &Value)> {
+        self.entries.iter().map(|(key, value)| (key, value))
     }
 
-    fn position(&self, key: &str) -> Option<usize> {
+    fn string_position(&self, key: &str) -> Option<usize> {
         self.entries.iter().position(|(name, _)| {
+            let Value::String(name) = name else {
+                return false;
+            };
             if name.is_ascii() && key.is_ascii() {
                 name.eq_ignore_ascii_case(key)
             } else {
@@ -216,7 +231,23 @@ impl Dictionary {
         })
     }
 
+    fn position(&self, key: &Value) -> Option<usize> {
+        if let Value::String(s) = key {
+            return self.string_position(s);
+        }
+        self.entries.iter().position(|(name, _)| match (name, key) {
+            (Value::Single(x), Value::Single(y)) if x.is_nan() && y.is_nan() => true,
+            (Value::Double(x), Value::Double(y)) if x.is_nan() && y.is_nan() => true,
+            (Value::Decimal(x), Value::Decimal(y)) => x.normalized() == y.normalized(),
+            _ => name == key,
+        })
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
+        self.string_position(key).map(|i| &self.entries[i].1)
+    }
+
+    pub fn get_key(&self, key: &Value) -> Option<&Value> {
         self.position(key).map(|i| &self.entries[i].1)
     }
 }
@@ -311,12 +342,16 @@ impl Session {
                     }
                 }
                 Object::Dictionary(map) => {
-                    for (_, value) in map.entries() {
+                    for (key, value) in map.entries() {
+                        visit(&mut self.work, key);
                         visit(&mut self.work, value);
                     }
                 }
                 Object::StringCollection(_) => {} // only stores strings
-                Object::Entry(entry) => visit(&mut self.work, &entry.1),
+                Object::Entry(entry) => {
+                    visit(&mut self.work, &entry.0);
+                    visit(&mut self.work, &entry.1);
+                }
                 Object::Member(member) => visit(&mut self.work, &member.receiver),
                 Object::View(view) => visit(&mut self.work, &Value::Object(view.dictionary)),
             }
@@ -438,7 +473,8 @@ impl Frame<'_> {
         Ok(h)
     }
 
-    pub fn entry(&mut self, key: String, value: Value) -> Result<Handle, Error> {
+    pub fn entry(&mut self, key: Value, value: Value) -> Result<Handle, Error> {
+        self.session.validate(&key)?;
         self.session.validate(&value)?;
         Ok(self.allocate(Object::Entry(Box::new((key, value)))))
     }
@@ -465,19 +501,32 @@ impl Frame<'_> {
     }
 
     pub fn set(&mut self, map: Handle, key: &str, value: Value) -> Result<(), Error> {
+        self.set_key(map, Value::String(key.into()), value)
+    }
+
+    pub fn set_key(&mut self, map: Handle, key: Value, value: Value) -> Result<(), Error> {
+        if matches!(key, Value::Null | Value::AutomationNull) {
+            return Err(Error::NullKey);
+        }
+        self.session.validate(&key)?;
         self.session.validate(&value)?;
         let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
             return Err(Error::ExpectedDictionary);
         };
-        if let Some(i) = dict.position(key) {
+        if let Some(i) = dict.position(&key) {
             dict.entries[i].1 = value;
         } else {
-            dict.entries.push((key.to_owned(), value));
+            dict.entries.push((key, value));
         }
         Ok(())
     }
 
     pub fn remove(&mut self, map: Handle, key: &str) -> Result<(), Error> {
+        self.remove_key(map, &Value::String(key.into()))
+    }
+
+    pub fn remove_key(&mut self, map: Handle, key: &Value) -> Result<(), Error> {
+        self.session.validate(key)?;
         let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
             return Err(Error::ExpectedDictionary);
         };

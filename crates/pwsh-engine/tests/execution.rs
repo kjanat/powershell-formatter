@@ -504,7 +504,10 @@ fn typed(
                 let mut entries = Vec::new();
                 for (k, v) in d.entries() {
                     entries.push(support::Entry {
-                        key: k.into(),
+                        key: match k {
+                            V::String(key) => key.to_string(),
+                            _ => return Err("recording requires string keys".into()),
+                        },
                         value: child(v)?,
                     });
                 }
@@ -622,10 +625,10 @@ fn throw_ids_come_from_native_values() {
 fn failed_bindings_leave_assignment_targets_untouched() {
     let result=native_result("function F($true){ 1 }; $a=31; $a=F $false; $a; $b=39; $b=Write-Progress Scan -PercentComplete 120; $b; $a=Write-Error fail; $a",&[]).unwrap();
     let records = result["records"].as_array().unwrap();
-    assert_eq!(records.len(), 6);
+    assert_eq!(records.len(), 5);
     assert_eq!(records[1]["value"]["value"], "31");
     assert_eq!(records[3]["value"]["value"], "39");
-    assert_eq!(records[5]["value"]["type"], "Null");
+    assert_eq!(records[4]["stream"], "error");
     let result = native_result("$a=1,2; $a.cOuNt=3; $a.Length=4; $a.x=1; 22", &[]).unwrap();
     assert_eq!(
         result["records"][0]["message"],
@@ -637,4 +640,63 @@ fn failed_bindings_leave_assignment_targets_untouched() {
     );
     assert_eq!(result["records"][2]["id"], "PropertyAssignmentException");
     assert_eq!(result["records"][3]["value"]["value"], "22");
+}
+
+#[test]
+fn rank_errors_preserve_the_exception_and_resume_execution() {
+    let result = native_result(
+        "$a=[int[,]]::new(1,2); [object[]]$a; [int[,]](1,2); 42",
+        &[],
+    )
+    .unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records[0]["id"], "System.RankException");
+    assert_eq!(records[1]["id"], "System.InvalidCastException");
+    assert_eq!(
+        records[1]["message"],
+        "Unable to cast object of type 'System.Int32[]' to type 'System.Int32[,]'."
+    );
+    assert_eq!(records[2]["value"]["value"], "42");
+}
+
+#[test]
+fn no_output_converts_at_the_binding_boundary() {
+    let result=native_result("function empty {}; $a=empty; [int]$a; [bool]$a; [string]$a; [object]$a; [object[]]$a; [string]$null; $a.x=3; $a.ToString(); throw $a",&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 7);
+    assert_eq!(records[0]["value"]["value"], "0");
+    assert_eq!(records[1]["value"]["value"], false);
+    assert_eq!(records[2]["value"]["type"], "Null");
+    assert_eq!(records[3]["value"]["type"], "Null");
+    assert_eq!(records[4]["value"]["value"], "");
+    assert_eq!(records[5]["id"], "PropertyNotFound");
+    assert_eq!(records[6]["id"], "InvokeMethodOnNull");
+    assert_eq!(result["termination"]["id"], "ScriptHalted");
+}
+
+#[test]
+fn rectangular_element_conversion_checks_each_input_item() {
+    let result=native_result("$a=[int[,]]::new(1,1);[long[]]$a;[long[,]]$a; $a=[int[,]]::new(1,0);[long[]]$a;[long[,]]$a; [object[,]]$a; 42",&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records[0]["id"], "System.ArgumentException");
+    assert_eq!(
+        records[1]["message"],
+        "Array was not a one-dimensional array."
+    );
+    assert_eq!(records[2]["id"], "System.InvalidCastException");
+    assert_eq!(records[3]["id"], "System.RankException");
+    assert_eq!(records[4]["value"]["value"], "42");
+}
+
+#[test]
+fn ordered_indexer_errors_distinguish_bound_property_method_and_subscript() {
+    let result=native_result("$d=[ordered]@{x=2}; $d.Item.Invoke(44);$d.Item.InvokeSet(2,44); $d.get_Item(44);$d.set_Item(44,23);$d[44];$d[44]=4;$d.x",&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records[0]["id"], "GetValueInvocationException");
+    assert_eq!(records[1]["id"], "SetValueInvocationException");
+    assert_eq!(records[2]["id"], "ArgumentOutOfRangeException");
+    assert_eq!(records[3]["id"], "ArgumentOutOfRangeException");
+    assert_eq!(records[4]["value"]["type"], "Null");
+    assert_eq!(records[5]["id"], "System.ArgumentOutOfRangeException");
+    assert_eq!(records[6]["value"]["value"], "2");
 }

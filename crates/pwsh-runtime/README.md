@@ -36,12 +36,14 @@ fn main() -> Result<(), pwsh_runtime::Error> {
 ## Equality and identity
 
 - `Output` models one emission opportunity. `None` emits nothing and
-  `Some(Value::Null)` emits a null record.
+  `Some(Value::Null)` emits a null record. Assigning a pipeline with no
+  success records stores `Value::AutomationNull`. Reading that value back
+  into the pipeline emits nothing, even when it came through an array.
 - Scalars live inline. Equality requires the same variant. Floats use Rust
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
-- Arrays, string-key dictionaries, live collection views and bound members
+- Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
   prints handles at edges, so a cycle never triggers recursive formatting.
 - `Frame::array` creates a heterogeneous `Object[]`. `Frame::typed_array`
@@ -49,7 +51,10 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   Rectangular arrays have row-major storage. Jagged arrays hold references
   to child arrays, which can be null or shared. The evaluator converts
   writes to the actual element type before calling `Frame::replace`.
-- Dictionary lookup compares characters using single-character Unicode uppercase
+- Dictionary keys retain their type. Objects use identity. Numeric keys of
+  different types remain distinct. Within one type, decimal trailing zeros
+  compare equal and NaNs compare equal. Null keys are invalid.
+  String keys use single-character Unicode uppercase
   mappings without normalization, expansion or culture-specific collation.
   Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Updates preserve the first spelling.
   Both forms use linear lookup. Only ordered dictionaries promise insertion order.
@@ -133,3 +138,8 @@ returning `ControlFlow::Break(())`. Thrown objects stay rooted while the error
 is held. Between statements the engine collects at 64 occupied slots, then
 at twice the surviving count with a minimum of 64. It supplies object locals
 from every active scope, including suspended callers.
+
+A bound method keeps its receiver alive through a traced edge. A host can
+retain a method after its script returns and call `pwsh_engine::invoke_bound`
+in the same session. Void calls return `None`. A returned null has its own
+retained value. Arguments from another session or stale slots are rejected.

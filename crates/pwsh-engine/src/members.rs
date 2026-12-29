@@ -174,7 +174,7 @@ pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec
     map.entries()
         .map(|(key, value)| match view.kind {
             ViewKind::Entries => unreachable!(),
-            ViewKind::Keys => string(key),
+            ViewKind::Keys => key.clone(),
             ViewKind::Values => value.clone(),
         })
         .collect()
@@ -262,7 +262,7 @@ fn property(
                 _ => {}
             },
             Object::Entry(entry) => match folded {
-                "KEY" => return Ok(Some(string(entry.0.as_str()))),
+                "KEY" => return Ok(Some(entry.0.clone())),
                 "VALUE" => return Ok(Some(entry.1.clone())),
                 _ => {}
             },
@@ -320,7 +320,7 @@ fn property(
         )));
     }
     Ok(match (receiver, folded) {
-        (Value::Null, "LENGTH" | "COUNT") => Some(Value::Int32(0)),
+        (Value::Null | Value::AutomationNull, "LENGTH" | "COUNT") => Some(Value::Int32(0)),
         (Value::String(text), "LENGTH") => Some(size(text.encode_utf16().count(), span)?),
         (Value::Object(h), _)
             if matches!(
@@ -443,6 +443,11 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
         if m.name == "Set" {
             args.push("[System.Management.Automation.VOID@P]".into())
         }
+        if args.len() > 17 {
+            return Ok(expand_type(
+                "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSNonBindableType@P]]@C]]@P]]",
+            ));
+        }
         let full = format!(
             "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{}[{}]@C]]@P]]",
             args.len(),
@@ -463,11 +468,12 @@ fn expand_type(encoded: &str) -> String {
 }
 
 fn display_type(full: &str) -> String {
-    full.replace(catalog::CORE, "")
-        .replace(catalog::AUTOMATION, "")
+    // Strip only brackets enclosing assembly-qualified generic arguments.
+    // Array ranks and the brackets of the generic argument list survive.
+    full.replace(&format!("{}]", catalog::CORE), "")
+        .replace(&format!("{}]", catalog::AUTOMATION), "")
         .replace("[[", "[")
-        .replace("]]", "]")
-        .replace("],[", ",")
+        .replace(",[", ",")
 }
 
 fn collection_call(

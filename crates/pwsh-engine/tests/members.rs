@@ -383,3 +383,52 @@ fn dictionary_views_have_distinct_ownership_rules() {
         ]
     );
 }
+
+#[test]
+fn bound_indexer_preserves_numeric_key_identity() {
+    assert_eq!(
+        values(
+            r#"$d=@{}; $d[1]=2; $d["1"]=3; $item=$d.Item; $item.Invoke(1); $item.InvokeSet(47,1); $d[1]; $d["1"]; $d.Remove(1); $d.Contains(1)"#
+        ),
+        [
+            Value::Int32(2),
+            Value::Int32(47),
+            Value::Int32(3),
+            Value::Boolean(false)
+        ]
+    );
+}
+
+#[test]
+fn empty_pipeline_and_void_return_do_not_emit_null_records() {
+    assert_eq!(
+        values("function empty {}; $a=empty; $b=$a; $a.Count; $a; $b; $null; 31"),
+        [Value::Int32(0), Value::Null, Value::Int32(31)]
+    );
+    assert_eq!(
+        values("function empty {}; $a=empty; $b=$a,2; $b; $b[0]; $a | ForEach-Object {12}; 31"),
+        [Value::Int32(2), Value::Int32(31)]
+    );
+    assert_eq!(
+        values("$d=@{}; $m=$d.Add; $a=$m.Invoke(1,2); $a; 42"),
+        [Value::Int32(42)]
+    );
+    assert_eq!(
+        values("function empty {}; $d=@{}; $d['x']=empty; $d.x; $d['x']; $d.y=empty; $d.y; 42"),
+        [Value::Null, Value::Int32(42)]
+    );
+}
+
+#[test]
+fn reflected_method_types_keep_array_brackets_and_respect_delegate_arity() {
+    let script = "$a=[int[,,,,,,,,,,,,,,,,]]::new(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1); $a.Get.GetType().FullName.Length; $b=[int[][]]::new(2);$b.Set.GetType().ToString()";
+    assert_eq!(
+        values(script),
+        [
+            Value::Int32(442),
+            text(
+                "System.Management.Automation.PSMethod`1[System.Management.Automation.MethodGroup`1[System.Func`3[System.Int32,System.Int32[],System.Management.Automation.VOID]]]"
+            )
+        ]
+    );
+}

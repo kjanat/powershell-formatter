@@ -13,6 +13,9 @@ use pwsh_runtime::Order;
 use pwsh_runtime::Value;
 use pwsh_runtime::split_array_type;
 
+pub(super) const ORDERED_SET_RANGE: &str =
+    "Specified argument was out of the range of valid values. (Parameter 'index')";
+
 fn type_name(name: &str) -> Option<String> {
     let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
     let name = base.to_ascii_lowercase();
@@ -161,7 +164,7 @@ fn hex_integer(name: &str, text: &str) -> Option<Value> {
 
 pub(super) fn integer(value: &Value) -> Option<i128> {
     Some(match value {
-        Value::Null => 0,
+        Value::Null | Value::AutomationNull => 0,
         Value::Boolean(b) => i128::from(*b),
         Value::Char(n) | Value::UInt16(n) => i128::from(*n),
         Value::Byte(n) => i128::from(*n),
@@ -213,7 +216,7 @@ fn float_decimal(number: f64) -> Option<Decimal> {
 
 pub(super) fn scalar_string(value: &Value) -> Option<String> {
     Some(match value {
-        Value::Null => String::new(),
+        Value::Null | Value::AutomationNull => String::new(),
         Value::Char(c) => char::from_u32(u32::from(*c))?.to_string(),
         Value::Boolean(true) => "True".into(),
         Value::Boolean(false) => "False".into(),
@@ -364,8 +367,8 @@ pub(super) fn convert(
                     results.push(scalar(frame, name, value, span).ok_or_else(unsupported)?);
                     continue;
                 };
-                if value == Value::Null {
-                    results.push(value);
+                if matches!(value, Value::Null | Value::AutomationNull) {
+                    results.push(Value::Null);
                     continue;
                 }
                 if let Value::Object(h) = value
@@ -376,11 +379,35 @@ pub(super) fn convert(
                         continue;
                     }
                     if array.dimensions().len() != 1 {
-                        return Err(unsupported());
+                        // Array.Copy checks rank even for an empty source.
+                        // Element conversions instead index the source one
+                        // item at a time, so empty arrays get through.
+                        if element == array.element_type() || element == "Object" {
+                            return Err(Error::Invocation {
+                                span,
+                                id: "System.RankException",
+                                message:
+                                    "The specified arrays must have the same number of dimensions."
+                                        .into(),
+                            });
+                        }
+                        if !array.is_empty() {
+                            return Err(Error::Invocation {
+                                span,
+                                id: "System.ArgumentException",
+                                message: "Array was not a one-dimensional array.".into(),
+                            });
+                        }
                     }
                 }
                 if rank != 1 {
-                    return Err(unsupported());
+                    return Err(Error::Invocation {
+                        span,
+                        id: "System.InvalidCastException",
+                        message: format!(
+                            "Unable to cast object of type 'System.{element}[]' to type 'System.{name}'."
+                        ),
+                    });
                 }
                 work.push(Work::Finish(element, results.len()));
                 if element == "Char"
@@ -574,7 +601,7 @@ pub(super) fn index(
                             .unwrap_or(Value::Null)
                     }
                     Value::Null => return Err(unsupported()),
-                    _ => Value::Null, // The runtime stores string keys only.
+                    _ => map.get_key(key).cloned().unwrap_or(Value::Null),
                 }),
                 // Unlike a CLR array slice, a collection indexer keeps a null
                 // placeholder for each out-of-range position.
@@ -640,14 +667,19 @@ pub(super) fn set_index(
         }
         Object::Dictionary(map) => {
             let key = match key {
-                Value::String(s) => s.to_string(),
-                Value::Int32(i) if map.order() == Order::Ordered => {
-                    let i = usize::try_from(i).map_err(|_| unsupported())?;
-                    map.entries().nth(i).ok_or_else(unsupported)?.0.to_owned()
-                }
-                _ => return Err(unsupported()),
+                Value::Int32(i) if map.order() == Order::Ordered => map
+                    .entries()
+                    .nth(i as usize)
+                    .ok_or_else(|| Error::Invocation {
+                        span,
+                        id: "System.ArgumentOutOfRangeException",
+                        message: ORDERED_SET_RANGE.into(),
+                    })?
+                    .0
+                    .clone(),
+                key => key,
             };
-            frame.set(*h, &key, value).map_err(|_| unsupported())
+            frame.set_key(*h, key, value).map_err(|_| unsupported())
         }
         _ => Err(unsupported()),
     }
