@@ -109,7 +109,7 @@ Regenerate it explicitly with `pwsh -NoProfile -File crates/pwsh-engine/generate
 and inspect the resulting Rust diff. Native calls dispatch to Rust handlers.
 
 The [catalog test](../../crates/pwsh-engine/src/members/coverage.rs) probes
-1,357 signatures across 46 receiver types, both directly and through
+1,361 signatures across 47 receiver types, both directly and through
 `PSMethod.Invoke`. The count includes inherited interface signatures. Several
 signatures can select the same implementation. Each probe must return normally
 or produce a specific expected exception. A missing handler fails the test.

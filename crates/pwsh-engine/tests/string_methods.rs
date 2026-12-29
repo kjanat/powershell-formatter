@@ -345,3 +345,39 @@ fn char_array_conversion_reports_the_array_parameter_and_element_error() {
         r#"Cannot convert argument "1", with value: "True", for "CopyTo" to type "System.Char[]": "Cannot convert value "True" to type "System.Char[]". Error: "Invalid cast from 'System.Boolean' to 'System.Char[]'."""#
     );
 }
+
+#[test]
+fn equals_distinguishes_null_object_string_conversion_and_explicit_clr_null() {
+    assert_eq!(
+        events(
+            r#"
+        $n=[System.Management.Automation.Language.NullString]::Value
+        $m=[StringComparison]::Ordinal
+        ''.Equals($null)
+        ''.Equals($null,$m)
+        ''.Equals.Invoke($null,$m)
+        ''.Equals($n,$m)
+        ''.Equals.Invoke($n,$m)
+        ''.Equals($n,42)
+        $n.GetType().FullName
+        $n.ToString()
+        [string]$n
+        'a'.StartsWith($n,42)
+        'a'.StartsWith($n)
+    "#
+        ),
+        [
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("System.Management.Automation.Language.NullString"),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("ArgumentNullException")
+        ]
+    );
+}

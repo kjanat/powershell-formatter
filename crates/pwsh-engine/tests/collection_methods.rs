@@ -800,3 +800,51 @@ fn computed_keys_preserve_utf16_in_storage_and_render_only_for_diagnostics() {
     assert_eq!(errors[3].0, "InvalidNullKey");
     assert_eq!(session.live_objects(), 0);
 }
+
+#[test]
+fn boolean_cast_observes_live_ilist_contents_without_recursing_into_cycles() {
+    assert_eq!(
+        events(
+            r#"
+        $d=[ordered]@{}
+        $a=$d.Keys.SyncRoot
+        [bool]$a
+        [bool]$d.Values
+        [bool]@{}.Values
+        $d.Add('k',0)
+        [bool]$a
+        [bool]$d.Values
+        [bool]$d.Keys
+        $a.Clear()
+        $null=$a.Add(0)
+        [bool]$a
+        $r=$a.GetRange(0,1)
+        [bool]$r
+        $null=$a.Add(0)
+        [bool]$a
+        [bool]$r
+        $a.Clear()
+        $null=$a.Add($a)
+        [bool]$a
+        $a.Clear()
+        $null=$a.Add([object[]]::new(0))
+        [bool]$a
+        [bool]([int[,]]::new(1,1))
+        42
+    "#
+        ),
+        (
+            vec![
+                false, false, true, true, false, true, false, false, true, true, false
+            ]
+            .into_iter()
+            .map(Value::Boolean)
+            .chain([Value::Int32(42)])
+            .collect(),
+            vec![
+                "System.InvalidOperationException".into(),
+                "System.ArgumentException".into()
+            ]
+        )
+    );
+}

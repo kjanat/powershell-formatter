@@ -48,6 +48,7 @@ enum Receiver {
     Comparer,
     Context,
     Converter,
+    NullString,
     Entry,
     Entries,
     Type,
@@ -86,6 +87,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Comparer(_) => Receiver::Comparer,
         Value::StreamingContext(_) => Receiver::Context,
         Value::FormatterConverter => Receiver::Converter,
+        Value::NullString => Receiver::NullString,
         // Both enums expose the same CLR enum adapter and overload metadata.
         Value::Enum("StringComparison" | crate::commands::ACTION_TYPE, _) => Receiver::Comparison,
         Value::Enum("StringSplitOptions", _) => Receiver::Options,
@@ -551,6 +553,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
             },
         },
         Value::TypeCode(_) => "System.TypeCode".into(),
+        Value::NullString=>"System.Management.Automation.Language.NullString".into(),
         Value::DateTime(_) => "System.DateTime".into(),
         Value::Rune(_) => "System.Text.Rune".into(),
         Value::Culture(_) => "System.Globalization.CultureInfo".into(),

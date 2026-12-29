@@ -277,34 +277,103 @@ pub(super) fn join_string(
     Some(text)
 }
 
-fn truthy(frame: &Frame<'_>, value: &Value) -> Option<bool> {
-    // A singleton takes its element's truth value, except that a nested
-    // array is tested only for emptiness. This also handles cyclic arrays.
-    let Value::Object(handle) = value else {
-        return Some(match value {
-            Value::String(s) => !s.is_empty(),
-            Value::Decimal(d) => d.magnitude() != 0,
-            Value::Type(_) | Value::MemberType(_) => true,
-            _ => real(value)? != 0.0,
-        });
-    };
-    let items = match frame.inspect(*handle).ok()? {
-        Object::Array(array) if array.len() == 1 && array.dimensions().len() != 1 => return None,
-        Object::Array(array) => array.as_ref(),
-        Object::StringCollection(items) => items.as_slice(),
-        _ => return Some(true),
-    };
-    let [only] = items else {
-        return Some(!items.is_empty());
-    };
-    if let Value::Object(h) = only {
-        return Some(match frame.inspect(*h).ok()? {
-            Object::Array(array) => !array.is_empty(),
-            Object::StringCollection(items) => !items.is_empty(),
-            _ => true,
-        });
+fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Error> {
+    use pwsh_runtime::ViewKind;
+    // PowerShell tests IList by count. It inspects only one singleton
+    // element, and tests a nested list only for emptiness, including cycles.
+    let mut value = value.clone();
+    let mut nested = false;
+    loop {
+        let Value::Object(h) = value else {
+            return Ok(match &value {
+                Value::String(s) => !s.is_empty(),
+                Value::Utf16(s) => !s.is_empty(),
+                Value::Decimal(d) => d.magnitude() != 0,
+                Value::TypeCode(n) => *n != 0,
+                Value::Enum(_, n) => *n != 0,
+                Value::Null | Value::AutomationNull => false,
+                v if v.scalar_type().is_some() => real(v).ok_or(Error::Unsupported(span))? != 0.0,
+                _ => true,
+            });
+        };
+        let invalid = |_| Error::InvalidArgumentHandle;
+        let (count, element) = match frame.inspect(h).map_err(invalid)? {
+            Object::Array(a) => {
+                if !nested && a.len() == 1 && a.dimensions().len() != 1 {
+                    return Err(Error::Invocation {
+                        span,
+                        id: "System.ArgumentException",
+                        message: "Array was not a one-dimensional array.".into(),
+                    });
+                }
+                (a.len(), a.first().cloned())
+            }
+            Object::StringCollection(a) => (a.len(), a.first().cloned()),
+            Object::List(_)
+            | Object::View(pwsh_runtime::DictionaryView {
+                kind: ViewKind::Entries,
+                ..
+            }) => {
+                let detail = "This range in the underlying list is invalid. A possible cause is that elements were removed.";
+                let n = frame.list_count(h).map_err(|_| Error::Invocation {
+                    span,
+                    id: "System.InvalidOperationException",
+                    message: detail.into(),
+                })?;
+                let item = if n == 1 && !nested {
+                    Some(frame.list_item(h, 0).map_err(invalid)?)
+                } else {
+                    None
+                };
+                (n, item)
+            }
+            Object::View(view) => {
+                let Object::Dictionary(d) = frame.inspect(view.dictionary).map_err(invalid)? else {
+                    return Err(Error::InvalidArgumentHandle);
+                };
+                // Hashtable.KeyCollection only implements ICollection.
+                if d.order() != Order::Ordered {
+                    return Ok(true);
+                }
+                let n = d.entries().len();
+                let item = if n == 1 && !nested {
+                    let (key, v) = d.entries().next().unwrap();
+                    if *key == Value::AutomationNull {
+                        if *v == Value::Null {
+                            return Err(Error::Invocation {
+                                span,
+                                id: "System.NullReferenceException",
+                                message: "Object reference not set to an instance of an object."
+                                    .into(),
+                            });
+                        }
+                        let ty = crate::members::type_name(frame, v, span)?;
+                        return Err(Error::Invocation {
+                            span,
+                            id: "System.InvalidCastException",
+                            message: format!(
+                                "Unable to cast object of type '{ty}' to type 'System.Collections.DictionaryEntry'."
+                            ),
+                        });
+                    }
+                    Some(if view.kind == ViewKind::Keys {
+                        key.clone()
+                    } else {
+                        v.clone()
+                    })
+                } else {
+                    None
+                };
+                (n, item)
+            }
+            _ => return Ok(true),
+        };
+        if nested || count != 1 {
+            return Ok(count != 0);
+        }
+        value = element.ok_or(Error::InvalidArgumentHandle)?;
+        nested = true;
     }
-    truthy(frame, only)
 }
 
 fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option<Value> {
@@ -347,7 +416,7 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     }
     Some(match name {
         "String" => Value::String(cast_string(frame, &value, span)?.into()),
-        "Boolean" => Value::Boolean(truthy(frame, &value)?),
+        "Boolean" => Value::Boolean(truthy(frame, &value, span).ok()?),
         "Single" => Value::Single(real(&value)? as f32),
         "Double" => Value::Double(real(&value)?),
         "Decimal" => Value::Decimal(match &value {
@@ -403,6 +472,10 @@ pub(super) fn convert(
     while let Some(step) = work.pop() {
         match step {
             Work::Cast(name, value) => {
+                if name == "Boolean" {
+                    results.push(Value::Boolean(truthy(frame, &value, span)?));
+                    continue;
+                }
                 let Some((element, rank)) = split_array_type(name) else {
                     results.push(scalar(frame, name, value, span).ok_or_else(unsupported)?);
                     continue;

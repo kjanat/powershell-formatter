@@ -31,6 +31,7 @@ $receivers = [ordered]@{
 	Comparer      = [StringComparer]::Ordinal
 	Context       = [Runtime.Serialization.StreamingContext]::new(1)
 	Converter     = [Runtime.Serialization.FormatterConverter]::new()
+	NullString    = [System.Management.Automation.Language.NullString]::Value
 }
 # Share entries when both name and ordered overload lists match.
 $core = ', ' + [object].Assembly.FullName

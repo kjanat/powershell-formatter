@@ -239,7 +239,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (String, "ENUMERATERUNES") => ("EnumerateRunes", &[
             "System.Text.StringRuneEnumerator EnumerateRunes()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | Comparison | Options | Normalization | Context | Converter, "EQUALS") => ("Equals", &[
+        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | Comparison | Options | Normalization | Context | Converter | NullString, "EQUALS") => ("Equals", &[
             "bool Equals(System.Object obj)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
         (Rune, "EQUALS") => ("Equals", &[
@@ -433,7 +433,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (Single, "GETEXPONENTSHORTESTBITLENGTH") => ("GetExponentShortestBitLength", &[
             "int IFloatingPoint[float].GetExponentShortestBitLength()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | DateTime | Rune | Culture | Comparison | Options | Normalization | Context | Converter, "GETHASHCODE") => ("GetHashCode", &[
+        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | DateTime | Rune | Culture | Comparison | Options | Normalization | Context | Converter | NullString, "GETHASHCODE") => ("GetHashCode", &[
             "int GetHashCode()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
         (String, "GETHASHCODE") => ("GetHashCode", &[
@@ -1055,7 +1055,7 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
         (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSINGLE") => ("ToSingle", &[
             "float IConvertible.ToSingle(System.IFormatProvider provider)",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Single@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | Culture | Comparer | Context, "TOSTRING") => ("ToString", &[
+        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | Culture | Comparer | Context | NullString, "TOSTRING") => ("ToString", &[
             "string ToString()",
         ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
         (Rune, "TOSTRING") => ("ToString", &[

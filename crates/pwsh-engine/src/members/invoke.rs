@@ -388,6 +388,7 @@ pub(crate) fn invoke(
         {
             return collections::invoke(frame, h, method.name, args, span, &exception);
         }
+        ("ToString", []) if receiver==Value::NullString => Value::Null,
         ("ToString", _) => auxiliary::display(frame, &receiver, args, span)?,
         ("get_Count", [])
             if let Value::Object(h) = receiver

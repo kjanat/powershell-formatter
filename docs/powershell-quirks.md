@@ -2,8 +2,8 @@
 
 [Tracker #95](https://github.com/kjanat/powershell-formatter/issues/95) follows
 the [formatter's upstream log](pssa-quirks.md). These observations reproduce
-on PowerShell **7.7.1**. They are candidates for
-upstream reports. Confirmation on the development branch is still pending.
+on PowerShell **7.7.1**. The notes distinguish binding rules from possible upstream bugs.
+Confirmation on the development branch is still pending.
 
 Run the following with `pwsh -NoProfile`. It only parses text.
 
@@ -121,6 +121,28 @@ is collected. The [regression](../crates/pwsh-engine/tests/invocation.rs)
 also checks a supplementary character whose first unit is a high surrogate.
 Direct calls retain the reference-return diagnostic. This deliberate
 difference earns no exact parity credit.
+
+## 7. Null arguments to string equality
+
+PowerShell chooses a different conversion when the comparison mode is
+supplied. On PowerShell 7.7.1 the following calls return `False`, `True`,
+`True`, `False` and `False`, respectively.
+
+```powershell
+$mode = [StringComparison]::Ordinal
+$n = [System.Management.Automation.Language.NullString]::Value
+''.Equals($null)
+''.Equals($null, $mode)
+''.Equals.Invoke($null, $mode)
+''.Equals($n, $mode)
+''.Equals.Invoke($n, $mode)
+```
+
+The two-argument overload takes a string. Binding ordinary `$null` to that
+parameter supplies an empty string. The explicit `NullString.Value` marker
+passes a CLR null string. This is a PowerShell binding distinction. The
+[regression](../crates/pwsh-engine/tests/string_methods.rs) covers both call
+paths and verifies that invalid comparison modes still raise a binding error.
 
 ## Maintaining the parser record
 

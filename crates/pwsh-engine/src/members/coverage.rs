@@ -60,6 +60,7 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         Value::Comparer("Ordinal"),
         Value::StreamingContext(1),
         Value::FormatterConverter,
+        Value::NullString,
     ]);
     let list = frame.list(vec![string("x")]).unwrap();
     for (receiver, name) in [
@@ -272,7 +273,7 @@ fn catalog_invocations_reach_native_handlers() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert_eq!(visited, 1357);
+    assert_eq!(visited, 1361);
 }
 
 // These methods are visible to reflection but either have no binding in

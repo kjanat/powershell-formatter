@@ -55,6 +55,9 @@ pub enum Value {
     AutomationNull,
     StreamingContext(i32),
     FormatterConverter,
+    /// PowerShell's explicit CLR null string marker. Ordinary $null
+    /// converts to an empty string when a string parameter is selected.
+    NullString,
     TypeCode(u8),
     DateTime(i64),
     Rune(char),

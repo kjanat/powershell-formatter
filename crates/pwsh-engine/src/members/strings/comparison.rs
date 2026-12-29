@@ -234,10 +234,14 @@ impl Call<'_> {
                 ));
             }
             "Equals" => {
-                let rhs: Vec<_> = self.string_arg(frame, 0)?;
-                return Ok(Value::Boolean(
-                    self.mode(frame, 1, 4)?.compare(text, &rhs).is_eq(),
-                ));
+                // The two-argument overload binds String. PowerShell converts
+                // $null to "", but NullString.Value passes a real CLR null.
+                let mode = self.mode(frame, 1, 4)?;
+                if self.args[0] == Value::NullString {
+                    return Ok(Value::Boolean(false));
+                }
+                let rhs = self.string_arg(frame, 0)?;
+                return Ok(Value::Boolean(mode.compare(text, &rhs).is_eq()));
             }
             "Replace" => return self.replace(frame, text),
             _ => {}
@@ -245,24 +249,32 @@ impl Call<'_> {
         let any = self.method.ends_with("Any");
         let character = !matches!(
             self.args[0],
-            Value::String(_) | Value::Utf16(_) | Value::Object(_)
+            Value::String(_) | Value::Utf16(_) | Value::Object(_) | Value::NullString
         ) && !(self.args.len() == 3
             && matches!(self.method, "StartsWith" | "EndsWith"));
         if character && !any && matches!(self.args[0], Value::Boolean(_)) {
             return Err(self.ambiguous());
         }
-        let query = if any {
-            if self.args[0] == Value::Null {
-                return Err((self.exception)(
+        // Parameter conversion precedes the method's null check.
+        let query = |frame: &mut Frame<'_>| {
+            if self.args[0] == Value::NullString && !any {
+                Err((self.exception)(
                     "ArgumentNullException",
-                    "Value cannot be null. (Parameter 'anyOf')".into(),
-                ));
+                    "Value cannot be null. (Parameter 'value')".into(),
+                ))
+            } else if any {
+                if self.args[0] == Value::Null {
+                    return Err((self.exception)(
+                        "ArgumentNullException",
+                        "Value cannot be null. (Parameter 'anyOf')".into(),
+                    ));
+                }
+                self.char_array(frame, 0, "anyOf")
+            } else if character && !matches!(self.args[0], Value::Rune(_)) {
+                Ok(vec![self.unit(&self.args[0], 0, "value")?])
+            } else {
+                self.string_arg(frame, 0)
             }
-            self.char_array(frame, 0, "anyOf")?
-        } else if character && !matches!(self.args[0], Value::Rune(_)) {
-            vec![self.unit(&self.args[0], 0, "value")?]
-        } else {
-            self.string_arg(frame, 0)?
         };
         if matches!(self.method, "StartsWith" | "EndsWith" | "Contains") {
             let default = if character || self.method == "Contains" {
@@ -271,7 +283,7 @@ impl Call<'_> {
                 0
             };
             let mode = self.mode(frame, 1, default)?;
-            let found = mode.find(text, &query, self.method == "EndsWith")?;
+            let found = mode.find(text, &query(frame)?, self.method == "EndsWith")?;
             return Ok(Value::Boolean(match self.method {
                 "StartsWith" => found.is_some_and(|r| mode.compare(&text[..r.start], &[]).is_eq()),
                 "EndsWith" => found.is_some_and(|r| mode.compare(&text[r.end..], &[]).is_eq()),
@@ -297,6 +309,7 @@ impl Call<'_> {
             None
         };
         let mode = self.mode(frame, params, if character || any { 4 } else { 0 })?;
+        let query = query(frame)?;
         let char_only = any || (character && !has_mode);
         if reverse && char_only && text.is_empty() {
             return Ok(Value::Int32(-1));

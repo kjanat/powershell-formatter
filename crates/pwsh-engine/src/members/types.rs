@@ -72,6 +72,9 @@ fn enum_value(name: &str, key: &str) -> Option<Value> {
 pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
     let ty = match short(name).as_str() {
         "hashtable" | "collections.hashtable" => "Collections.Hashtable".into(),
+        "management.automation.language.nullstring" => {
+            "Management.Automation.Language.NullString".into()
+        }
         "array" => "Array".into(),
         "datetime" => "DateTime".into(),
         "cultureinfo" | "globalization.cultureinfo" => "Globalization.CultureInfo".into(),
@@ -93,6 +96,7 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
     }
     let folded = key.to_ascii_lowercase();
     let value = match (short(name).as_str(), folded.as_str()) {
+        ("management.automation.language.nullstring", "value") => Value::NullString,
         ("string", "empty") => string(""),
         ("double", "nan") => Value::Double(f64::NAN),
         ("double", "positiveinfinity") => Value::Double(f64::INFINITY),

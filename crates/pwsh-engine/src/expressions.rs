@@ -324,7 +324,7 @@ pub(super) fn eval(
                             value
                         } else if let Value::Char(c @ 0xd800..=0xdfff) = value {
                             Value::Utf16(vec![c].into())
-                        } else if value == Value::AutomationNull {
+                        } else if matches!(value, Value::AutomationNull | Value::NullString) {
                             Value::Null
                         } else {
                             Value::String(
