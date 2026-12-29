@@ -44,7 +44,11 @@ Each case gets a fresh profile-free, noninteractive process, a temporary working
 directory and home, and the culture and timeout in [manifest.json](manifest.json).
 One deadline covers process startup, compilation of the single-use capture
 host, worker exit and both redirected pipes. Cleanup has a separate two-second
-budget and attempts to kill the process tree if the worker is still running.
+budget. On Linux with `/usr/bin/setsid`, `/bin/sh` and `/proc/self/fd`, a
+supervisor keeps a private process group alive until cleanup. This lets it
+terminate same-group children even if the worker exits first. Other hosts
+use process-tree termination while the worker is alive. A child that leaves
+the group or outlives the worker on those hosts can survive the deadline.
 A cleanup failure is attached to the original exception.
 
 Run the opt-in lifecycle tests with the same prerequisites as refresh.
@@ -59,7 +63,9 @@ with items in row-major order. The number of lengths gives the rank.
 Numbers carry their type and invariant text to preserve integer widths. Ordinary
 hashtable keys sort ordinally and ordered dictionaries retain insertion order.
 Termination records distinguish completion, uncaught errors and explicit exits.
-A continued error stays in the record sequence and permits successful completion.
+A continued error keeps its ID, message and position and permits successful
+completion. Progress includes current operation and seconds remaining as well
+as activity, parent, status, percentage and record kind.
 
 When adding a case, link its ID in [matrix.json](matrix.json), refresh, inspect
 the diff and rerun the Rust checks. Track language features, built-ins and host

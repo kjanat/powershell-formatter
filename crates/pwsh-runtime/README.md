@@ -45,8 +45,8 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   identity. Copying a handle aliases the same object. Debug output prints
   handles at edges, so a cycle never triggers recursive formatting.
 - Dictionary lookup compares characters using single-character Unicode uppercase
-  mappings without normalization or expansion. This is a limited case policy,
-  with no culture-specific collation. Updates preserve the first spelling.
+  mappings without normalization, expansion or culture-specific collation.
+  Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Updates preserve the first spelling.
   Both forms use linear lookup. Only ordered dictionaries promise insertion order.
 
 ## Ownership and collection

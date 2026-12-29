@@ -190,6 +190,7 @@ fn host_contracts() {
         json!({"kind":"completed","status":0})
     );
     assert_eq!(stream["records"][6]["id"], "FixtureError");
+    assert_eq!(stream["records"][6]["message"], "recoverable");
     assert_eq!(cases["error"]["result"]["records"][0]["id"], "FixtureError");
     for name in [
         "warning",
@@ -207,13 +208,13 @@ fn host_contracts() {
     assert_eq!(
         *progress,
         json!([
-            {"stream":"progress","activity":"Copy","activityId":4,"parentId":-1,"kind":"Processing","status":"Working","percent":50},
+            {"stream":"progress","activity":"Copy","activityId":4,"parentId":-1,"kind":"Processing","status":"Working","percent":50,"currentOperation":"files","secondsRemaining":3},
             {"stream":"success","value":{"type":"Int32","value":"1"}},
-            {"stream":"progress","activity":"Child","activityId":5,"parentId":4,"kind":"Processing","status":"Working","percent":75},
+            {"stream":"progress","activity":"Child","activityId":5,"parentId":4,"kind":"Processing","status":"Working","percent":75,"currentOperation":null,"secondsRemaining":-1},
             {"stream":"warning","message":"hello"},
-            {"stream":"progress","activity":"Child","activityId":5,"parentId":4,"kind":"Completed","status":"Processing","percent":-1},
+            {"stream":"progress","activity":"Child","activityId":5,"parentId":4,"kind":"Completed","status":"Processing","percent":-1,"currentOperation":null,"secondsRemaining":-1},
             {"stream":"success","value":{"type":"Int32","value":"2"}},
-            {"stream":"progress","activity":"Copy","activityId":4,"parentId":-1,"kind":"Completed","status":"Processing","percent":-1}
+            {"stream":"progress","activity":"Copy","activityId":4,"parentId":-1,"kind":"Completed","status":"Processing","percent":-1,"currentOperation":null,"secondsRemaining":-1}
         ])
     );
     let input = &cases["pipeline-input"];
@@ -260,6 +261,15 @@ fn first_difference_includes_case_record_and_field() {
     });
     check("streams", "records[1].stream", |r| {
         r["records"][1]["stream"] = "verbose".into()
+    });
+    check("streams", "records[6].message", |r| {
+        r["records"][6]["message"] = "changed".into()
+    });
+    check("progress-order", "records[0].currentOperation", |r| {
+        r["records"][0]["currentOperation"] = "folders".into()
+    });
+    check("progress-order", "records[0].secondsRemaining", |r| {
+        r["records"][0]["secondsRemaining"] = 20.into()
     });
     check("progress-order", "records[4].kind", |r| {
         r["records"][4]["kind"] = "Processing".into()
@@ -421,13 +431,14 @@ fn native_result(source: &str) -> Result<Option<Value>, String> {
     let result = pwsh_engine::run_with_streams(&mut session, source, |event| {
         let record = match event {
             Ok(record) => record,
-            Err(Error::VariableNotWritable(_)) => {
-                records.push(Record::Error {
-                    id: "VariableNotWritable".into(),
-                });
-                return ControlFlow::Continue(());
-            }
             Err(error) => {
+                if let Some((id, message)) = error.stream_record() {
+                    records.push(Record::Error {
+                        id: id.into(),
+                        message,
+                    });
+                    return ControlFlow::Continue(());
+                }
                 failure = Some(format!("unexpected stream error {error:?}"));
                 return ControlFlow::Break(());
             }

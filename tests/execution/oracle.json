@@ -2,10 +2,10 @@
   "version": "7.7.1",
   "provenance": {
     "dump-execution.ps1": "3dfdb9fe54670782",
-    "Worker.cs": "1fbe6177cc9edbb8",
+    "Worker.cs": "0743054ff9dd4967",
     "Publish.ps1": "1b1c40e60578349f",
-    "Capture.cs": "c970ce80a78dc748",
-    "manifest.json": "26a7f05c3711628e"
+    "Capture.cs": "7398e7c69266c5d0",
+    "manifest.json": "47cf72a3bc865e83"
   },
   "culture": "en-US",
   "cases": {
@@ -544,7 +544,8 @@
           },
           {
             "stream": "error",
-            "id": "FixtureError"
+            "id": "FixtureError",
+            "message": "recoverable"
           },
           {
             "stream": "success",
@@ -571,6 +572,8 @@
             "activityId": 0,
             "parentId": -1,
             "kind": "Processing",
+            "currentOperation": null,
+            "secondsRemaining": -1,
             "status": "Working",
             "percent": 50
           }
@@ -582,7 +585,7 @@
       }
     },
     "progress-order": {
-      "source": "Write-Progress -Id 4 -Activity Copy -Status Working -PercentComplete 50; 1; Write-Progress -Id 5 -ParentId 4 -Activity Child -Status Working -PercentComplete 75; Write-Warning hello; Write-Progress -Id 5 -ParentId 4 -Activity Child -Completed; 2; Write-Progress -Id 4 -Activity Copy -Completed",
+      "source": "Write-Progress -Id 4 -Activity Copy -Status Working -PercentComplete 50 -CurrentOperation files -SecondsRemaining 3; 1; Write-Progress -Id 5 -ParentId 4 -Activity Child -Status Working -PercentComplete 75; Write-Warning hello; Write-Progress -Id 5 -ParentId 4 -Activity Child -Completed; 2; Write-Progress -Id 4 -Activity Copy -Completed",
       "input": [],
       "result": {
         "records": [
@@ -592,6 +595,8 @@
             "activityId": 4,
             "parentId": -1,
             "kind": "Processing",
+            "currentOperation": "files",
+            "secondsRemaining": 3,
             "status": "Working",
             "percent": 50
           },
@@ -608,6 +613,8 @@
             "activityId": 5,
             "parentId": 4,
             "kind": "Processing",
+            "currentOperation": null,
+            "secondsRemaining": -1,
             "status": "Working",
             "percent": 75
           },
@@ -621,6 +628,8 @@
             "activityId": 5,
             "parentId": 4,
             "kind": "Completed",
+            "currentOperation": null,
+            "secondsRemaining": -1,
             "status": "Processing",
             "percent": -1
           },
@@ -637,6 +646,8 @@
             "activityId": 4,
             "parentId": -1,
             "kind": "Completed",
+            "currentOperation": null,
+            "secondsRemaining": -1,
             "status": "Processing",
             "percent": -1
           }
@@ -798,7 +809,8 @@
         "records": [
           {
             "stream": "error",
-            "id": "FixtureError"
+            "id": "FixtureError",
+            "message": "recoverable"
           }
         ],
         "termination": {
@@ -894,13 +906,155 @@
         "records": [
           {
             "stream": "error",
-            "id": "VariableNotWritable"
+            "id": "VariableNotWritable",
+            "message": "Cannot overwrite variable true because it is read-only or constant."
           },
           {
             "stream": "success",
             "value": {
               "type": "Int32",
               "value": "7"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "chained-rebinding": {
+      "source": "$a = @{}; $b = $a; $a.link = $a = @{}; $a.answer = 42; $b.link.answer; $a.Count; $b.Count",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "42"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "dictionary-case": {
+      "source": "$a = @{}; $a.I = 1; $a.ı = 2; $a.S = 3; $a.ſ = 4; $a.Count; $a.I; $a.ı; $a.S; $a.ſ",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "4"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "2"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "3"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "4"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "assignment-errors": {
+      "source": "$TrUe = 1; 42; $a = 3; $a.test = 7; $a.test; $a.Count; $null.x = 2; $null.Count; 9",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "error",
+            "id": "VariableNotWritable",
+            "message": "Cannot overwrite variable true because it is read-only or constant."
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "42"
+            }
+          },
+          {
+            "stream": "error",
+            "id": "PropertyAssignmentException",
+            "message": "The property 'test' cannot be found on this object. Verify that the property exists and can be set."
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Null"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "error",
+            "id": "PropertyNotFound",
+            "message": "The property 'x' cannot be found on this object. Verify that the property exists and can be set."
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "0"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "9"
             }
           }
         ],

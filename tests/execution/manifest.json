@@ -47,7 +47,7 @@
 			"input": []
 		},
 		"progress-order": {
-			"source": "Write-Progress -Id 4 -Activity Copy -Status Working -PercentComplete 50; 1; Write-Progress -Id 5 -ParentId 4 -Activity Child -Status Working -PercentComplete 75; Write-Warning hello; Write-Progress -Id 5 -ParentId 4 -Activity Child -Completed; 2; Write-Progress -Id 4 -Activity Copy -Completed",
+			"source": "Write-Progress -Id 4 -Activity Copy -Status Working -PercentComplete 50 -CurrentOperation files -SecondsRemaining 3; 1; Write-Progress -Id 5 -ParentId 4 -Activity Child -Status Working -PercentComplete 75; Write-Warning hello; Write-Progress -Id 5 -ParentId 4 -Activity Child -Completed; 2; Write-Progress -Id 4 -Activity Copy -Completed",
 			"input": []
 		},
 		"throw": {
@@ -96,6 +96,18 @@
 		},
 		"readonly-parameter": {
 			"source": "function F($true) { $true }; F $false; 7",
+			"input": []
+		},
+		"chained-rebinding": {
+			"source": "$a = @{}; $b = $a; $a.link = $a = @{}; $a.answer = 42; $b.link.answer; $a.Count; $b.Count",
+			"input": []
+		},
+		"dictionary-case": {
+			"source": "$a = @{}; $a.I = 1; $a.ı = 2; $a.S = 3; $a.ſ = 4; $a.Count; $a.I; $a.ı; $a.S; $a.ſ",
+			"input": []
+		},
+		"assignment-errors": {
+			"source": "$TrUe = 1; 42; $a = 3; $a.test = 7; $a.test; $a.Count; $null.x = 2; $null.Count; 9",
 			"input": []
 		}
 	}

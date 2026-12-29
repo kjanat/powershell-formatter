@@ -1,9 +1,13 @@
 {
 	"language": {
-		"dictionary-members": { "status": "supported", "cases": ["dictionary-members"] },
+		"dictionary-members": { "status": "supported", "cases": ["dictionary-members", "dictionary-case"] },
 		"identifier-case": { "status": "supported", "cases": ["unicode-names"] },
+		"assignment-errors": { "status": "supported", "cases": ["assignment-errors"] },
 		"readonly-parameters": { "status": "supported", "cases": ["readonly-parameter"] },
-		"dictionary-aliasing": { "status": "supported", "cases": ["object-alias", "parameter-mutation"] },
+		"dictionary-aliasing": {
+			"status": "supported",
+			"cases": ["object-alias", "parameter-mutation", "chained-rebinding"]
+		},
 		"function-return": { "status": "unsupported", "cases": ["function-output"] },
 		"range-and-multiply": { "status": "unsupported", "cases": ["range", "function-output"] },
 		"pipeline-enumeration": {

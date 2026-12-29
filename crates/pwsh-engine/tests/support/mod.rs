@@ -27,6 +27,7 @@ pub enum Record {
     },
     Error {
         id: String,
+        message: String,
     },
     Warning {
         message: String,
@@ -47,6 +48,10 @@ pub enum Record {
         #[serde(rename = "parentId")]
         parent_id: i32,
         kind: ProgressKind,
+        #[serde(rename = "currentOperation")]
+        current_operation: Option<String>,
+        #[serde(rename = "secondsRemaining")]
+        seconds_remaining: i32,
         status: String,
         percent: i32,
     },
@@ -124,6 +129,41 @@ pub struct Entry {
     value: Typed,
 }
 
+fn canonical_integer<T: std::str::FromStr + ToString>(value: &str) -> bool {
+    value.parse::<T>().is_ok_and(|n| n.to_string() == value)
+}
+
+// Invariant floating-point output uses uppercase E and an explicit exponent sign.
+// Rust also parses noncanonical spellings and silently rounds underflows to zero.
+fn valid_float(text: &str, number: f64) -> bool {
+    if number == 0.0 {
+        return matches!(text, "0" | "-0");
+    }
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let mantissa = match unsigned.split_once('E') {
+        Some((mantissa, exponent)) => {
+            let Some(digits) = exponent.strip_prefix(['+', '-']) else {
+                return false;
+            };
+            if !(2..=3).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            mantissa
+        }
+        None => unsigned,
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    number.is_finite()
+        && !whole.is_empty()
+        && (whole == "0" || !whole.starts_with('0'))
+        && !mantissa.ends_with('.')
+        && !fraction.ends_with('0')
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+}
+
 // System.Decimal stores a 96-bit unsigned coefficient, a sign and scale 0..=28.
 fn valid_decimal(value: &str) -> bool {
     let unsigned = value.strip_prefix('-').unwrap_or(value);
@@ -133,6 +173,7 @@ fn valid_decimal(value: &str) -> bool {
         None => (unsigned, ""),
     };
     !whole.is_empty()
+        && (whole == "0" || !whole.starts_with('0'))
         && fraction.len() <= 28
         && whole
             .bytes()
@@ -140,7 +181,7 @@ fn valid_decimal(value: &str) -> bool {
             .all(|b| b.is_ascii_digit())
         && format!("{whole}{fraction}")
             .parse::<u128>()
-            .is_ok_and(|n| n < 1 << 96)
+            .is_ok_and(|n| n < 1 << 96 && (n != 0 || !value.starts_with('-')))
 }
 
 // Array covariance allows String[] in an Object[] slot, but not Int32[].
@@ -207,36 +248,46 @@ fn valid_elements(element: &str, items: &[Typed]) -> bool {
 impl Typed {
     fn valid(&self) -> bool {
         match self {
-            Self::Byte { value } => value.parse::<u8>().is_ok(),
-            Self::SByte { value } => value.parse::<i8>().is_ok(),
-            Self::Int16 { value } => value.parse::<i16>().is_ok(),
-            Self::UInt16 { value } => value.parse::<u16>().is_ok(),
-            Self::Int32 { value } => value.parse::<i32>().is_ok(),
-            Self::UInt32 { value } => value.parse::<u32>().is_ok(),
-            Self::Int64 { value } => value.parse::<i64>().is_ok(),
-            Self::UInt64 { value } => value.parse::<u64>().is_ok(),
+            Self::Byte { value } => canonical_integer::<u8>(value),
+            Self::SByte { value } => canonical_integer::<i8>(value),
+            Self::Int16 { value } => canonical_integer::<i16>(value),
+            Self::UInt16 { value } => canonical_integer::<u16>(value),
+            Self::Int32 { value } => canonical_integer::<i32>(value),
+            Self::UInt32 { value } => canonical_integer::<u32>(value),
+            Self::Int64 { value } => canonical_integer::<i64>(value),
+            Self::UInt64 { value } => canonical_integer::<u64>(value),
             Self::Decimal { value } => valid_decimal(value),
             Self::Single { value } | Self::Double { value }
                 if matches!(value.as_str(), "NaN" | "Infinity" | "-Infinity") =>
             {
                 true
             }
-            Self::Single { value } => value.parse::<f32>().is_ok_and(f32::is_finite),
-            Self::Double { value } => value.parse::<f64>().is_ok_and(f64::is_finite),
+            Self::Single { value } => value
+                .parse::<f32>()
+                .is_ok_and(|n| valid_float(value, f64::from(n))),
+            Self::Double { value } => value.parse::<f64>().is_ok_and(|n| valid_float(value, n)),
             Self::Array {
                 lengths,
                 lower_bounds,
                 items,
                 element,
             } => {
-                !lengths.is_empty()
+                (1..=32).contains(&lengths.len())
                     && lengths.len() == lower_bounds.len()
+                    && lengths.iter().zip(lower_bounds).all(|(&length, &lower)| {
+                        // CLR Array.MaxLength and a representable inclusive upper bound.
+                        length <= 0x7fff_ffc7
+                            && (length == 0 || lower.checked_add((length - 1) as i32).is_some())
+                    })
                     && lengths.iter().copied().try_fold(1, usize::checked_mul) == Some(items.len())
                     && valid_elements(element, items)
                     && items.iter().all(Self::valid)
             }
             Self::Hashtable { entries } | Self::OrderedDictionary { entries } => {
-                entries.iter().all(|entry| entry.value.valid())
+                let mut keys = std::collections::BTreeSet::new();
+                entries
+                    .iter()
+                    .all(|entry| keys.insert(&entry.key) && entry.value.valid())
             }
             Self::Null {} | Self::String { .. } | Self::Boolean { .. } => true,
         }
@@ -252,6 +303,23 @@ pub fn decode(result: &Value) -> Result<Execution, String> {
         _ => return Err("invalid termination.status".into()),
     }
     for (index, record) in execution.records.iter().enumerate() {
+        if let Record::Progress {
+            activity,
+            activity_id,
+            parent_id,
+            status,
+            percent,
+            ..
+        } = record
+            && (activity.is_empty()
+                || status.is_empty()
+                || *activity_id < 0
+                || *parent_id < -1
+                || activity_id == parent_id
+                || !(-1..=100).contains(percent))
+        {
+            return Err(format!("invalid records[{index}] progress"));
+        }
         if let Record::Success { value } | Record::Information { value } = record
             && !value.valid()
         {
@@ -318,4 +386,86 @@ pub fn validate(snapshot: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clr_array_dimensions() {
+        let valid = |lengths: Vec<usize>, lower_bounds: Vec<i32>, count| {
+            Typed::Array {
+                element: "Object".into(),
+                lengths,
+                lower_bounds,
+                items: (0..count).map(|_| Typed::Null {}).collect(),
+            }
+            .valid()
+        };
+        assert!(valid(vec![1; 32], vec![0; 32], 1));
+        assert!(valid(vec![2], vec![i32::MAX - 1], 2));
+        assert!(!valid(vec![1; 33], vec![0; 33], 1));
+        assert!(!valid(vec![2], vec![i32::MAX], 2));
+        assert!(!valid(vec![0, usize::MAX], vec![0, 0], 0));
+    }
+
+    #[test]
+    fn dictionary_keys_must_be_unique() {
+        for kind in ["Hashtable", "OrderedDictionary"] {
+            let item = json!({"key":"same","value":{"type":"Null"}});
+            let value: Typed = serde_json::from_value(json!({
+                "type":kind,"entries":[item, item]
+            }))
+            .unwrap();
+            assert!(!value.valid());
+        }
+    }
+
+    #[test]
+    fn progress_fields_follow_write_progress() {
+        let result = json!({
+            "records":[{
+                "stream":"progress","activity":"Copy","activityId":1,"parentId":-1,
+                "kind":"Processing","status":"Working","percent":-1,
+                "currentOperation":null,"secondsRemaining":-1
+            }],
+            "termination":{"kind":"completed","status":0}
+        });
+        assert!(decode(&result).is_ok());
+        for (field, invalid) in [
+            ("activity", json!("")),
+            ("status", json!("")),
+            ("activityId", json!(-1)),
+            ("parentId", json!(-2)),
+            ("parentId", json!(1)),
+            ("percent", json!(-2)),
+            ("percent", json!(101)),
+        ] {
+            let mut bad = result.clone();
+            bad["records"][0][field] = invalid;
+            assert!(decode(&bad).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn invariant_numeric_text() {
+        for (kind, text, valid) in [
+            ("Byte", "+1", false),
+            ("Int32", "01", false),
+            ("Decimal", "-0.00", false),
+            ("Decimal", "0.00", true),
+            ("Single", "1E-45", true),
+            ("Double", "5E-324", true),
+            ("Double", "-0", true),
+            ("Double", "1E-500", false),
+            ("Single", "1E-50", false),
+            ("Double", "1.", false),
+            ("Single", ".1", false),
+            ("Double", "inf", false),
+        ] {
+            let value: Typed = serde_json::from_value(json!({"type":kind,"value":text})).unwrap();
+            assert_eq!(value.valid(), valid, "{kind} {text}");
+        }
+    }
 }

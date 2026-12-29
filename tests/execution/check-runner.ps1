@@ -17,8 +17,9 @@ function New-Probe([scriptblock] $Probe) {
 	return $info
 }
 
-function Test-Deadline([scriptblock] $Probe, [int] $Limit, [bool] $Exited) {
+function Test-Deadline([scriptblock] $Probe, [int] $Limit, [bool] $Exited, [string] $ChildFile) {
 	$info = New-Probe $Probe
+	if ($ChildFile) { $info.Environment['PROBE_CHILD_FILE'] = $ChildFile }
 	$clock = [Diagnostics.Stopwatch]::StartNew()
 	try {
 		[void][Worker]::Run($info, 'probe', $Limit)
@@ -34,16 +35,33 @@ function Test-Deadline([scriptblock] $Probe, [int] $Limit, [bool] $Exited) {
 }
 
 Test-Deadline { Start-Sleep -Seconds 10 } 500 $false
-Test-Deadline {
-	# The worker exits immediately. Its short-lived child inherits both pipes.
-	$child = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
-	$child.UseShellExecute = $false
-	$child.WorkingDirectory = [IO.Path]::GetTempPath()
-	foreach ($a in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 8') {
-		$child.ArgumentList.Add($a)
+$childFile = [IO.Path]::GetTempFileName()
+try {
+	Test-Deadline {
+		# The worker exits immediately. Its child inherits both pipes.
+		$child = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+		$child.UseShellExecute = $false
+		$child.WorkingDirectory = [IO.Path]::GetTempPath()
+		foreach ($a in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 8') {
+			$child.ArgumentList.Add($a)
+		}
+		$process = [Diagnostics.Process]::Start($child)
+		[IO.File]::WriteAllText($env:PROBE_CHILD_FILE, $process.Id)
+	} 2500 $true $childFile
+	if ([Worker]::PrivateGroup) {
+		$childId = [int][IO.File]::ReadAllText($childFile)
+		if ($childId -le 0) { throw 'missing child PID' }
+		# PID 1 may not immediately reap a dead orphan in containers.
+		$clock = [Diagnostics.Stopwatch]::StartNew()
+		while ($true) {
+			$status = Get-Content "/proc/$childId/status" -Raw -ErrorAction SilentlyContinue
+			if (!$status -or $status -match '(?m)^State:\s+Z') { break }
+			if ($clock.ElapsedMilliseconds -gt 1000) { throw 'worker child survived timeout' }
+			Start-Sleep -Milliseconds 20
+		}
 	}
-	[void][Diagnostics.Process]::Start($child)
-} 2500 $true
+}
+finally { [IO.File]::Delete($childFile) }
 
 # Fail the worker and its cleanup independently. Remove only the private
 # scratch directory that this probe received from the supervisor.

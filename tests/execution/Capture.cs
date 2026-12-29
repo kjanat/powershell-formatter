@@ -87,9 +87,10 @@ public sealed class Capture : PSHost
         Observe(shell.Streams.Debug, x => new { stream = "debug", message = x.Message });
         Observe(shell.Streams.Verbose, x => new { stream = "verbose", message = x.Message });
         Observe(shell.Streams.Information, x => new { stream = "information", value = Typed(x.MessageData) });
-        Observe(shell.Streams.Error, x => new { stream = "error", id = x.FullyQualifiedErrorId });
+        Observe(shell.Streams.Error, x => new { stream = "error", id = x.FullyQualifiedErrorId, message = x.Exception.Message });
         Observe(shell.Streams.Progress, x => new { stream = "progress", activity = x.Activity,
             activityId = x.ActivityId, parentId = x.ParentActivityId, kind = x.RecordType.ToString(),
+            currentOperation = x.CurrentOperation, secondsRemaining = x.SecondsRemaining,
             status = x.StatusDescription, percent = x.PercentComplete });
 
         object termination;

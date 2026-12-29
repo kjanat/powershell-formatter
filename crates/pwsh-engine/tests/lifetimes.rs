@@ -197,3 +197,105 @@ fn read_only_parameters_fail_before_the_body() {
         ));
     }
 }
+
+fn outputs(source: &str) -> Vec<Value> {
+    let mut session = Session::default();
+    let mut values = Vec::new();
+    assert_eq!(
+        run(&mut session, source, |r| {
+            values.push(r.value().clone());
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    assert_eq!(session.live_objects(), 0);
+    values
+}
+
+#[test]
+fn chained_assignment_captures_receivers_before_rebinding() {
+    assert_eq!(
+        outputs("$a=@{}; $b=$a; $a.x=$a=@{}; $b.x.Count; $a.Count; $a.answer=42; $b.x.answer"),
+        [Value::Int32(0), Value::Int32(0), Value::Int32(42)]
+    );
+}
+
+#[test]
+fn dictionary_keys_distinguish_dotless_i_and_long_s() {
+    assert_eq!(
+        outputs("$a=@{}; $a.I=1; $a.ı=2; $a.S=3; $a.ſ=4; $a.Count; $a.i; $a.ı; $a.s; $a.ſ"),
+        [4, 1, 2, 3, 4].map(Value::Int32)
+    );
+}
+
+#[test]
+fn missing_members_continue_through_scalar_and_null_receivers() {
+    assert_eq!(
+        outputs(
+            "$a=@{}; $a.missing.Count; $x=42; $x.Count; $x.missing; $x.missing.Length; 'a😀'.Length"
+        ),
+        [
+            Value::Int32(0),
+            Value::Int32(1),
+            Value::Null,
+            Value::Int32(0),
+            Value::Int32(3)
+        ]
+    );
+    assert!(matches!(
+        run(
+            &mut Session::default(),
+            "$a=@{}; $a.PSBase=42; $a.PSBase",
+            |_| panic!()
+        ),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn assignment_errors_resume_after_inner_writes() {
+    let mut session = Session::default();
+    let mut events = Vec::new();
+    let script =
+        "$x=1; $x.TeSt=$y=42; $y; $null.TeSt=2; $TrUe=1; function F($FaLsE){ 99 }; F 1; 73";
+    assert_eq!(
+        pwsh_engine::run_with_streams(&mut session, script, |event| {
+            events.push(
+                event
+                    .map(|r| r.value().clone())
+                    .map_err(|e| e.stream_record().unwrap()),
+            );
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    let message = "The property 'TeSt' cannot be found on this object. Verify that the property exists and can be set.";
+    assert_eq!(
+        events,
+        [
+            Err(("PropertyAssignmentException", message.into())),
+            Ok(Value::Int32(42)),
+            Err(("PropertyNotFound", message.into())),
+            Err((
+                "VariableNotWritable",
+                "Cannot overwrite variable true because it is read-only or constant.".into()
+            )),
+            Err((
+                "VariableNotWritable",
+                "Cannot overwrite variable FaLsE because it is read-only or constant.".into()
+            )),
+            Ok(Value::Int32(73))
+        ]
+    );
+    assert_eq!(
+        pwsh_engine::run_with_streams(&mut session, "$a=@{}; $a.self=$a; $null.x=2; 73", |event| {
+            assert!(matches!(event, Err(Error::PropertyNotFound(_))));
+            Break(())
+        })
+        .unwrap(),
+        Break(())
+    );
+    assert_eq!(session.live_objects(), 0);
+}

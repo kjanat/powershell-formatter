@@ -101,6 +101,17 @@ pub struct Dictionary {
     entries: Vec<(String, Value)>,
 }
 
+/// Fold one character for ordinal case-insensitive lookup. Preserve scalar
+/// boundaries (ß does not become SS) and the invariant I/S exceptions.
+pub fn ordinal_uppercase(c: char) -> char {
+    if matches!(c, 'ı' | 'ſ') {
+        return c;
+    }
+    let mut upper = c.to_uppercase();
+    let first = upper.next().unwrap();
+    if upper.next().is_none() { first } else { c }
+}
+
 impl Dictionary {
     pub fn order(&self) -> Order {
         self.order
@@ -113,18 +124,13 @@ impl Dictionary {
     }
 
     fn position(&self, key: &str) -> Option<usize> {
-        // Preserve scalar boundaries. A multi-character uppercase expansion
-        // must not make two distinct keys such as ß and ss alias.
-        fn fold(c: char) -> char {
-            let mut upper = c.to_uppercase();
-            let first = upper.next().unwrap();
-            if upper.next().is_none() { first } else { c }
-        }
         self.entries.iter().position(|(name, _)| {
             if name.is_ascii() && key.is_ascii() {
                 name.eq_ignore_ascii_case(key)
             } else {
-                name.chars().map(fold).eq(key.chars().map(fold))
+                name.chars()
+                    .map(ordinal_uppercase)
+                    .eq(key.chars().map(ordinal_uppercase))
             }
         })
     }
