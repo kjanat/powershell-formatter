@@ -76,6 +76,7 @@ impl Parser<'_> {
         self.input.set_mode(Mode::ExprOperand);
         let first = self.take(K::Identifier)?;
         let mut name = first.text(self.source).to_string();
+        let mut full_name = name.clone();
         let mut is_generic = false;
         let mut array_rank = None;
         let mut components = None;
@@ -87,7 +88,7 @@ impl Parser<'_> {
             let base = TypeName {
                 extent: Span::new(first.span.start, self.input.position()),
                 name: name.clone(),
-                full_name: name.clone(),
+                full_name,
                 assembly_name: None,
                 is_generic,
                 array_rank,
@@ -104,23 +105,29 @@ impl Parser<'_> {
                     rank += 1;
                 }
                 self.take(K::RBracket)?;
+                // Array names use the element's unqualified spelling.
+                full_name = name.clone();
                 is_generic = false;
                 array_rank = Some(rank);
             } else {
                 let (args, tallest) = self.type_list(depth + 1)?;
                 height = height.max(tallest);
                 arguments = args;
+                full_name = name.clone();
                 for (i, arg) in arguments.iter().enumerate() {
                     if i > 0 {
-                        name.push(',')
+                        name.push(',');
+                        full_name.push(',');
                     }
-                    name.push_str(&arg.full_name);
+                    name.push_str(&arg.name);
+                    full_name.push_str(&arg.full_name);
                 }
                 is_generic = true;
                 array_rank = None;
             }
             height += 1;
             name.push(']');
+            full_name.push(']');
             components = Some(Box::new(crate::TypeComponents { base, arguments }));
         }
         let type_end = self.input.position();
@@ -140,26 +147,29 @@ impl Parser<'_> {
         } else {
             None
         };
-        let full_name = match &assembly_name {
-            Some(a) => format!("{name},{a}"),
-            None => name.clone(),
-        };
-        // A generic type inherits its assembly from its base. Its own
-        // extent ends at the closing bracket before the assembly qualifier.
-        if is_generic && let (Some(parts), Some(assembly)) = (&mut components, &assembly_name) {
-            parts.base.assembly_name = Some(assembly.clone());
-            parts.base.full_name = format!("{},{assembly}", parts.base.name);
+        // A qualifier belongs to every base in the suffix chain.
+        // Generic arguments retain their own assembly qualifications.
+        if let Some(assembly) = &assembly_name {
+            full_name.push(',');
+            full_name.push_str(assembly);
+            let mut next = components.as_deref_mut();
+            while let Some(parts) = next {
+                let base = &mut parts.base;
+                base.assembly_name = Some(assembly.clone());
+                base.full_name.push(',');
+                base.full_name.push_str(assembly);
+                next = base.components.as_deref_mut();
+            }
         }
+        // Only a simple type includes the qualifier in its extent.
+        let end = if components.is_some() {
+            type_end
+        } else {
+            self.input.position()
+        };
         Some((
             TypeName {
-                extent: Span::new(
-                    first.span.start,
-                    if is_generic {
-                        type_end
-                    } else {
-                        self.input.position()
-                    },
-                ),
+                extent: Span::new(first.span.start, end),
                 name,
                 full_name,
                 assembly_name,

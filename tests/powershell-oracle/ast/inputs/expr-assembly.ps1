@@ -1,0 +1,6 @@
+[G[int][],Asm]
+[int[],Asm]
+[G[int][,][],Asm]
+[G[int],Asm]
+[int,Asm]
+[G[[int,Arg]][],Asm]
