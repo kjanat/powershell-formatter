@@ -1,0 +1,56 @@
+#:schema https://raw.githubusercontent.com/kjanat/kjanat/refs/heads/master/schemas/dprint.schema.json
+
+extends = ["https://raw.githubusercontent.com/kjanat/kjanat/refs/heads/master/configs/dprint.remote.json"]
+
+useTabs     = true
+indentWidth = 2
+newLineKind = "lf"
+excludes    = [
+  "target/**",
+  "tests/corpus/files/**",
+  "tests/powershell-oracle/ast/**",
+  "tests/powershell-oracle/inputs/**",
+  "tests/powershell-oracle/fixtures/**",
+  "tests/pssa-parity/inputs/**",
+  "tests/pssa-parity/expected/**",
+  "tests/pssa-parity/catalog.json",
+  "tests/corpus/reductions/**",
+  "fuzz/corpus/**",
+  "packages/formatter/dist/**",
+  "**/node_modules",
+  "**/{package-lock.json,Cargo.lock}",
+]
+
+[[exec.commands]]
+command       = ["rustfmt", "--emit", "stdout"]
+exts          = ["rs"]
+cacheKeyFiles = ["rustfmt.toml", "rust-toolchain.toml"]
+
+[yaml]
+printWidth = 160
+
+[markdown]
+textWrap     = "maintain"
+emphasisKind = "asterisks"
+
+[sortPackageJson]
+associations = ["**/package.json"]
+
+[jsonSchemaSort]
+associations = ["**/schema.json", "**/*.schema.json"]
+
+[json]
+jsonTrailingCommaFiles = ["**/.vscode/*.json", "**/.zed/{settings,tasks,debug}.json", "**/tsconfig*.json"]
+associations           = ["**/package.json", "**/*.{json,jsonc}"]
+
+[[json.overrides]]
+files   = ["**/schema.json", "**/*.schema.json"]
+useTabs = false
+
+[shfmt]
+useTabs          = true
+binaryNextLine   = true
+switchCaseIndent = true
+
+[toml]
+configFile = "tombi.toml"

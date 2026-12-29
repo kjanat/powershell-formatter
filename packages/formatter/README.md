@@ -17,10 +17,10 @@ or by fetch depending on the runtime (`deno add jsr:@kjanat/pwsh-formatter`).
 ## Usage
 
 ```js
-import { format } from "pwsh-formatter";
+import { format } from 'pwsh-formatter';
 
 const result = await format("function foo {\n'hi'\n  }\n", {
-	indentWidth: 4,
+  indentWidth: 4,
 });
 console.log(result.text);
 ```

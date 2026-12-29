@@ -7,7 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
 
-
 test('npm pack manifest is exactly the contract', () => {
 	/** @type {{ files: { path: string }[] }[]} */
 	const reports = JSON.parse(
