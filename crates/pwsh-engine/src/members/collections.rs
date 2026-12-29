@@ -170,17 +170,12 @@ impl Call<'_> {
                     return Err(self.null("key"));
                 }
                 if let Some(actual) = map.original_key(key) {
-                    let text = |v: &Value| {
-                        data::scalar_string(v)
-                            .or_else(|| type_name(frame, v, self.span).ok())
-                            .unwrap_or_default()
-                    };
                     return Err((self.exception)(
                         "ArgumentException",
                         format!(
                             "Item has already been added. Key in dictionary: '{}'  Key being added: '{}'",
-                            text(actual),
-                            text(key)
+                            diagnostic_text(frame, actual, self.span),
+                            diagnostic_text(frame, key, self.span)
                         ),
                     ));
                 }
@@ -276,7 +271,7 @@ impl Call<'_> {
                 self.method,
                 items.position(|(k, x)| {
                     if keys {
-                        key_eq(k, v)
+                        pwsh_runtime::same_key(k, v)
                     } else {
                         equal(frame, x, v)
                     }
@@ -375,12 +370,6 @@ impl Call<'_> {
     }
 }
 
-fn key_eq(x: &Value, y: &Value) -> bool {
-    match (x, y) {
-        (Value::String(a), Value::String(b)) => identifier(a) == identifier(b),
-        _ => x.clr_equals(y),
-    }
-}
 fn found_value(method: &str, i: Option<usize>) -> Value {
     if method == "IndexOf" || method == "LastIndexOf" {
         Value::Int32(i.map_or(-1, |i| i as i32))

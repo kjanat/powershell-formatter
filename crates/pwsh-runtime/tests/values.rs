@@ -383,3 +383,39 @@ fn rejected_list_splice_does_not_register_an_entry_owner() {
     f.set_entry(entry, false, Value::Int32(1)).unwrap();
     assert_eq!(f.list_count(list), Ok(0));
 }
+
+#[test]
+fn utf16_keys_fold_scalars_and_preserve_unpaired_units() {
+    let utf16 = |units: &[u16]| Value::Utf16(units.into());
+    // Deseret capital and small LONG I between two isolated surrogates.
+    let upper = utf16(&[0xdc00, 0xd801, 0xdc00, 0xd800]);
+    let lower = utf16(&[0xdc00, 0xd801, 0xdc28, 0xd800]);
+    assert!(same_key(&upper, &lower));
+    assert!(!upper.clr_equals(&lower));
+    assert!(!same_key(&upper, &utf16(&[0xdc00, 0xd801, 0xdc28, 0xd801])));
+    assert!(!same_key(&upper, &Value::String("�𐐨�".into())));
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    for order in [Order::Ordered, Order::Unordered] {
+        let h = frame.dictionary(order);
+        frame.set_key(h, upper.clone(), Value::Int32(1)).unwrap();
+        frame.set_key(h, lower.clone(), Value::Int32(2)).unwrap();
+        frame.set_key(h, utf16(&[65]), Value::Int32(3)).unwrap();
+        let Object::Dictionary(d) = frame.inspect(h).unwrap() else {
+            panic!()
+        };
+        assert_eq!(d.entries().len(), 2);
+        assert_eq!(d.get_key(&upper), Some(&Value::Int32(2)));
+        assert_eq!(d.get("a"), Some(&Value::Int32(3)));
+        assert_eq!(
+            d.get_key(&Value::String("a".into())),
+            Some(&Value::Int32(3))
+        );
+        frame.remove_key(h, &lower).unwrap();
+        frame.remove(h, "a").unwrap();
+        let Object::Dictionary(d) = frame.inspect(h).unwrap() else {
+            panic!()
+        };
+        assert_eq!(d.entries().len(), 0);
+    }
+}

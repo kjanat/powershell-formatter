@@ -56,7 +56,9 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   compare equal and NaNs compare equal. Null keys are invalid.
   String keys use single-character Unicode uppercase
   mappings without normalization, expansion or culture-specific collation.
-  Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Unordered dictionaries preserve the original spelling.
+  Valid UTF-16 pairs participate as a single character. Unpaired surrogates
+  compare by their exact code unit. Dotless `ı` and long `ſ` remain distinct
+  from ASCII `I` and `S`. Unordered dictionaries preserve the original spelling.
   In an ordered dictionary, assigning by key updates the spelling in the
   ordered list. Assigning by integer position keeps it unchanged.
   Both forms use linear lookup. Only ordered dictionaries promise insertion order.

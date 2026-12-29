@@ -86,6 +86,7 @@ pub(super) fn eval(
     enum Work {
         Visit(NodeId),
         Drain(Span),
+        Insert(pwsh_runtime::Handle, Span),
         Apply(NodeId, usize),
     }
     let mut work = vec![Work::Visit(root)];
@@ -105,9 +106,15 @@ pub(super) fn eval(
                     Node::ParenExpression { pipeline } => visit(*pipeline),
                     Node::MemberExpression {
                         expression,
+                        member,
                         is_static: false,
                         ..
-                    } => visit(*expression),
+                    } => {
+                        if name(ast, *member).is_err() {
+                            visit(*member);
+                        }
+                        visit(*expression);
+                    }
                     Node::InvokeMemberExpression {
                         expression,
                         arguments,
@@ -151,13 +158,49 @@ pub(super) fn eval(
                         }
                     }
                     Node::Hashtable { key_value_pairs } => {
+                        // Insert immediately after each pair. A duplicate
+                        // prevents later expressions from running.
+                        work.pop();
+                        let h = frame.dictionary(Order::Unordered);
+                        frame
+                            .set_initial_capacity(h, key_value_pairs.len())
+                            .map_err(|_| Error::Unsupported(ast.span(id)))?;
+                        values.push(Some(Value::Object(h)));
                         for pair in key_value_pairs.iter().rev() {
-                            visit(pair.value);
-                            visit(pair.key)
+                            work.push(Work::Insert(h, ast.span(pair.key)));
+                            work.push(Work::Visit(pair.value));
+                            work.push(Work::Visit(pair.key));
                         }
                     }
                     _ => {}
                 }
+                continue;
+            }
+            Work::Insert(h, span) => {
+                let value = values.pop().unwrap().unwrap_or(Value::Null);
+                let key = values.pop().unwrap().unwrap_or(Value::Null);
+                if matches!(key, Value::Null | Value::AutomationNull) {
+                    return Err(Error::Invocation {
+                        span,
+                        id: "InvalidNullKey",
+                        message: "A null key is not allowed in a hash literal.".into(),
+                    });
+                }
+                if let Ok(Object::Dictionary(d)) = frame.inspect(h)
+                    && d.get_key(&key).is_some()
+                {
+                    let key = members::diagnostic_text(frame, &key, span);
+                    return Err(Error::Invocation {
+                        span,
+                        id: "DuplicateKeyInHashLiteral",
+                        message: format!(
+                            "Duplicate keys '{key}' are not allowed in hash literals."
+                        ),
+                    });
+                }
+                frame
+                    .set_key(h, key, value)
+                    .map_err(|_| Error::Unsupported(span))?;
                 continue;
             }
             Work::Drain(span) => {
@@ -208,18 +251,6 @@ pub(super) fn eval(
             Node::ConstantExpression { value } => data::constant(value, span)?,
             Node::StringConstantExpression { value, .. } => Value::String(value.as_str().into()),
             Node::ArrayLiteral { .. } => array(frame, args.collect()),
-            Node::Hashtable { .. } => {
-                let h = frame.dictionary(Order::Unordered);
-                frame
-                    .set_initial_capacity(h, args.len() / 2)
-                    .map_err(|_| unsupported())?;
-                while let Some(key) = args.next() {
-                    frame
-                        .set_key(h, key, args.next().unwrap())
-                        .map_err(|_| unsupported())?;
-                }
-                Value::Object(h)
-            }
             Node::TypeExpression { type_name } => {
                 members::types::literal(&type_name.full_name, span)?
             }
@@ -339,14 +370,29 @@ pub(super) fn eval(
                 is_static,
                 null_conditional: false,
             } => {
-                let key = name(ast, *member)?;
                 if *is_static {
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    members::types::static_value(&type_name.full_name, key, span)?
+                    members::types::static_value(&type_name.full_name, name(ast, *member)?, span)?
                 } else {
-                    members::read(frame, args.next().unwrap(), key, span)?
+                    let receiver = args.next().unwrap();
+                    match args.next() {
+                        None => members::read(frame, receiver, name(ast, *member)?, span)?,
+                        Some(Value::String(key)) => members::read(frame, receiver, &key, span)?,
+                        Some(key)
+                            if let Value::Object(h) = receiver
+                                && let Ok(Object::Dictionary(d)) = frame.inspect(h) =>
+                        {
+                            d.get_key(&key).cloned().unwrap_or(Value::Null)
+                        }
+                        Some(key) => members::read(
+                            frame,
+                            receiver,
+                            &data::scalar_string(&key).ok_or_else(unsupported)?,
+                            span,
+                        )?,
+                    }
                 }
             }
             Node::InvokeMemberExpression {

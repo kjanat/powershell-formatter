@@ -33,6 +33,7 @@ mod ordinal;
 
 pub use array::Array;
 pub use array::split_array_type;
+pub use collections::same_key;
 pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
@@ -89,6 +90,9 @@ impl Value {
     /// numeric types remain distinct and heap objects keep their identity.
     pub fn clr_equals(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::String(s), Self::Utf16(units)) | (Self::Utf16(units), Self::String(s)) => {
+                s.encode_utf16().eq(units.iter().copied())
+            }
             (Self::Single(x), Self::Single(y)) if x.is_nan() && y.is_nan() => true,
             (Self::Double(x), Self::Double(y)) if x.is_nan() && y.is_nan() => true,
             (Self::Decimal(x), Self::Decimal(y)) => x.normalized() == y.normalized(),
@@ -260,15 +264,10 @@ impl Dictionary {
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.lookup().iter().find_map(|(name, value)| {
-            if let Value::String(name) = name
-                && collections::same_name(name, key)
-            {
-                Some(value)
-            } else {
-                None
-            }
-        })
+        self.lookup()
+            .iter()
+            .find(|(name, _)| collections::matches_name(name, key))
+            .map(|(_, value)| value)
     }
 
     pub fn get_key(&self, key: &Value) -> Option<&Value> {

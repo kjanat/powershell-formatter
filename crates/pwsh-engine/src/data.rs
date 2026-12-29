@@ -222,6 +222,7 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         Value::Boolean(true) => "True".into(),
         Value::Boolean(false) => "False".into(),
         Value::String(s) => s.to_string(),
+        Value::Utf16(units) => String::from_utf16(units).ok()?,
         Value::TypeCode(code) => {
             crate::members::types::enum_name("TypeCode", i32::from(*code))?.into()
         }

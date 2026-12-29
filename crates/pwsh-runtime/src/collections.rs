@@ -9,7 +9,7 @@ use super::Value;
 use super::ViewKind;
 use super::ordinal_uppercase;
 
-pub(super) fn same_name(a: &str, b: &str) -> bool {
+fn same_name(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {
         a.eq_ignore_ascii_case(b)
     } else {
@@ -19,9 +19,30 @@ pub(super) fn same_name(a: &str, b: &str) -> bool {
     }
 }
 
-pub(super) fn same_key(a: &Value, b: &Value) -> bool {
+// Ordinal casing operates on Unicode scalars, including supplementary
+// letters. Preserve unpaired units verbatim instead of substituting U+FFFD.
+fn folded_utf16(units: &[u16]) -> impl Iterator<Item = u32> + '_ {
+    char::decode_utf16(units.iter().copied()).map(|unit| match unit {
+        Ok(c) => ordinal_uppercase(c) as u32,
+        Err(e) => u32::from(e.unpaired_surrogate()),
+    })
+}
+
+pub(super) fn matches_name(value: &Value, name: &str) -> bool {
+    match value {
+        Value::String(s) => same_name(s, name),
+        Value::Utf16(units) => {
+            folded_utf16(units).eq(name.chars().map(|c| ordinal_uppercase(c) as u32))
+        }
+        _ => false,
+    }
+}
+
+/// Compare PowerShell dictionary keys, including live key view lookups.
+pub fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::String(a), Value::String(b)) => same_name(a, b),
+        (Value::String(name), v) | (v, Value::String(name)) => matches_name(v, name),
+        (Value::Utf16(a), Value::Utf16(b)) => folded_utf16(a).eq(folded_utf16(b)),
         _ => a.clr_equals(b),
     }
 }

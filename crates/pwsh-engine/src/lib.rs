@@ -247,11 +247,29 @@ fn assign<'a>(
                 member,
                 is_static: false,
                 null_conditional: false,
-            } => Target::Member(
-                read(ast, scopes, frame, *expression)?,
-                name(ast, *member)?,
-                ast.span(id),
-            ),
+            } => {
+                let receiver = read(ast, scopes, frame, *expression)?;
+                if let Ok(key) = name(ast, *member) {
+                    Target::Member(receiver, key, ast.span(id))
+                } else if let Value::Object(h) = receiver
+                    && matches!(frame.inspect(h), Ok(Object::Dictionary(_)))
+                {
+                    let mut key = read(ast, scopes, frame, *member)?;
+                    if let Ok(Object::Dictionary(d)) = frame.inspect(h)
+                        && d.order() == Order::Ordered
+                        && !matches!(key, Value::String(_) | Value::Utf16(_))
+                    {
+                        key = Value::String(
+                            data::scalar_string(&key)
+                                .ok_or(Error::Unsupported(ast.span(id)))?
+                                .into(),
+                        );
+                    }
+                    Target::Index(receiver, key, ast.span(id))
+                } else {
+                    return Err(Error::Unsupported(ast.span(id)));
+                }
+            }
             Node::IndexExpression {
                 target,
                 index,

@@ -703,3 +703,100 @@ fn array_expressions_consume_each_statement_before_the_next_mutation() {
         )
     );
 }
+
+#[test]
+fn substring_keys_match_case_without_replacing_unpaired_surrogates() {
+    assert_eq!(
+        values(
+            r#"
+        $h=@{}
+        $h['A😀'.Substring(0,2)]=42
+        $h['a😀'.Substring(0,2)]
+        $h['a😀'.Substring(0,2)]=17
+        $h.Count
+        $h.ContainsKey('a�')
+        $d=[ordered]@{}
+        $a='A😀'.Substring(0,2)
+        $b='a😀'.Substring(0,2)
+        $d[$a]=42
+        $d.Keys.Contains($b)
+        $d.Keys.IndexOf.Invoke($b)
+        $d[$b]=1
+        $d.Count
+        $d.Remove($a)
+        $d.Count
+    "#
+        ),
+        [
+            Value::Int32(42),
+            Value::Int32(1),
+            Value::Boolean(false),
+            Value::Boolean(true),
+            Value::Int32(0),
+            Value::Int32(1),
+            Value::Int32(0)
+        ]
+    );
+}
+
+#[test]
+fn computed_keys_preserve_utf16_in_storage_and_render_only_for_diagnostics() {
+    let mut session = Session::default();
+    let mut output = vec![];
+    let mut errors = vec![];
+    let result = run_with_streams(
+        &mut session,
+        r#"
+        $a='A😀'.Substring(0,2)
+        $b='a😀'.Substring(0,2)
+        $h=@{}
+        $h.$a=41
+        $h.$b
+        $h.Add($b,55)
+        $d=[ordered]@{}
+        $d.$a=42
+        $d.$b
+        $d.Insert(0,$b,99)
+        $side=@{}
+        @{$a=1;$b=$side.Add(1,2);z=$side.Add(3,4)}
+        $side.Count
+        $empty=$null
+        @{$empty=1}
+        7
+    "#,
+        |event| {
+            match event {
+                Ok(item) => output.push(item.value().clone()),
+                Err(e) => errors.push(e.stream_record().unwrap()),
+            }
+            Continue(())
+        },
+    );
+    assert_eq!(result.unwrap(), Continue(()));
+    assert_eq!(
+        output,
+        [
+            Value::Int32(41),
+            Value::Int32(42),
+            Value::Int32(1),
+            Value::Int32(7)
+        ]
+    );
+    assert_eq!(errors.len(), 4);
+    for (id, message) in &errors[..2] {
+        assert_eq!(*id, "ArgumentException");
+        assert!(
+            message.contains("Key in dictionary: 'A�'  Key being added: 'a�'"),
+            "{message}"
+        );
+    }
+    assert_eq!(
+        errors[2],
+        (
+            "DuplicateKeyInHashLiteral",
+            "Duplicate keys 'a�' are not allowed in hash literals.".into()
+        )
+    );
+    assert_eq!(errors[3].0, "InvalidNullKey");
+    assert_eq!(session.live_objects(), 0);
+}

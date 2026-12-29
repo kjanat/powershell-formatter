@@ -422,9 +422,8 @@ pub(crate) fn invoke(
                     }
                     ("Add", [key, value]) => {
                         if let Some(first) = map.original_key(key) {
-                            let text = |v: &Value| data::scalar_string(v).or_else(|| type_name(frame, v, span).ok()).unwrap_or_default();
-                            let original = text(first);
-                            let added = text(key);
+                            let original = diagnostic_text(frame,first,span);
+                            let added = diagnostic_text(frame,key,span);
                             frame.prepare_insert(*h).map_err(runtime)?;
                             return Err(exception(
                                 "ArgumentException",

@@ -496,6 +496,17 @@ pub(super) fn read(
     })
 }
 
+// Diagnostics must be valid Rust strings. Only replace unpaired UTF-16
+// units when rendering the message, never in the stored or compared key.
+pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> String {
+    if let Value::Utf16(units) = key {
+        return String::from_utf16_lossy(units);
+    }
+    crate::data::scalar_string(key)
+        .or_else(|| type_name(frame, key, span).ok())
+        .unwrap_or_default()
+}
+
 pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
     Ok(match value {
         Value::Object(h) => match frame.inspect(*h).map_err(|_| Error::Unsupported(span))? {
