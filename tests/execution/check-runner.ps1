@@ -1,4 +1,6 @@
 # Opt-in supervisor and publisher regressions. Only fixed probes run here.
+param([switch] $LifecycleOnly)
+
 Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -19,10 +21,11 @@ function New-Probe([scriptblock] $Probe) {
 
 function Test-Deadline([scriptblock] $Probe, [int] $Limit, [bool] $Exited, [string] $ChildFile) {
 	$info = New-Probe $Probe
+	$info.Environment['PROBE_PRIVATE'] = 'no'
 	if ($ChildFile) { $info.Environment['PROBE_CHILD_FILE'] = $ChildFile }
 	$clock = [Diagnostics.Stopwatch]::StartNew()
 	try {
-		[void][Worker]::Run($info, 'probe', $Limit)
+		[void][Worker]::Run($info, 'probe', $Limit, "$PSScriptRoot/Worker.cs")
 		throw 'worker unexpectedly finished'
 	}
 	catch {
@@ -34,31 +37,58 @@ function Test-Deadline([scriptblock] $Probe, [int] $Limit, [bool] $Exited, [stri
 	if ([IO.Directory]::Exists($info.WorkingDirectory)) { throw 'working directory leaked' }
 }
 
-Test-Deadline { Start-Sleep -Seconds 10 } 500 $false
+function Assert-Stopped([string] $ChildFile) {
+	$childId = [int][IO.File]::ReadAllText($ChildFile)
+	if ($childId -le 0) { throw 'missing child PID' }
+	$clock = [Diagnostics.Stopwatch]::StartNew()
+	while ($true) {
+		$child = Get-Process -Id $childId -ErrorAction SilentlyContinue
+		if (!$child -or $child.HasExited) { return }
+		# A terminated process in a Linux container can await reaping by PID 1.
+		if ($IsLinux) {
+			$status = Get-Content "/proc/$childId/status" -Raw -ErrorAction SilentlyContinue
+			if ($status -match '(?m)^State:\s+Z') { return }
+		}
+		if ($clock.ElapsedMilliseconds -gt 2000) { throw "process $childId survived cleanup" }
+		Start-Sleep -Milliseconds 25
+	}
+}
+
 $childFile = [IO.Path]::GetTempFileName()
 try {
 	Test-Deadline {
-		# The worker exits immediately. Its child inherits both pipes.
-		$child = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
-		$child.UseShellExecute = $false
-		$child.WorkingDirectory = [IO.Path]::GetTempPath()
-		foreach ($a in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 8') {
-			$child.ArgumentList.Add($a)
+		[IO.File]::WriteAllText($env:PROBE_CHILD_FILE, $PID)
+		Start-Sleep -Seconds 30
+	} 8000 $false $childFile
+	Assert-Stopped $childFile
+
+	# A descendant that inherits the output handles keeps both reads pending
+	# after exit. A descendant with private pipes must also die on success.
+	foreach ($privatePipes in $false, $true) {
+		[IO.File]::WriteAllText($childFile, '')
+		$spawn = {
+			$child = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+			$child.UseShellExecute = $false
+			$child.RedirectStandardInput = $true
+			$child.RedirectStandardOutput = $env:PROBE_PRIVATE -eq 'yes'
+			$child.RedirectStandardError = $child.RedirectStandardOutput
+			$child.WorkingDirectory = [IO.Path]::GetTempPath()
+			foreach ($a in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30') {
+				$child.ArgumentList.Add($a)
+			}
+			$process = [Diagnostics.Process]::Start($child)
+			[IO.File]::WriteAllText($env:PROBE_CHILD_FILE, $process.Id)
+			[Console]::WriteLine('done')
 		}
-		$process = [Diagnostics.Process]::Start($child)
-		[IO.File]::WriteAllText($env:PROBE_CHILD_FILE, $process.Id)
-	} 2500 $true $childFile
-	if ([Worker]::PrivateGroup) {
-		$childId = [int][IO.File]::ReadAllText($childFile)
-		if ($childId -le 0) { throw 'missing child PID' }
-		# PID 1 may not immediately reap a dead orphan in containers.
-		$clock = [Diagnostics.Stopwatch]::StartNew()
-		while ($true) {
-			$status = Get-Content "/proc/$childId/status" -Raw -ErrorAction SilentlyContinue
-			if (!$status -or $status -match '(?m)^State:\s+Z') { break }
-			if ($clock.ElapsedMilliseconds -gt 1000) { throw 'worker child survived timeout' }
-			Start-Sleep -Milliseconds 20
+		if ($privatePipes) {
+			$info = New-Probe $spawn
+			$info.Environment['PROBE_PRIVATE'] = 'yes'
+			$info.Environment['PROBE_CHILD_FILE'] = $childFile
+			$text = [Worker]::Run($info, 'success', 15000, "$PSScriptRoot/Worker.cs")
+			if ($text.Trim() -cne 'done') { throw 'worker output lost' }
 		}
+		else { Test-Deadline $spawn 8000 $true $childFile }
+		Assert-Stopped $childFile
 	}
 }
 finally { [IO.File]::Delete($childFile) }
@@ -66,14 +96,14 @@ finally { [IO.File]::Delete($childFile) }
 # Fail the worker and its cleanup independently. Remove only the private
 # scratch directory that this probe received from the supervisor.
 $broken = New-Probe {
-	$scratch = [IO.DirectoryInfo]::new([Environment]::CurrentDirectory)
-	if ($scratch.FullName -cne $env:HOME -or $scratch.Name -notlike 'pwsh-execution-*') { exit 8 }
+	$scratch = [IO.DirectoryInfo]::new($env:HOME)
+	if ($scratch.Name -notlike 'pwsh-execution-*' -or $scratch.Name -cne [IO.DirectoryInfo]::new([Environment]::CurrentDirectory).Name) { exit 8 }
 	[Environment]::CurrentDirectory = [IO.Path]::GetTempPath()
 	$scratch.Delete($true)
 	exit 7
 }
 try {
-	[void][Worker]::Run($broken, 'primary', 10000)
+	[void][Worker]::Run($broken, 'primary', 10000, "$PSScriptRoot/Worker.cs")
 	throw 'failed worker unexpectedly succeeded'
 }
 catch {
@@ -94,6 +124,11 @@ try {
 	throw 'unknown dictionary accepted'
 }
 catch { if ($_.Exception.Message -notmatch 'Unsupported dictionary') { throw } }
+
+if ($LifecycleOnly) {
+	Write-Host 'Worker containment, deadlines and capture ownership passed'
+	return
+}
 
 $dir = [IO.Directory]::CreateTempSubdirectory('execution-publication-')
 try {

@@ -54,7 +54,8 @@ function Invoke-Example($Name, $Example) {
 	$info.Environment['ORACLE_CAPTURE'] = "$PSScriptRoot/Capture.cs"
 	$info.Environment['ORACLE_CULTURE'] = $manifest.culture
 	$info.Environment['ORACLE_EXAMPLE'] = ConvertTo-Json -InputObject $Example -Compress
-	$result = [Worker]::Run($info, $Name, $timeout) | ConvertFrom-Json -AsHashtable -DateKind String
+	$result = [Worker]::Run($info, $Name, $timeout, "$PSScriptRoot/Worker.cs") |
+		ConvertFrom-Json -AsHashtable -DateKind String
 	if ($result.records -isnot [array] -or !$result.termination.kind) { throw "$Name missing result" }
 	return $result
 }

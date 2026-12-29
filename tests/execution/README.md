@@ -44,14 +44,18 @@ Each case gets a fresh profile-free, noninteractive process, a temporary working
 directory and home, and the culture and timeout in [manifest.json](manifest.json).
 One deadline covers process startup, compilation of the single-use capture
 host, worker exit and both redirected pipes. Cleanup has a separate two-second
-budget. On Linux with `/usr/bin/setsid`, `/bin/sh` and `/proc/self/fd`, a
-supervisor keeps a private process group alive until cleanup. This lets it
-terminate same-group children even if the worker exits first. Other hosts
-use process-tree termination while the worker is alive. A child that leaves
-the group or outlives the worker on those hosts can survive the deadline.
+budget. A dedicated supervisor enters a private POSIX session on Unix or
+a kill-on-close Job Object on Windows before starting the worker. Failure to
+establish containment stops the run. The supervisor owns the group or job
+until the pipes drain, even when the worker exits first. Closing the parent
+control pipe signals cancellation. Normal completion also terminates remaining
+group or job members, including children with their own redirected streams.
+The Unix mechanism covers descendants that remain in the process group.
 A cleanup failure is attached to the original exception.
 
-Run the opt-in lifecycle tests with the same prerequisites as refresh.
+The existing PowerShell oracle CI jobs run the fixed lifecycle probes on Linux,
+macOS and Windows with `-LifecycleOnly`. They never execute the example manifest.
+Run the full tests, including staged publication, with the refresh prerequisites.
 
 ```sh
 pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/check-runner.ps1

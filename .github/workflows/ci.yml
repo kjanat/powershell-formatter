@@ -208,6 +208,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
+      - name: Check execution worker cleanup
+        timeout-minutes: 3
+        run: pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/check-runner.ps1 -LifecycleOnly
       - run: pwsh -NoProfile -File tests/powershell-oracle/reproduce.ps1
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }

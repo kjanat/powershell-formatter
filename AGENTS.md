@@ -18,3 +18,6 @@ fuzz and downloaded corpus inputs out of that manifest.
 After reviewing changes to the execution runner, host, manifest or pin, use
 the documented opt-in refresh and `tests/execution/check-runner.ps1`. The
 offline suite checks producer fingerprints and matrix evidence.
+
+The cross-platform PowerShell oracle jobs run `check-runner.ps1 -LifecycleOnly`
+for fixed supervisor probes. Keep fixture execution and refresh opt-in.
