@@ -6,73 +6,199 @@ use super::Mode;
 use super::Parser;
 use crate::ModuleSpecification;
 use crate::ScriptRequirements;
+use crate::Span;
 use crate::Token;
 
 impl Parser<'_> {
-    pub(super) fn requirements(&self) -> Option<Box<ScriptRequirements>> {
+    pub(super) fn requirements(&mut self) -> Option<Box<ScriptRequirements>> {
         let mut result = None;
-        for token in self
-            .input
-            .tokens()
-            .iter()
-            .filter(|t| t.kind == K::LineComment)
-        {
-            let line = token.text(self.source);
-            let Some((name, args)) = line.split_once(char::is_whitespace) else {
+        for i in 0..self.input.tokens().len() {
+            let token = self.input.tokens()[i];
+            if token.kind != K::LineComment {
                 continue;
-            };
+            }
+            let line = token.text(self.source);
+            let name = line
+                .split_once(char::is_whitespace)
+                .map_or(line, |(name, _)| name);
             if !name.eq_ignore_ascii_case("#requires") {
                 continue;
             }
             let req = result.get_or_insert_with(Box::<ScriptRequirements>::default);
-            let mut input = Cursor::new(args);
-            let mut option = "";
-            loop {
-                input.set_mode(Mode::CommandArgs);
-                let Some(t) = input.advance() else { break };
-                if t.kind == K::Parameter {
-                    option = super::option_name(
-                        t.text(args).trim_end_matches(':'),
-                        &[
-                            "-version",
-                            "-pssnapin",
-                            "-psedition",
-                            "-assembly",
-                            "-modules",
-                            "-shellid",
-                            "-runasadministrator",
-                        ],
-                    )
-                    .unwrap_or("");
-                    if option == "-runasadministrator" {
-                        req.elevation_required = true
-                    }
-                    continue;
-                }
-                if t.kind == K::Comma {
-                    continue;
-                }
-                if t.kind == K::AtCurly && option == "-modules" {
-                    let Some(spec) = module(&mut input, args) else {
-                        break;
-                    };
-                    req.modules.push(spec);
-                    continue;
-                }
-                let Some(value) = literal(t, args) else { break };
-                match option {
-                    "-version" => req.ps_version = Some(value),
-                    "-psedition" => req.ps_editions.push(value),
-                    "-assembly" => req.assemblies.push(value),
-                    "-modules" => req.modules.push(module_named(value)),
-                    "-pssnapin" => break,
-                    "-shellid" => req.application_id = Some(value),
-                    _ => break,
-                }
-            }
+            // Keep the original byte offsets while limiting argument scanning to this comment.
+            let args = Span::new(token.span.start + name.len(), token.span.end);
+            self.requirement_line(self.input.nested(args).expect("comment arguments"), req);
         }
         result
     }
+
+    fn requirement_line(&mut self, mut input: Cursor<'_>, req: &mut ScriptRequirements) {
+        // -Version on a snap-in line describes that snap-in, even when
+        // it precedes -PSSnapin. Only script versions enter the AST.
+        let mut snapin = false;
+        let mut line_version = None;
+        loop {
+            input.set_mode(Mode::CommandArgs);
+            let Some(param) = input.advance() else { break };
+            if param.kind == K::Semicolon {
+                break;
+            }
+            if param.kind != K::Parameter {
+                self.error("ScriptRequiresInvalidFormat", param.span);
+                continue;
+            }
+            let raw = param.text(self.source);
+            let option = super::option_name(
+                raw.trim_end_matches(':'),
+                &[
+                    "-version",
+                    "-pssnapin",
+                    "-psedition",
+                    "-assembly",
+                    "-modules",
+                    "-shellid",
+                    "-runasadministrator",
+                ],
+            );
+            let argument = input.advance().filter(|t| t.kind != K::Semicolon);
+            let mut parameter = param.span;
+            if raw.ends_with(':') {
+                if let Some(t) = argument {
+                    parameter.end = t.span.end;
+                } else {
+                    self.error(
+                        "ParameterRequiresArgument",
+                        Span::new(parameter.end, parameter.end),
+                    );
+                }
+            }
+            if option == Some("-runasadministrator") {
+                req.elevation_required = true;
+                if argument.is_some() {
+                    self.error("ParameterCannotHaveArgument", parameter);
+                }
+                continue;
+            }
+            let Some(mut item) = argument else {
+                self.error("ParameterRequiresArgument", parameter);
+                break;
+            };
+            let mut values = Vec::new();
+            let start = item.span.start;
+            let modules_before = req.modules.len();
+            let mut constant = true;
+            loop {
+                if item.kind == K::AtCurly && option == Some("-modules") {
+                    match module(&mut input, self.source) {
+                        Ok(spec) => req.modules.push(spec),
+                        Err(id) => {
+                            while let Some(t) = input.advance() {
+                                if t.kind == K::RCurly {
+                                    break;
+                                }
+                            }
+                            self.error(id, Span::new(item.span.start, input.position()));
+                            return;
+                        }
+                    }
+                } else if let Some(value) = literal(item, self.source) {
+                    if option == Some("-modules") {
+                        // Names and specification tables can alternate in one list.
+                        req.modules.push(module_named(value));
+                    } else {
+                        values.push(value);
+                    }
+                } else {
+                    constant = false;
+                }
+                input.set_mode(Mode::CommandArgs);
+                if !input.peek().is_some_and(|t| t.kind == K::Comma) {
+                    break;
+                }
+                input.advance();
+                input.set_mode(Mode::CommandArgs);
+                let Some(next) = input.advance() else {
+                    self.missing("MissingExpression", input.position());
+                    self.errors.last_mut().unwrap().incomplete_input = true;
+                    constant = false;
+                    break;
+                };
+                item = next;
+            }
+            let span = Span::new(start, input.position());
+            if !constant {
+                req.modules.truncate(modules_before);
+                self.error("RequiresArgumentMustBeConstant", span);
+                continue;
+            }
+            if values.is_empty() {
+                continue;
+            }
+            match option {
+                Some("-version") => {
+                    let Some(version) = version(&values) else {
+                        self.error("RequiresVersionInvalid", span);
+                        continue;
+                    };
+                    if line_version.as_ref().is_some_and(|(_, v)| v != &version) {
+                        self.error("ParameterAlreadyBound", parameter);
+                    } else {
+                        line_version = Some((parameter, version));
+                    }
+                }
+                Some("-psedition") if !req.ps_editions.is_empty() => {
+                    self.error("ParameterAlreadyBound", parameter)
+                }
+                Some("-psedition") => {
+                    if values.iter().any(|v| {
+                        !v.eq_ignore_ascii_case("Core") && !v.eq_ignore_ascii_case("Desktop")
+                    }) {
+                        self.error("RequiresPSEditionInvalid", span);
+                    }
+                    req.ps_editions = values;
+                }
+                Some("-assembly") => req.assemblies.extend(values),
+                Some("-pssnapin") => {
+                    if snapin {
+                        self.error("ParameterAlreadyBound", parameter);
+                    } else if values.len() != 1 || item.kind == K::Number {
+                        self.error("RequiresInvalidStringArgument", span);
+                    }
+                    snapin = true;
+                }
+                Some("-shellid") if req.application_id.is_some() => {
+                    self.error("ParameterAlreadyBound", parameter)
+                }
+                Some("-shellid") => req.application_id = values.pop(),
+                _ => self.error("ScriptRequiresInvalidFormat", parameter),
+            }
+        }
+        if !snapin && let Some((parameter, version)) = line_version {
+            if req.ps_version.as_ref().is_some_and(|v| v != &version) {
+                self.error("ParameterAlreadyBound", parameter);
+            } else {
+                req.ps_version = Some(version);
+            }
+        }
+    }
+}
+
+// System.Version uses nonnegative Int32 components. PowerShell supplies a
+// missing minor version and compares repeated declarations after normalization.
+fn version(values: &[String]) -> Option<String> {
+    let [value] = values else { return None };
+    let mut parts = Vec::new();
+    for piece in value.split('.') {
+        let number = piece.trim().parse::<i32>().ok()?;
+        if number < 0 || parts.len() == 4 {
+            return None;
+        }
+        parts.push(number.to_string());
+    }
+    if parts.len() == 1 {
+        parts.push("0".into());
+    }
+    Some(parts.join("."))
 }
 
 fn literal(t: Token, source: &str) -> Option<String> {
@@ -105,31 +231,88 @@ fn module_named(name: String) -> ModuleSpecification {
     }
 }
 
-fn module(input: &mut Cursor<'_>, source: &str) -> Option<ModuleSpecification> {
+fn module(input: &mut Cursor<'_>, source: &str) -> Result<ModuleSpecification, &'static str> {
+    const INVALID: &str = "RequiresModuleInvalid";
+    const DYNAMIC: &str = "RequiresArgumentMustBeConstant";
     let mut spec = module_named(String::new());
     loop {
         input.set_mode(Mode::HashKey);
-        let key = input.advance()?;
+        let key = input.peek().ok_or(INVALID)?;
         if key.kind == K::RCurly {
-            return (!spec.name.is_empty()).then_some(spec);
+            let range = spec.minimum_version.is_some() || spec.maximum_version.is_some();
+            if spec.name.is_empty() || range == spec.required_version.is_some() {
+                return Err(INVALID);
+            }
+            input.advance();
+            return Ok(spec);
         }
+        input.advance();
         if key.kind == K::Semicolon {
             continue;
         }
-        let key = literal(key, source)?;
+        let key = literal(key, source).ok_or(DYNAMIC)?;
         input.set_mode(Mode::ExprOperator);
-        if input.advance()?.text(source) != "=" {
-            return None;
+        if input.advance().ok_or(INVALID)?.text(source) != "=" {
+            return Err(INVALID);
         }
         input.set_mode(Mode::ExprOperand);
-        let value = literal(input.advance()?, source)?;
+        let token = input.advance().ok_or(INVALID)?;
+        if !matches!(
+            token.kind,
+            K::StringLiteral | K::StringExpandable | K::Number
+        ) {
+            return Err(DYNAMIC);
+        }
+        let mut value = literal(token, source).ok_or(DYNAMIC)?;
+        if token.kind == K::Number
+            && let Ok(n) = value.parse::<f64>()
+        {
+            value = n.to_string();
+        }
         match key.to_ascii_lowercase().as_str() {
             "modulename" => spec.name = value,
-            "moduleversion" => spec.minimum_version = Some(value),
-            "maximumversion" => spec.maximum_version = Some(value),
-            "requiredversion" => spec.required_version = Some(value),
-            "guid" => spec.guid = Some(value),
-            _ => return None,
+            "moduleversion" | "requiredversion" => {
+                if !value.contains('.') {
+                    return Err(INVALID);
+                }
+                let normalized = version(&[value]).ok_or(INVALID)?;
+                if key.eq_ignore_ascii_case("moduleversion") {
+                    spec.minimum_version = Some(normalized);
+                } else {
+                    spec.required_version = Some(normalized);
+                }
+            }
+            "maximumversion" => {
+                let bound = value.strip_suffix(".*").unwrap_or(&value);
+                version(&[bound.to_owned()]).ok_or(INVALID)?;
+                spec.maximum_version = Some(value);
+            }
+            "guid" => spec.guid = Some(module_guid(&value).ok_or(INVALID)?),
+            _ => return Err(INVALID),
         }
     }
+}
+
+fn module_guid(value: &str) -> Option<String> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .or_else(|| value.strip_prefix('(').and_then(|v| v.strip_suffix(')')))
+        .unwrap_or(value);
+    if value.len() != 32 && !value.split('-').map(str::len).eq([8, 4, 4, 4, 12]) {
+        return None;
+    }
+    let hex = value.replace('-', "").to_ascii_lowercase();
+    if hex.len() != 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }

@@ -648,7 +648,8 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
             }
         }
         if c == '.'
-            && matches!(self.mode(), Mode::StatementStart | Mode::ExprOperand)
+            && (matches!(self.mode(), Mode::StatementStart | Mode::ExprOperand)
+                || (self.mode() == Mode::CommandArgs && !self.adjacent_primary()))
             && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())
             && self.try_scan_number(start, false)
         {
@@ -1212,16 +1213,14 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         // `--` and `--%`.
         if after.is_some_and(is_dash) {
             let second_len = after.map_or(1, char::len_utf8);
-            let third = self.peek_at(dlen + second_len);
+            // Unlike decrement, the stop-parsing marker requires ASCII dashes.
             if mode == Mode::CommandArgs
-                && third == Some('%')
-                && self
-                    .peek_at(dlen + second_len + 1)
-                    .is_none_or(force_start_new_token)
+                && self.starts_with("--%")
+                && self.peek_at(3).is_none_or(force_start_new_token)
             {
                 // `--%` stop-parsing: verbatim to end of line, or an
                 // unquoted `|` / `&&`.
-                self.pos += dlen + second_len + 1;
+                self.pos += 3;
                 self.emit(
                     TokenKind::Operator(OperatorKind::StopParsing),
                     start,

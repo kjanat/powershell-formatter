@@ -200,7 +200,8 @@ impl Parser<'_> {
         if !scan.complete {
             self.incomplete("IncompleteDollarSubexpressionReference", span);
         }
-        if scan.skips.is_empty() {
+        let mark = self.errors.len();
+        let id = if scan.skips.is_empty() {
             let child = self
                 .input
                 .nested(span)
@@ -208,8 +209,29 @@ impl Parser<'_> {
             let outer = std::mem::replace(&mut self.input, child);
             let id = self.parse_substitution(span.end, scan.complete);
             self.input = outer;
-            return id;
+            id
+        } else {
+            self.decoded_substitution(span, &scan)
+        };
+        // IsAtEndOfScript compares the absolute UTF-16 diagnostic offset
+        // with the length of the innermost decoded substitution. Wait until
+        // all enclosing strings have restored the original source offsets.
+        if self.substitution_units.is_none() {
+            let errors = self.errors[mark..]
+                .iter_mut()
+                .filter(|e| e.id == "ExpectedValueExpression");
+            for (error, units) in errors.zip(self.value_error_limits.drain(..)) {
+                error.incomplete_input = self.source[..error.span.end]
+                    .encode_utf16()
+                    .take(units)
+                    .count()
+                    == units;
+            }
         }
+        id
+    }
+
+    fn decoded_substitution(&mut self, span: Span, scan: &Subexpression) -> NodeId {
         // Escaped and doubled double quotes lose a character before nested
         // scanning. Parse that spelling, then restore every source location.
         let mark = self.tree.checkpoint();
@@ -227,13 +249,20 @@ impl Parser<'_> {
             e.span = restore(e.span);
         }
         self.errors.extend(nested.errors);
+        self.value_error_limits.extend(nested.value_error_limits);
         self.semantic_errors.extend(nested.semantic_errors);
         id
     }
 
     fn parse_substitution(&mut self, end: usize, complete: bool) -> NodeId {
         let mark = self.errors.len();
-        let id = self.primary(false);
+        let open = self
+            .take(K::DollarParen)
+            .expect("substitution starts with $(");
+        let units = self.source[open.span.start..end].encode_utf16().count();
+        let outer = self.substitution_units.replace(units);
+        let id = self.subexpression(open);
+        self.substitution_units = outer;
         let mut scan = vec![];
         scan_errors(&mut scan, self.input.diagnostics().to_vec(), end);
         self.errors.splice(mark..mark, scan);
@@ -242,9 +271,6 @@ impl Parser<'_> {
                 e.span = Span::new(end, end);
                 e.incomplete_input = true;
                 e.synthetic_eof = true;
-            }
-            if e.id == "ExpectedValueExpression" {
-                e.incomplete_input = true;
             }
         }
         id

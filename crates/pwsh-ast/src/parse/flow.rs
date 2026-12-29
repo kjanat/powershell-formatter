@@ -33,7 +33,7 @@ impl Parser<'_> {
         ) {
             None
         } else {
-            self.try_statement(false)
+            self.try_pipeline(false)
         };
         let span = arg.map_or(keyword.span, |id| keyword.span.join(&self.span(id)));
         let node = match keyword.kind {
@@ -78,6 +78,18 @@ impl Parser<'_> {
             let Some(catch) = self.take(K::Keyword(Keyword::Catch)) else {
                 break;
             };
+            if let Some(&previous) = catch_clauses.last()
+                && matches!(
+                    self.tree.node(previous),
+                    Node::CatchClause {
+                        is_catch_all: true,
+                        ..
+                    }
+                )
+            {
+                let at = self.span(previous).end;
+                self.semantic_error("EmptyCatchNotLast", Span::new(at, at));
+            }
             self.newlines_before(K::LBracket);
             let mut catch_types = vec![];
             while self.kind() == Some(K::LBracket) {
@@ -139,7 +151,7 @@ impl Parser<'_> {
         if matches!(self.kind(), None | Some(K::Semicolon | K::RParen)) {
             return None;
         }
-        self.try_statement(false)
+        self.try_pipeline(false)
     }
 
     pub(super) fn loop_statement(&mut self) -> NodeId {
@@ -165,6 +177,39 @@ impl Parser<'_> {
         if kind == Keyword::Switch {
             return self.switch_statement(start, keyword, label);
         }
+        let mut parallel = false;
+        let mut throttle_limit = None;
+        let mut invalid_flag = None;
+        let before_flags = self.checkpoint();
+        if kind == Keyword::Foreach {
+            loop {
+                self.input.set_mode(Mode::CommandArgs);
+                let Some(t) = self.take(K::Parameter) else {
+                    break;
+                };
+                match super::option_name(t.text(self.source), &["-parallel", "-throttlelimit"]) {
+                    Some("-parallel") => parallel = true,
+                    Some("-throttlelimit") => {
+                        // Only the last limit survives in the public tree.
+                        self.rewind(before_flags);
+                        throttle_limit = self.command_argument(false);
+                        if throttle_limit.is_none() {
+                            self.missing("MissingThrottleLimit", t.span.end);
+                        }
+                    }
+                    _ => {
+                        invalid_flag = Some(t.span);
+                        self.error("InvalidForeachFlag", t.span);
+                    }
+                }
+                self.newlines();
+            }
+            if invalid_flag.is_some() {
+                self.rewind(before_flags);
+                throttle_limit = None;
+            }
+            self.input.set_mode(Mode::StatementStart);
+        }
         let mut until = false;
         let do_body = if kind == Keyword::Do {
             let body = self.block();
@@ -182,7 +227,12 @@ impl Parser<'_> {
             None
         };
         if self.take(K::LParen).is_none() {
-            let at = self.missing("MissingOpenParenthesisAfterKeyword", self.input.position());
+            let at = if kind == Keyword::Foreach {
+                self.rewind(before_flags);
+                self.missing("MissingOpenParenthesisAfterKeyword", keyword.end)
+            } else {
+                self.missing("MissingOpenParenthesisAfterKeyword", self.input.position())
+            };
             return self.partial(start.join(&at), do_body.into_iter().collect());
         }
         self.newlines();
@@ -191,13 +241,23 @@ impl Parser<'_> {
         let mut iterator = None;
         if kind == Keyword::Foreach {
             if self.kind() != Some(K::Variable) {
+                self.rewind(before_flags);
                 let end = self.missing("MissingVariableNameAfterForeach", self.input.position());
                 return self.partial(start.join(&end), vec![]);
             }
             variable = Some(self.primary(false));
             self.input.set_mode(Mode::StatementStart);
             self.newlines();
-            if self.take(K::Keyword(Keyword::In)).is_none() {
+            if let Some(in_token) = self.take(K::Keyword(Keyword::In)) {
+                self.newlines();
+                if matches!(self.kind(), None | Some(K::RParen)) {
+                    let end = self.missing("MissingForeachExpression", in_token.span.end);
+                    return self.partial(
+                        start.join(&end),
+                        [throttle_limit, variable].into_iter().flatten().collect(),
+                    );
+                }
+            } else {
                 self.missing("MissingInInForeach", self.input.position());
             }
             self.newlines();
@@ -216,7 +276,7 @@ impl Parser<'_> {
                 None
             }
         } else {
-            Some(self.statement(false))
+            Some(self.pipeline())
         };
         self.newlines_before(K::RParen);
         let end = self.close(K::RParen, "MissingEndParenthesisAfterStatement");
@@ -242,7 +302,7 @@ impl Parser<'_> {
             self.missing("MissingLoopStatement", end.end);
             return self.partial(
                 start.join(&end),
-                [variable, initializer, condition, iterator]
+                [throttle_limit, variable, initializer, condition, iterator]
                     .into_iter()
                     .flatten()
                     .collect(),
@@ -250,13 +310,23 @@ impl Parser<'_> {
         }
         let body = self.block();
         let node = if let Some(variable) = variable {
+            if let Some(flag) = invalid_flag {
+                return self.partial(start.join(&flag), vec![variable, condition.unwrap(), body]);
+            }
+            let span = start.join(&self.span(body));
+            if parallel || throttle_limit.is_some() {
+                self.semantic_error("KeywordParameterReservedForFutureUse", span);
+            }
+            if throttle_limit.is_some() && !parallel {
+                self.semantic_error("ThrottleLimitRequiresParallelFlag", span);
+            }
             Node::ForEachStatement {
                 variable,
                 condition: condition.unwrap(),
                 body,
                 label,
-                throttle_limit: None,
-                parallel: false,
+                throttle_limit,
+                parallel,
             }
         } else if kind == Keyword::For {
             Node::ForStatement {
@@ -338,24 +408,94 @@ impl Parser<'_> {
                     redirections: vec![],
                 },
             );
-            self.add(
+            Some(self.add(
                 span,
                 Node::Pipeline {
                     pipeline_elements: vec![element],
                     background: false,
                 },
-            )
+            ))
         } else {
-            self.close(K::LParen, "MissingOpenParenthesisAfterKeyword");
+            let open = self.close(K::LParen, "MissingOpenParenthesisAfterKeyword");
             self.newlines();
-            let value = self.statement(false);
+            let value = self.try_pipeline(false);
+            if value.is_none() {
+                self.missing("PipelineValueRequired", open.end);
+            }
             self.newlines_before(K::RParen);
             self.close(K::RParen, "MissingEndParenthesisAfterStatement");
             value
         };
         self.newlines_before(K::LCurly);
-        if self.take(K::LCurly).is_none() {
-            let end = self.missing("MissingCurlyBraceInSwitchStatement", self.input.position());
+
+        // A valid default has no condition node. Keep its token until we
+        // know whether recovery needs the full list of alternating nodes.
+        enum Case {
+            Pattern(NodeId),
+            Default(crate::Token),
+        }
+        let mut cases = vec![];
+        let mut seen_default = false;
+        let mut invalid = condition.is_none();
+        let mut extent;
+        if let Some(open) = self.take(K::LCurly) {
+            extent = open.span;
+            self.newlines();
+            loop {
+                self.input.set_mode(Mode::CommandArgs);
+                let Some(t) = self.input.peek() else { break };
+                let case = if t.text(self.source).eq_ignore_ascii_case("default") {
+                    self.input.advance();
+                    if seen_default {
+                        self.error("MultipleSwitchDefaultClauses", t.span);
+                        invalid = true;
+                    }
+                    seen_default = true;
+                    Case::Default(t)
+                } else if let Some(id) = self.command_argument(false) {
+                    Case::Pattern(id)
+                } else {
+                    break;
+                };
+                self.newlines_before(K::LCurly);
+                if self.kind() != Some(K::LCurly) {
+                    extent = self.missing("MissingSwitchStatementClause", self.input.position());
+                    cases.push((case, None));
+                    invalid = true;
+                    break;
+                }
+                let body = self.block();
+                extent = self.span(body);
+                cases.push((case, Some(body)));
+                self.separators();
+            }
+            if cases.is_empty() {
+                self.missing("MissingSwitchConditionExpression", open.span.end);
+                invalid = true;
+            }
+            self.newlines();
+            if let Some(close) = self.take(K::RCurly) {
+                if !invalid {
+                    extent = close.span;
+                }
+            } else if !invalid {
+                self.block_end(open.span, extent);
+                invalid = true;
+            }
+        } else {
+            extent = self.missing("MissingCurlyBraceInSwitchStatement", self.input.position());
+            invalid = true;
+        }
+
+        if invalid {
+            let mut bodies = Vec::new();
+            for (case, body) in cases {
+                bodies.push(match case {
+                    Case::Pattern(id) => id,
+                    Case::Default(token) => self.bareword(token),
+                });
+                bodies.extend(body);
+            }
             let flags = header
                 .into_iter()
                 .map(|(name, extent)| crate::ErrorFlag {
@@ -364,11 +504,11 @@ impl Parser<'_> {
                         kind: "Parameter".into(),
                         extent,
                     },
-                    argument: (name == "file").then_some(condition),
+                    argument: condition.filter(|_| name == "file"),
                 })
                 .collect::<Vec<_>>();
             return self.add(
-                start.join(&end),
+                start.join(&extent),
                 Node::ErrorStatement {
                     kind: Some(crate::SyntaxToken {
                         kind: "Switch".into(),
@@ -376,40 +516,27 @@ impl Parser<'_> {
                     }),
                     nested_ast: None,
                     flags: (!flags.is_empty()).then_some(flags),
-                    conditions: filename.is_none().then(|| vec![condition]),
-                    bodies: None,
+                    conditions: condition.filter(|_| filename.is_none()).map(|id| vec![id]),
+                    bodies: (!bodies.is_empty()).then_some(bodies),
                 },
             );
         }
         let mut clauses = vec![];
         let mut default = None;
-        loop {
-            self.separators();
-            self.input.set_mode(Mode::CommandArgs);
-            let Some(t) = self.input.peek() else { break };
-            if t.text(self.source).eq_ignore_ascii_case("default") {
-                self.input.advance();
-                let mark = self.checkpoint();
-                let body = self.block();
-                if default.is_some() {
-                    self.rewind(mark);
-                    self.error("MultipleSwitchDefaultClauses", t.span);
-                } else {
-                    default = Some(body)
-                }
-            } else {
-                let Some(condition) = self.command_argument(false) else {
-                    break;
-                };
-                let body = self.block();
-                clauses.push(Clause { condition, body });
+        for (case, body) in cases {
+            let body = body.expect("complete switch clause");
+            match case {
+                Case::Default(_) => default = Some(body),
+                Case::Pattern(condition) => clauses.push(Clause { condition, body }),
             }
         }
-        let end = self.close(K::RCurly, "MissingEndCurlyBrace");
+        if flags.contains(SwitchFlags::PARALLEL) {
+            self.semantic_error("KeywordParameterReservedForFutureUse", start.join(&extent));
+        }
         self.add(
-            start.join(&end),
+            start.join(&extent),
             Node::SwitchStatement {
-                condition,
+                condition: condition.expect("complete switch header"),
                 clauses,
                 default,
                 label,

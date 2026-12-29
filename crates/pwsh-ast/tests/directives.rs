@@ -70,3 +70,40 @@ fn trailing_comma_rejects_the_import_and_keeps_the_next_statement() {
     assert!(using_statements.is_empty());
     assert_eq!(tree.text(*end), "Get-Next");
 }
+
+#[test]
+fn requirement_versions_are_normalized_and_module_order_is_preserved() {
+    let source = "#requires -Version 07 -Version:7.0\n#requires -Modules A,@{ModuleName='B';ModuleVersion='1.0'},C";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Node::ScriptBlock {
+        requirements: Some(req),
+        ..
+    } = &result.ast[result.ast.root()]
+    else {
+        panic!()
+    };
+    assert_eq!(req.ps_version.as_deref(), Some("7.0"));
+    assert_eq!(
+        req.modules
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B", "C"]
+    );
+}
+
+#[test]
+fn invalid_requirements_report_source_byte_spans() {
+    for version in ["abc", "-1", "7.", "7.0.0.0.1", "2147483648", "1,2"] {
+        let source = format!("# 🌎\n#requires -Version {version}\n1");
+        let result = parse(&source);
+        assert!(!result.is_valid(), "{source}");
+        let [error] = result.errors.as_slice() else {
+            panic!("{:?}", result.errors)
+        };
+        assert_eq!(error.id, "RequiresVersionInvalid");
+        assert_eq!(error.span.text(&source), version);
+        assert!(!error.incomplete_input);
+    }
+}

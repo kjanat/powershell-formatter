@@ -15,3 +15,6 @@ cmd --% hello "a && b" && next
 cmd $x::Method()
 & -- -x
 & --% -Foo $bar
+tool ––% $x; $a=1
+Write-Output .5
+cmd -N:.5 1,.5 .5hello .5+2 .5kb .5e2

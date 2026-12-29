@@ -85,10 +85,28 @@ fn incomplete_prefixes_stay_lossless_and_sliceable() {
 
 #[test]
 fn nested_strings_share_the_grammar_depth_limit() {
-    let source = "\"$(".repeat(120) + "1" + &")\"".repeat(120);
-    let result = parse(&source);
-    assert!(result.errors.iter().any(|e| e.id == "ScriptTooComplicated"));
-    assert_eq!(result.ast.tokens()[0].text(&source), source);
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            // The type depth limit is independent of expression nesting.
+            let ty = "[A".repeat(63) + "[int]" + &"]".repeat(63);
+            let mixed = "\"$(1 + 2 * ".repeat(64) + &ty + &")\"".repeat(64);
+            assert!(parse(&mixed).is_valid());
+
+            for depth in [64, 65, 120] {
+                let source = "\"$(".repeat(depth) + "1" + &")\"".repeat(depth);
+                let result = parse(&source);
+                if depth == 64 {
+                    assert!(result.is_valid(), "{:?}", result.errors);
+                } else {
+                    assert!(result.errors.iter().any(|e| e.id == "ScriptTooComplicated"));
+                }
+                assert_eq!(result.ast.tokens()[0].text(&source), source);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -104,4 +122,18 @@ fn a_leading_braced_variable_can_be_part_of_a_generic_argument() {
         .unwrap();
     assert_eq!(tree.text(word), "${name}/file");
     assert_eq!(tree.text(tree.children(word)[0]), "${name}");
+}
+
+#[test]
+fn nested_substitutions_keep_their_own_input_lengths() {
+    for (source, expected) in [
+        (r#""$("$($x + )"; 2 + ; 123456789)""#, &[true, false][..]),
+        (r#""$(""$(1 + ; 2)""; 123456789)""#, &[true][..]),
+    ] {
+        let errors = parse(source).errors;
+        assert!(errors.iter().all(|e| e.id == "ExpectedValueExpression"));
+        assert_eq!(errors[0].span.start, 10);
+        let flags: Vec<_> = errors.iter().map(|e| e.incomplete_input).collect();
+        assert_eq!(flags, expected, "{source}");
+    }
 }

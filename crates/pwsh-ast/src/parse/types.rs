@@ -34,6 +34,7 @@ impl Parser<'_> {
         self.input.checkpoint();
         self.input.set_mode(Mode::ExprOperand);
         self.input.advance();
+        let errors = self.errors.len();
         if let Some((args, _)) = self.type_list(0)
             && self.kind() == Some(K::LParen)
             && self.input.leading_trivia().is_empty()
@@ -41,6 +42,7 @@ impl Parser<'_> {
             self.input.commit();
             return Some(args);
         }
+        self.errors.truncate(errors);
         self.input.rewind();
         None
     }
@@ -84,12 +86,38 @@ impl Parser<'_> {
         let mut array_rank = None;
         let mut components = None;
         let mut height = 1;
+        let mut type_end = self.input.position();
         while self.kind() == Some(K::LBracket) {
             if depth + height >= super::MAX_DEPTH {
                 return None;
             }
+            self.input.advance();
+            self.newlines();
+            // After the first suffix only array ranks are legal. PowerShell
+            // skips a second argument list but retains the preceding type.
+            if components.is_some()
+                && let Some(next) = self.input.peek()
+                && !matches!(next.kind, K::RBracket | K::Comma)
+            {
+                self.error("UnexpectedToken", next.span);
+                // Balance brackets after the offending token so nested
+                // generic arguments and array ranks stay inside this list.
+                let mut nested = 0usize;
+                while let Some(token) = self.input.peek() {
+                    match token.kind {
+                        K::Semicolon | K::Newline | K::RParen | K::RCurly => break,
+                        K::RBracket if nested == 0 => break,
+                        K::RBracket => nested -= 1,
+                        K::LBracket if token.span != next.span => nested += 1,
+                        _ => {}
+                    }
+                    self.input.advance();
+                }
+                self.take(K::RBracket)?;
+                continue;
+            }
             let base = TypeName {
-                extent: Span::new(first.span.start, self.input.position()),
+                extent: Span::new(first.span.start, type_end),
                 name: name.clone(),
                 full_name,
                 assembly_name: None,
@@ -98,8 +126,6 @@ impl Parser<'_> {
                 components,
             };
             let mut arguments = vec![];
-            self.input.advance();
-            self.newlines();
             name.push('[');
             if matches!(self.kind(), Some(K::RBracket | K::Comma)) {
                 let mut rank = 1;
@@ -128,12 +154,12 @@ impl Parser<'_> {
                 is_generic = true;
                 array_rank = None;
             }
+            type_end = self.input.position();
             height += 1;
             name.push(']');
             full_name.push(']');
             components = Some(Box::new(crate::TypeComponents { base, arguments }));
         }
-        let type_end = self.input.position();
         let assembly_name: Option<String> = if assembly && self.take(K::Comma).is_some() {
             let start = self.input.peek()?.span.start;
             while !matches!(

@@ -197,3 +197,41 @@ fn repeated_lookahead_is_lossless_at_depth() {
     assert_eq!(scan.position(), 0);
     assert_eq!(scan.finish().tokens, tokenize(&source).tokens);
 }
+
+#[test]
+fn only_ascii_dashes_stop_argument_parsing() {
+    for marker in ["––%", "-—%", "―-%"] {
+        let source = format!("tool {marker} $x; $a=1");
+        let mut scan = Cursor::new(&source);
+        scan.advance();
+        let word = scan.advance().unwrap();
+        assert_eq!(word.text(&source), marker);
+        assert_eq!(word.kind, TokenKind::Generic);
+        assert_eq!(scan.advance().unwrap().kind, TokenKind::Variable);
+        assert_eq!(scan.advance().unwrap().kind, TokenKind::Semicolon);
+        assert_eq!(scan.finish().tokens, tokenize(&source).tokens);
+    }
+}
+
+#[test]
+fn command_fractions_respect_word_and_member_boundaries() {
+    for source in [
+        "Write-Output .5",
+        "cmd -N:.5",
+        "cmd 1,.5",
+        "cmd .5kb",
+        "cmd .5e2",
+    ] {
+        let tokens = tokenize(source).tokens;
+        assert_eq!(tokens.last().unwrap().kind, TokenKind::Number, "{source}");
+    }
+    for source in ["cmd .5hello", "cmd .5+2", "cmd -.5"] {
+        assert_eq!(
+            tokenize(source).tokens.last().unwrap().kind,
+            TokenKind::Generic,
+            "{source}"
+        );
+    }
+    let source = "cmd $x.5";
+    assert_eq!(tokenize(source).tokens.last().unwrap().text(source), "5");
+}

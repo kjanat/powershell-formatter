@@ -147,6 +147,8 @@ struct Parser<'a> {
     tree: Builder,
     errors: Vec<ParseError>,
     semantic_errors: Vec<ParseError>,
+    substitution_units: Option<usize>,
+    value_error_limits: Vec<usize>,
     depth: usize,
     in_workflow: bool,
 }
@@ -161,6 +163,8 @@ impl<'a> Parser<'a> {
             tree: Builder::new(source),
             errors: Vec::new(),
             semantic_errors: Vec::new(),
+            substitution_units: None,
+            value_error_limits: Vec::new(),
             depth: 0,
         }
     }
@@ -240,6 +244,11 @@ impl Parser<'_> {
     }
 
     fn missing(&mut self, id: &'static str, at: usize) -> Span {
+        if id == "ExpectedValueExpression"
+            && let Some(units) = self.substitution_units
+        {
+            self.value_error_limits.push(units);
+        }
         let span = Span::new(at, at);
         let incomplete_input = self.input.position() == at && self.input.peek().is_none();
         self.errors.push(ParseError {

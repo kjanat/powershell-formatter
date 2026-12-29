@@ -211,7 +211,7 @@ impl Parser<'_> {
                 return self.partial_if(begin.join(&keyword.span), clauses, None);
             };
             self.newlines();
-            let condition = if let Some(condition) = self.try_statement(false) {
+            let condition = if let Some(condition) = self.try_pipeline(false) {
                 condition
             } else {
                 let span = self.missing("IfStatementMissingCondition", open.span.end);

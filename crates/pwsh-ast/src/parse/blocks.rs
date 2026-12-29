@@ -369,6 +369,7 @@ impl Parser<'_> {
         let node = if self.take(K::LParen).is_some() {
             let mut positional_arguments = vec![];
             let mut named_arguments = vec![];
+            let mut seen = std::collections::HashSet::new();
             loop {
                 self.input.set_mode(Mode::ExprOperand);
                 self.newlines();
@@ -393,8 +394,12 @@ impl Parser<'_> {
                         self.newlines();
                         self.expression(false)
                     };
+                    let span = t.span.join(&self.span(argument));
+                    if !seen.insert(t.text(self.source).to_uppercase()) {
+                        self.semantic_error("DuplicateNamedArgument", span);
+                    }
                     named_arguments.push(self.add(
-                        t.span.join(&self.span(argument)),
+                        span,
                         Node::NamedAttributeArgument {
                             argument_name: t.text(self.source).into(),
                             argument,
