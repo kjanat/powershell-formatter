@@ -37,6 +37,7 @@ pub(super) fn type_name(name: &str) -> Option<String> {
         "decimal" => "Decimal",
         "string" => "String",
         "object" => "Object",
+        "type" => "Type",
         _ => return None,
     };
     // A type accelerator such as [int] isn't a member of System.
@@ -168,6 +169,10 @@ pub(super) fn integer(value: &Value) -> Option<i128> {
     Some(match value {
         Value::Null | Value::AutomationNull => 0,
         Value::Boolean(b) => i128::from(*b),
+        Value::Enum(_, n) => i128::from(*n),
+        Value::TypeCode(n) => i128::from(*n),
+        Value::MemberType(pwsh_runtime::MemberKind::Method) => 64,
+        Value::MemberType(pwsh_runtime::MemberKind::ParameterizedProperty) => 512,
         Value::Char(n) | Value::UInt16(n) => i128::from(*n),
         Value::Byte(n) => i128::from(*n),
         Value::SByte(n) => i128::from(*n),
@@ -190,7 +195,7 @@ pub(super) fn integer(value: &Value) -> Option<i128> {
     })
 }
 
-fn real(value: &Value) -> Option<f64> {
+pub(super) fn real(value: &Value) -> Option<f64> {
     match value {
         Value::Single(n) => Some(f64::from(*n)),
         Value::Double(n) => Some(*n),
@@ -226,16 +231,24 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         Value::String(s) => s.to_string(),
         Value::Utf16(units) => String::from_utf16(units).ok()?,
         Value::TypeCode(code) => types::enum_name("TypeCode", i32::from(*code))?.into(),
+        Value::Enum(crate::members::serialization::STATES, n) => {
+            crate::members::serialization::state_text(*n)
+        }
         Value::Enum(name, n) => types::enum_name(name, *n)
             .map(str::to_owned)
             .or_else(|| types::member_string(value))?,
         Value::MemberType(_) => types::member_string(value)?,
         Value::Type(name) => types::type_text(name),
+        Value::Metadata(info) => info.text.to_string(),
         Value::DateTime(date) => types::date_string(*date)?,
         Value::Comparer(mode) => types::comparer_type(mode).into(),
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Rune(c) => c.to_string(),
         Value::Culture(name) => name.to_string(),
+        Value::TimeSpan(_)
+        | Value::DateOnly(_)
+        | Value::TimeOnly(_)
+        | Value::CultureComponent(_) => types::secondary_text(value)?,
         Value::Decimal(d) => d.to_string(),
         Value::Single(n) => pwsh_runtime::powershell_single(*n),
         Value::Double(n) => pwsh_runtime::powershell_double(*n),
@@ -528,6 +541,7 @@ pub(super) fn convert(
                 }
                 let Some((element, rank)) = split_array_type(name) else {
                     results.push(match (name, value) {
+                        ("Type", value) => crate::members::types::convert_type(frame, value, span)?,
                         ("Decimal", Value::String(s)) => decimal_text(frame, &s, span)?,
                         ("Decimal", Value::Utf16(s)) => {
                             decimal_text(frame, &String::from_utf16_lossy(&s), span)?

@@ -1,17 +1,23 @@
 //! Native adapted members. Reading a method creates a first-class value.
 //! Direct calls perform method lookup even if a dictionary key shadows it.
 mod auxiliary;
+mod binding;
 mod buffers;
+mod calendar;
 mod catalog;
 mod collections;
 pub(super) mod cursors;
+mod extra;
+mod reflection;
 mod scalars;
+pub(super) mod serialization;
 mod strings;
 pub(super) mod types;
 use pwsh_runtime::CursorKind;
 
 mod invoke;
 pub(super) use invoke::invoke;
+pub(super) use invoke::invoke_expression;
 
 use super::Error;
 use super::identifier;
@@ -28,6 +34,7 @@ use pwsh_runtime::ViewKind;
 
 #[derive(Clone, Copy, Debug)]
 enum Receiver {
+    Secondary,
     CharCursor,
     RuneCursor,
     ArrayCursor,
@@ -38,6 +45,8 @@ enum Receiver {
     StringCursor,
     Reference,
     Serialization,
+    FieldCursor,
+    Field,
     TypeCode,
     DateTime,
     Rune,
@@ -82,20 +91,32 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
     Some(match value {
         Value::TypeCode(_) => Receiver::TypeCode,
         Value::DateTime(_) => Receiver::DateTime,
+        Value::DateOnly(_)
+        | Value::TimeOnly(_)
+        | Value::TimeSpan(_)
+        | Value::CultureComponent(_) => Receiver::Secondary,
         Value::Rune(_) => Receiver::Rune,
         Value::Culture(_) => Receiver::Culture,
         Value::Comparer(_) => Receiver::Comparer,
         Value::StreamingContext(_) => Receiver::Context,
         Value::NullString => Receiver::NullString,
         // These enums expose the same CLR enum adapter and overload metadata.
-        Value::Enum("DateTimeKind" | "StringComparison" | crate::commands::ACTION_TYPE, _) => {
-            Receiver::Comparison
-        }
+        Value::Enum(
+            serialization::STATES
+            | "System.Globalization.CompareOptions"
+            | "DayOfWeek"
+            | "System.Globalization.CultureTypes"
+            | "DateTimeKind"
+            | "StringComparison"
+            | crate::commands::ACTION_TYPE,
+            _,
+        ) => Receiver::Comparison,
         Value::Enum("StringSplitOptions", _) => Receiver::Options,
         Value::Enum("NormalizationForm", _) => Receiver::Normalization,
         Value::Enum("System.Management.Automation.PSMemberTypes", _) => Receiver::MemberType,
         Value::String(_) | Value::Utf16(_) => Receiver::String,
         Value::Type(_) => Receiver::Type,
+        Value::Metadata(_) => Receiver::Secondary,
         Value::Boolean(_) => Receiver::Boolean,
         Value::Int32(_) => Receiver::Int32,
         Value::Byte(_) => Receiver::Byte,
@@ -116,10 +137,14 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
                 Order::Ordered => Receiver::Ordered,
                 Order::Unordered => Receiver::Hashtable,
             },
+            Object::Array(a) if a.sequence().is_some() => Receiver::Secondary,
             Object::Array(_) => Receiver::Array,
             Object::List(_) => Receiver::Entries,
             Object::Reference(_) => Receiver::Reference,
             Object::FormatterConverter => Receiver::Converter,
+            Object::FieldCursor(_) => Receiver::FieldCursor,
+            Object::Field(_) => Receiver::Field,
+            Object::Context(_) => Receiver::Context,
             Object::SerializationInfo(_) => Receiver::Serialization,
             Object::Enumerator(e) => match e.kind {
                 CursorKind::Array => Receiver::ArrayCursor,
@@ -147,28 +172,13 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
     })
 }
 
-enum Arity {
-    Exact(usize),
-    Between(usize, usize),
-    AtLeast(usize),
-}
-
-impl Arity {
-    fn accepts(&self, count: usize) -> bool {
-        match *self {
-            Self::Exact(n) => count == n,
-            Self::Between(min, max) => (min..=max).contains(&count),
-            Self::AtLeast(min) => count >= min,
-        }
-    }
-}
-
 /// Static adapter metadata shared by all receivers of a given type.
 /// Only a captured member needs to clone and retain the receiver.
 struct Member {
     name: &'static str,
     kind: MemberKind,
-    arities: &'static [Arity],
+    operation: catalog::Operation,
+    overloads: &'static [binding::Overload],
     signatures: &'static [&'static str],
     full_type: &'static str,
 }
@@ -297,24 +307,23 @@ fn property(
     span: Span,
 ) -> Result<Option<Value>, Error> {
     let unsupported = || Error::Unsupported(span);
+    if let Some(value) = calendar::property(frame, receiver, folded, span)? {
+        return Ok(Some(value));
+    }
+    if let Value::StreamingContext(bits) = receiver {
+        match folded {
+            "STATE" => return Ok(Some(serialization::state(*bits))),
+            "CONTEXT" => return Ok(Some(Value::Null)),
+            _ => {}
+        }
+    }
     if let Some(value) = auxiliary::property(receiver, folded) {
         return Ok(Some(value));
     }
-    if let Value::Type(name) = receiver {
-        let base = name.split("[[").next().unwrap();
-        match folded {
-            "NAME" => return Ok(Some(string(base.rsplit(['.', '+']).next().unwrap()))),
-            "FULLNAME" => return Ok(Some(string(name.clone()))),
-            "NAMESPACE" => {
-                return Ok(Some(
-                    base.rsplit_once('.')
-                        .map_or(Value::Null, |(ns, _)| string(ns)),
-                ));
-            }
-            "ISARRAY" => return Ok(Some(Value::Boolean(base.ends_with(']')))),
-            "ISGENERICTYPE" => return Ok(Some(Value::Boolean(base.contains('`')))),
-            _ => {}
-        }
+    if matches!(receiver, Value::Type(_) | Value::Metadata(_))
+        && let Some(value) = reflection::property(frame, receiver, folded, span)?
+    {
+        return Ok(Some(value));
     }
     if let Value::Object(h) = receiver {
         match frame.inspect(*h).map_err(|_| unsupported())? {
@@ -327,12 +336,22 @@ fn property(
                     return Ok(Some(value));
                 }
             }
-            Object::Reference(v) if folded == "VALUE" => return Ok(Some(v.value.clone())),
-            Object::SerializationInfo(info) => match folded {
-                "MEMBERCOUNT" => return size(info.fields.len(), span).map(Some),
-                "OBJECTTYPE" => return Ok(Some(Value::Type(info.object_type.clone()))),
-                _ => {}
-            },
+            Object::Reference(_) if folded == "VALUE" => {
+                return Ok(Some(
+                    frame
+                        .reference_value(*h)
+                        .map_err(|_| unsupported())?
+                        .clone(),
+                ));
+            }
+            Object::SerializationInfo(_)
+            | Object::FieldCursor(_)
+            | Object::Field(_)
+            | Object::Context(_) => {
+                if let Some(value) = serialization::property(frame, *h, folded, span)? {
+                    return Ok(Some(value));
+                }
+            }
             Object::Enumerator(e) => {
                 if let Some(v) = cursors::property(frame, &e.clone(), folded) {
                     return Ok(Some(v));
@@ -378,6 +397,15 @@ fn property(
                 }
                 _ => {}
             },
+            Object::Array(a) if let Some(kind) = a.sequence() => {
+                if kind == pwsh_runtime::MetadataSequence::CustomAttributes {
+                    match folded {
+                        "COUNT" => return size(a.len(), span).map(Some),
+                        "ISREADONLY" => return Ok(Some(Value::Boolean(true))),
+                        _ => {}
+                    }
+                }
+            }
             Object::Array(a) => match folded {
                 "LENGTH" | "COUNT" => return size(a.len(), span).map(Some),
                 "LONGLENGTH" => return Ok(Some(Value::Int64(a.len() as i64))),
@@ -544,6 +572,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 "System.Collections.ObjectModel.Collection`1[[System.String{}]]",
                 catalog::CORE
             ),
+            Object::Array(a) if let Some(kind)=a.sequence()=>reflection::sequence_type(kind),
             Object::Array(a) => format!(
                 "System.{}[{}]",
                 a.element_type(),
@@ -561,6 +590,9 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 .unwrap_or("System.Management.Automation.PSReference")
                 .into(),
             Object::FormatterConverter=>"System.Runtime.Serialization.FormatterConverter".into(),
+            Object::FieldCursor(_) => "System.Runtime.Serialization.SerializationInfoEnumerator".into(),
+            Object::Field(_) => "System.Runtime.Serialization.SerializationEntry".into(),
+            Object::Context(_) => "System.Runtime.Serialization.StreamingContext".into(),
             Object::SerializationInfo(_) => "System.Runtime.Serialization.SerializationInfo".into(),
             Object::Enumerator(e) => cursors::type_name(e.kind),
             Object::Entry(_) => "System.Collections.DictionaryEntry".into(),
@@ -584,6 +616,10 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::TypeCode(_) => "System.TypeCode".into(),
         Value::NullString=>"System.Management.Automation.Language.NullString".into(),
         Value::DateTime(_) => "System.DateTime".into(),
+        Value::DateOnly(_) => "System.DateOnly".into(),
+        Value::TimeOnly(_) => "System.TimeOnly".into(),
+        Value::TimeSpan(_) => "System.TimeSpan".into(),
+        Value::CultureComponent(c) => format!("System.Globalization.{}",c.type_name),
         Value::Rune(_) => "System.Text.Rune".into(),
         Value::Culture(_) => "System.Globalization.CultureInfo".into(),
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
@@ -593,6 +629,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::Enum(name, _) => format!("System.{name}"),
         Value::MemberType(_) => "System.Management.Automation.PSMemberTypes".to_owned(),
         Value::Type(_) => "System.RuntimeType".to_owned(),
+        Value::Metadata(info) => info.type_name.to_string(),
         _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
     })
 }
@@ -640,6 +677,10 @@ fn expand_type(encoded: &str) -> String {
 }
 
 fn display_type(full: &str) -> String {
+    let full = full.strip_prefix("unmanaged ").unwrap_or(full);
+    if let Some(parameter) = reflection::parameter_name(full) {
+        return parameter.to_owned();
+    }
     // Strip only brackets enclosing assembly-qualified generic arguments.
     // Array ranks and the brackets of the generic argument list survive.
     full.replace(&format!("{}]", catalog::CORE), "")

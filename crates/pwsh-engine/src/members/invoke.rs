@@ -2,16 +2,14 @@ use super::*;
 use crate::data;
 use pwsh_runtime::Output;
 
-// Fixed parameters, optional parameters, and a final ParamArray all participate
-// in overload selection, including the synthesized array accessors.
-fn accepts_count(frame: &Frame<'_>, receiver: &Value, method: &Member, count: usize) -> bool {
-    if matches!(method.name, "Get" | "Set" | "Address")
-        && let Value::Object(h) = *receiver
-        && let Ok(Object::Array(a)) = frame.inspect(h)
-    {
-        return count == a.dimensions().len() + usize::from(method.name == "Set");
-    }
-    method.arities.iter().any(|range| range.accepts(count))
+use super::binding::Param;
+use super::catalog::Operation as Op;
+
+#[derive(Clone, Copy)]
+enum Site {
+    Direct,
+    Bound(usize),
+    Set(usize),
 }
 
 pub(super) fn count_error(name: &str, count: usize) -> String {
@@ -49,6 +47,23 @@ pub(super) fn property_error(
     }
 }
 
+fn invalid_cast(
+    from: &str,
+    text: &str,
+    ty: &str,
+    method: &str,
+    parameter: &str,
+    span: Span,
+) -> Error {
+    Error::Invocation {
+        span,
+        id: "MethodArgumentConversionInvalidCastArgument",
+        message: format!(
+            r#"Cannot convert argument "{parameter}", with value: "{text}", for "{method}" to type "System.{ty}": "Cannot convert the "{text}" value of type "{from}" to type "System.{ty}".""#
+        ),
+    }
+}
+
 pub(super) fn conversion_error(
     value: &Value,
     ty: &str,
@@ -56,11 +71,29 @@ pub(super) fn conversion_error(
     parameter: &str,
     span: Span,
 ) -> Error {
-    let Some(text) = data::scalar_string(value) else {
-        return Error::Unsupported(span);
-    };
+    if *value == Value::NullString {
+        return invalid_cast(
+            "System.Management.Automation.Language.NullString",
+            "",
+            ty,
+            method,
+            parameter,
+            span,
+        );
+    }
+    let text = data::scalar_string(value).unwrap_or_else(|| match value {
+        Value::Utf16(v) => String::from_utf16_lossy(v),
+        Value::Char(c) => String::from_utf16_lossy(&[*c]),
+        _ => "System.Object".into(),
+    });
     if ty.ends_with(']') || matches!(ty, "Object" | "String" | "Boolean") {
-        return Error::Unsupported(span);
+        return Error::Invocation {
+            span,
+            id: "MethodArgumentConversionInvalidCastArgument",
+            message: format!(
+                r#"Cannot convert argument "{parameter}", with value: "{text}", for "{method}" to type "System.{ty}": "Cannot convert value "{text}" to type "System.{ty}".""#
+            ),
+        };
     }
     let reason = if ty == "Char" && matches!(value, Value::String(_)) {
         "String must be exactly one character long.".to_owned()
@@ -85,18 +118,42 @@ pub(super) fn conversion_error(
     }
 }
 
+pub(super) fn runtime_error(
+    e: pwsh_runtime::Error,
+    exception: &dyn Fn(&'static str, String) -> Error,
+) -> Error {
+    use pwsh_runtime::Error::*;
+    match e {
+        StaleHandle | ExpectedDictionary | ExpectedArray=>Error::InvalidArgumentHandle,
+        InvalidRange=>exception("InvalidOperationException","This range in the underlying list is invalid. A possible cause is that elements were removed.".into()),
+        NullKey=>exception("ArgumentNullException","Value cannot be null. (Parameter 'key')".into()),
+        ReadOnly=>exception("NotSupportedException","Collection is read-only.".into()),
+        InvalidArrayShape=>exception("ArgumentException","Array dimensions exceeded supported range.".into()),
+        IndexOutOfBounds=>exception("IndexOutOfRangeException","Index was outside the bounds of the array.".into()),
+        InvalidElementType=>exception("InvalidCastException","Object cannot be stored in an array of this type.".into()),
+    }
+}
+
 pub(crate) fn invoke(
+    frame: &mut Frame<'_>,
+    receiver: Value,
+    key: &str,
+    args: &[Value],
+    span: Span,
+) -> Result<Output, Error> {
+    invoke_expression(frame, receiver, key, args, span, None)
+}
+
+pub(crate) fn invoke_expression(
     frame: &mut Frame<'_>,
     mut receiver: Value,
     key: &str,
     args: &[Value],
     span: Span,
+    syntax: Option<(&pwsh_ast::Ast, &[pwsh_ast::NodeId])>,
 ) -> Result<Output, Error> {
-    let unsupported = || Error::Unsupported(span);
     let mut name = key;
-    let mut bound = false;
-    let mut outer_count = 0;
-    let mut setting = false;
+    let mut site = Site::Direct;
     let mut arguments = std::borrow::Cow::Borrowed(args);
     if arguments.contains(&Value::AutomationNull) {
         for arg in arguments.to_mut() {
@@ -107,7 +164,7 @@ pub(crate) fn invoke(
     }
     // Each Invoke consumes one bound receiver. An arbitrarily long chain
     // such as $m.Invoke.Invoke...Invoke() uses no native recursion.
-    let method = loop {
+    let (method, overload) = loop {
         if matches!(receiver, Value::Null | Value::AutomationNull) {
             return Err(Error::Invocation {
                 span,
@@ -125,30 +182,45 @@ pub(crate) fn invoke(
                 ),
             });
         };
-        if !accepts_count(frame, &receiver, method, arguments.len()) {
-            let message = count_error(name, arguments.len());
-            if bound && method.kind == MemberKind::ParameterizedProperty {
-                return Err(property_error(
+        let overload = match binding::select(
+            frame,
+            &receiver,
+            method,
+            &arguments,
+            if matches!(site, Site::Direct) {
+                syntax
+            } else {
+                None
+            },
+        ) {
+            Ok(o) => o,
+            Err(failure) => {
+                let message = failure.message(name, arguments.len());
+                if let Site::Bound(outer_count) = site
+                    && method.kind == MemberKind::ParameterizedProperty
+                {
+                    return Err(property_error(
+                        span,
+                        name,
+                        Some(outer_count),
+                        false,
+                        message,
+                    ));
+                }
+                return Err(Error::Invocation {
                     span,
-                    name,
-                    Some(outer_count),
-                    false,
+                    id: "MethodCountCouldNotFindBest",
                     message,
-                ));
+                });
             }
-            return Err(Error::Invocation {
-                span,
-                id: "MethodCountCouldNotFindBest",
-                message,
-            });
-        }
+        };
         if let Value::Object(h) = &receiver
             && let Ok(Object::Member(m)) = frame.inspect(*h)
         {
-            match method.name {
-                "Invoke" | "InvokeSet" => {
-                    let set = method.name == "InvokeSet";
-                    outer_count = arguments.len();
+            match method.operation {
+                Op::Invoke | Op::InvokeSet => {
+                    let set = method.operation == Op::InvokeSet;
+                    let outer_count = arguments.len();
                     let fixed = usize::from(set);
                     // InvokeSet takes the new value first. Only the remaining
                     // arguments bind to the Object[] parameter array.
@@ -188,21 +260,30 @@ pub(crate) fn invoke(
                         }
                         arguments.to_mut().swap(0, 1);
                         name = "set_Item";
-                        setting = true;
+                        site = Site::Set(outer_count);
+                    } else {
+                        site = Site::Bound(outer_count);
                     }
-                    bound = true;
                     continue;
                 }
-                "Copy" => {
+                Op::Copy => {
                     return Ok(Some(Value::Object(
-                        frame.bind(*m.clone()).map_err(|_| unsupported())?,
+                        frame
+                            .bind(*m.clone())
+                            .map_err(|_| Error::InvalidArgumentHandle)?,
                     )));
                 }
                 _ => {}
             }
         }
-        break method;
+        break (method, overload);
     };
+    let bound = !matches!(site, Site::Direct);
+    let outer_count = match site {
+        Site::Direct => 0,
+        Site::Set(n) | Site::Bound(n) => n,
+    };
+    let setting = matches!(site, Site::Set(_));
     let argc = arguments.len();
     let no_overload = || Error::Invocation {
         span,
@@ -237,9 +318,12 @@ pub(crate) fn invoke(
         // with an IFormatProvider. The format-only overload is called directly.
         let id = if !bound {
             id
-        } else if method.name == "ToString"
-            && (matches!(receiver, Value::DateTime(_)) || receiver.scalar_type().is_some())
-            && matches!(arguments.as_ref(), [_, _] | [Value::Culture(_)])
+        } else if (method.operation == Op::CompareTo
+            && matches!(receiver, Value::DateTime(_))
+            && overload.params == [Param::Object])
+            || method.operation == Op::ToString
+                && (matches!(receiver, Value::DateTime(_)) || receiver.scalar_type().is_some())
+                && overload.params.last() == Some(&Param::IFormatProvider)
         {
             "DotNetMethodTargetInvocation"
         } else {
@@ -248,13 +332,18 @@ pub(crate) fn invoke(
         Error::Invocation {
             span,
             id,
-            message: call_error(method.name, argc, &detail),
+            message: call_error(
+                method.name,
+                if bound && overload.variadic {
+                    overload.params.len()
+                } else {
+                    argc
+                },
+                &detail,
+            ),
         }
     };
     let index = |arg: &Value, i: usize, parameter: &str| {
-        if matches!(arg, Value::Object(_)) {
-            return Err(no_overload());
-        }
         data::integer(arg)
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(|| {
@@ -269,12 +358,20 @@ pub(crate) fn invoke(
                     method.name.to_owned()
                 };
                 let target =
-                    if matches!(method.name, "GetValue" | "SetValue") && parameter == "index" {
+                    if matches!(overload.params.last(), Some(Param::Long | Param::LongArray)) {
                         "Int64"
                     } else {
                         "Int32"
                     };
-                let err = conversion_error(arg, target, &method_name, &param, span);
+                let err = if matches!(arg, Value::Object(_)) {
+                    let from = match type_name(frame, arg, span) {
+                        Ok(from) => from,
+                        Err(e) => return e,
+                    };
+                    invalid_cast(&from, &from, target, &method_name, &param, span)
+                } else {
+                    conversion_error(arg, target, &method_name, &param, span)
+                };
                 if method.kind == MemberKind::ParameterizedProperty
                     && let Error::Invocation { message, .. } = err
                 {
@@ -291,64 +388,137 @@ pub(crate) fn invoke(
             })
     };
     let args = arguments.as_ref();
-    let runtime = |_| unsupported();
-    let result = match (method.name, args) {
-        ("GetType", []) => Value::Type(type_name(frame, &receiver, span)?.into()),
-        ("GetEnumerator" | "EnumerateRunes", _) => return cursors::create(frame, &receiver, method.name, args, span, &exception, bound),
-        ("TryFormat" | "TryCopyTo" | "Deconstruct", _) => return buffers::invoke(frame, &receiver, method.name, args, span, &exception, bound),
-        (name, _) if name.starts_with("TryWrite") || (name == "CopyTo" && argc == 1 && matches!(receiver, Value::String(_) | Value::Utf16(_))) => {
-            return buffers::invoke(frame, &receiver, name, args, span, &exception, bound);
+    let runtime = |e| runtime_error(e, &exception);
+    let op = method.operation;
+    let call = binding::Call {
+        method,
+        overload,
+        args,
+        span,
+        bound,
+        exception: &exception,
+    };
+    match (&receiver, op) {
+        (Value::Object(h), _)
+            if !matches!(op, Op::GetType | Op::Equals | Op::GetHashCode)
+                && (op != Op::ToString || !args.is_empty())
+                && matches!(
+                    frame.inspect(*h),
+                    Ok(Object::SerializationInfo(_)
+                        | Object::FieldCursor(_)
+                        | Object::Field(_)
+                        | Object::FormatterConverter)
+                ) =>
+        {
+            return serialization::invoke(frame, *h, &call);
         }
-        ("GetObjectData" | "OnDeserialization", _) => return auxiliary::serialize(frame, &receiver, method.name, args, span, &exception, bound),
-        ("GetPinnableReference", []) if let Value::String(s) = &receiver => {
+        (Value::Rune(_) | Value::Comparer(_), _)
+            if !matches!(
+                op,
+                Op::GetType | Op::Equals | Op::GetHashCode | Op::GetObjectData
+            ) && (op != Op::ToString || matches!(receiver, Value::Rune(_))) =>
+        {
+            return extra::invoke(frame, &receiver, &call);
+        }
+        (Value::Enum(..) | Value::TypeCode(_), _)
+            if !matches!(op, Op::GetType | Op::TryFormat)
+                && !matches!(
+                    receiver,
+                    Value::Enum("System.Management.Automation.PSMemberTypes", _)
+                ) =>
+        {
+            return scalars::enumeration(frame, &receiver, &call);
+        }
+        (Value::Type(_), _)
+            if !matches!(
+                op,
+                Op::GetType | Op::Equals | Op::GetHashCode | Op::ToString
+            ) =>
+        {
+            return reflection::invoke(
+                frame,
+                &receiver,
+                method.name,
+                args,
+                span,
+                &exception,
+                overload.params,
+            );
+        }
+        (
+            Value::DateTime(_)
+            | Value::Culture(_)
+            | Value::DateOnly(_)
+            | Value::TimeOnly(_)
+            | Value::TimeSpan(_)
+            | Value::CultureComponent(_),
+            _,
+        ) if !matches!(
+            op,
+            Op::GetType | Op::Equals | Op::GetHashCode | Op::TryFormat | Op::GetObjectData
+        ) && !(op == Op::ToString && matches!(receiver, Value::DateTime(_))) =>
+        {
+            return calendar::invoke(frame, &receiver, method.name, args, span, &exception, bound);
+        }
+        _ => {}
+    }
+    let name = method.name;
+    let result = match (op, args) {
+        (Op::GetType, []) => Value::Type(type_name(frame, &receiver, span)?.into()),
+        (Op::GetEnumerator | Op::EnumerateRunes, _) => return cursors::create(frame, &receiver, method.name, args, span, &exception, bound),
+        _ if op == Op::Deconstruct || matches!(overload.params.first(), Some(Param::CharSpan | Param::ByteSpan)) => {
+            return buffers::invoke(frame, &receiver, &call);
+        }
+        (Op::GetObjectData | Op::OnDeserialization, _) => return auxiliary::serialize(frame, &receiver, method.name, args, span, &exception, bound),
+        (Op::GetPinnableReference, []) if let Value::String(s) = &receiver => {
             if !bound {
                 return Err(auxiliary::byref_error("Char", span));
             }
             // Materialize the pointed-to value. Never expose a raw reference.
             Value::Char(s.encode_utf16().next().unwrap_or(0))
         }
-        ("GetPinnableReference", []) if let Value::Utf16(s) = &receiver => {
+        (Op::GetPinnableReference, []) if let Value::Utf16(s) = &receiver => {
             if !bound {
                 return Err(auxiliary::byref_error("Char", span));
             }
             Value::Char(s.first().copied().unwrap_or(0))
         }
-        ("get_Length", []) if let Value::String(s) = &receiver => size(s.encode_utf16().count(), span)?,
-        ("get_Length", []) if let Value::Utf16(s) = &receiver => size(s.len(), span)?,
-        (name, _)
+        (Op::ReadLength, []) if let Value::String(s) = &receiver => size(s.encode_utf16().count(), span)?,
+        (Op::ReadLength, []) if let Value::Utf16(s) = &receiver => size(s.len(), span)?,
+        (_, _)
             if let Value::Utf16(s) = &receiver
                 && !auxiliary::convertible(name) =>
         {
-            return strings::invoke_utf16(frame, s, name, args, span, &exception, bound.then_some(outer_count));
+            return strings::invoke_utf16(frame, s,&call,bound.then_some(outer_count));
         }
-        (name, _)
+        (_, _)
             if let Value::String(s) = &receiver
                 && !auxiliary::convertible(name) =>
         {
-            return strings::invoke(frame, s, name, args, span, &exception, bound.then_some(outer_count));
+            return strings::invoke_utf16(frame,&s.encode_utf16().collect::<Vec<_>>(),&call,bound.then_some(outer_count));
         }
-        (name, _)
+        (_, _)
             if receiver.scalar_type().is_some()
                 || (name == "ToString" && matches!(receiver, Value::DateTime(_)))
                 || matches!(receiver, Value::MemberType(_) | Value::Enum("System.Management.Automation.PSMemberTypes", _)) =>
         {
             return scalars::invoke(frame, &receiver, name, args, span, &exception, bound);
         }
-        (name, _)
+        (_, _)
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Enumerator(_)))
                 && !matches!(name, "ToString" | "Equals" | "GetHashCode") =>
         {
             return cursors::invoke(frame, h, name, span, &exception);
         }
-        ("set_Value", [value])
+        (Op::WriteValue, [value])
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
         {
             frame.set_reference(h, value.clone()).map_err(runtime)?;
             return Ok(None);
         }
-        ("set_Value", [_])
+        (Op::WriteValue, [_])
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Member(_))) =>
         {
@@ -360,26 +530,26 @@ pub(crate) fn invoke(
                 ),
             ));
         }
-        (name, _) if matches!(receiver, Value::Rune(_) | Value::Comparer(_)) && matches!(name, "Equals" | "GetHashCode") => {
+        (_, _) if matches!(receiver, Value::Rune(_) | Value::Comparer(_)) && matches!(name, "Equals" | "GetHashCode") => {
             auxiliary::comparison(frame, &receiver, name, args, span, &exception, bound)?
         }
-        ("Equals", [other]) => Value::Boolean(auxiliary::equal(frame, &receiver, other)),
-        ("GetHashCode", []) => Value::Int32(auxiliary::hash(frame, &receiver)),
-        ("ToString", [])
+        (Op::Equals, [other]) => Value::Boolean(auxiliary::equal(frame, &receiver, other)),
+        (Op::GetHashCode, []) => Value::Int32(auxiliary::hash(frame, &receiver)),
+        (Op::ToString, [])
             if let Value::Object(h) = receiver
                 && let Ok(Object::Member(m)) = frame.inspect(h) =>
         {
             string(signatures(frame, m, span)?.join(", "))
         }
-        ("ToString", [])
+        (Op::ToString, [])
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
         {
             return collections::invoke(frame, h, method.name, args, span, &exception);
         }
-        ("ToString", []) if receiver==Value::NullString => Value::Null,
-        ("ToString", _) => auxiliary::display(frame, &receiver, args, span)?,
-        ("get_Count", [])
+        (Op::ToString, []) if receiver==Value::NullString => Value::Null,
+        (Op::ToString, _) => auxiliary::display(frame, &receiver, span)?,
+        (Op::ReadCount, [])
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::List(_)))
                 && frame.list_count(h).is_err() =>
@@ -389,28 +559,28 @@ pub(crate) fn invoke(
                 "This range in the underlying list is invalid. A possible cause is that elements were removed.".into(),
             ));
         }
-        (getter, []) if getter.starts_with("get_") => {
-            let property_name = &getter[4..];
+        (_, []) if name.starts_with("get_") => {
+            let property_name = &name[4..];
             let folded = identifier(property_name);
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Dictionary(_)))
             {
-                dictionary_property(frame, h, &folded, span)?.ok_or_else(unsupported)?
+                dictionary_property(frame, h, &folded, span)?.ok_or_else(no_overload)?
             } else {
-                property(frame, &receiver, property_name, &folded, span)?.ok_or_else(unsupported)?
+                property(frame, &receiver, property_name, &folded, span)?.ok_or_else(no_overload)?
             }
         }
-        (method, args) => match &receiver {
+        (_, args) => match &receiver {
             Value::Object(h) => match frame.inspect(*h).map_err(runtime)? {
-                Object::SerializationInfo(_) => auxiliary::field(frame, *h, method, args, span, &exception, bound)?,
-                Object::Dictionary(_) if frame.is_read_only(*h) && matches!(method, "Add" | "set_Item" | "Clear" | "Remove" | "RemoveAt" | "Insert") => {
-                    return collections::invoke(frame, *h, method, args, span, &exception);
+
+                Object::Dictionary(_) if frame.is_read_only(*h) && matches!(name, "Add" | "set_Item" | "Clear" | "Remove" | "RemoveAt" | "Insert") => {
+                    return collections::invoke(frame, *h, name, args, span, &exception);
                 }
-                Object::Dictionary(map) => match (method, args) {
-                    ("Add" | "set_Item", [Value::Null, _]) | ("Contains" | "ContainsKey" | "Item" | "get_Item" | "Remove", [Value::Null]) => {
+                Object::Dictionary(map) => match (op, args) {
+                    (Op::Add | Op::WriteItem, [Value::Null, _]) | (Op::Contains | Op::ContainsKey | Op::Item | Op::ReadItem | Op::Remove, [Value::Null]) => {
                         return Err(exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()));
                     }
-                    ("Add", [key, value]) => {
+                    (Op::Add, [key, value]) => {
                         if let Some(first) = map.original_key(frame.key(key)) {
                             let original = diagnostic_text(frame,first,span);
                             let added = diagnostic_text(frame,key,span);
@@ -423,10 +593,10 @@ pub(crate) fn invoke(
                         frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Contains" | "ContainsKey", [key]) => Value::Boolean(map.get_key(frame.key(key)).is_some()),
-                    ("ContainsValue", [query]) => Value::Boolean(map.entries().any(|(_, v)| auxiliary::equal(frame, v, query))),
-                    ("Item" | "get_Item", [Value::String(key)]) => map.get(key).cloned().unwrap_or(Value::Null),
-                    ("Item" | "get_Item", [Value::Int32(index)]) if map.order() == Order::Ordered => {
+                    (Op::Contains | Op::ContainsKey, [key]) => Value::Boolean(map.get_key(frame.key(key)).is_some()),
+                    (Op::ContainsValue, [query]) => Value::Boolean(map.entries().any(|(_, v)| auxiliary::equal(frame, v, query))),
+                    (Op::Item | Op::ReadItem, [Value::String(key)]) => map.get(key).cloned().unwrap_or(Value::Null),
+                    (Op::Item | Op::ReadItem, [Value::Int32(index)]) if map.order() == Order::Ordered && overload.params.first()==Some(&Param::Int) => {
                         map.entries().nth(*index as usize).map(|(_, v)| v.clone()).ok_or_else(|| {
                             exception(
                                 "ArgumentOutOfRangeException",
@@ -434,10 +604,10 @@ pub(crate) fn invoke(
                             )
                         })?
                     }
-                    ("Item" | "get_Item", [key]) => map.get_key(frame.key(key)).cloned().unwrap_or(Value::Null),
-                    ("set_Item", [index, value]) => {
+                    (Op::Item | Op::ReadItem, [key]) => map.get_key(frame.key(key)).cloned().unwrap_or(Value::Null),
+                    (Op::WriteItem, [index, value]) => {
                         if let Value::Int32(i) = index
-                            && map.order() == Order::Ordered
+                            && map.order() == Order::Ordered && overload.params.first()==Some(&Param::Int)
                         {
                             frame.set_key_at(*h, *i as usize, value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_SET_RANGE.into()),
@@ -452,25 +622,25 @@ pub(crate) fn invoke(
                         }
                         return Ok(None);
                     }
-                    ("Remove", [key]) => {
+                    (Op::Remove, [key]) => {
                         frame.remove_key(*h, key).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Clear", []) => {
+                    (Op::Clear, []) => {
                         frame.clear(*h).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Clone", []) => Value::Object(frame.clone_dictionary(*h).map_err(runtime)?),
-                    _ => return collections::invoke(frame, *h, method, args, span, &exception),
+                    (Op::Clone, []) => Value::Object(frame.clone_dictionary(*h).map_err(runtime)?),
+                    _ => return collections::invoke(frame, *h, name, args, span, &exception),
                 },
-                Object::Array(a) => match (method, args) {
+                Object::Array(a) => match (name, args) {
                     ("GetLength" | "GetLongLength" | "GetLowerBound" | "GetUpperBound", [arg]) => {
                         let dim = index(arg, 0, "dimension")?;
                         let n = *a
                             .dimensions()
                             .get(dim as usize)
                             .ok_or_else(|| exception("IndexOutOfRangeException", "Array does not have that many dimensions.".into()))?;
-                        match method {
+                        match name {
                             "GetLowerBound" => Value::Int32(0),
                             "GetUpperBound" => Value::Int32(n as i32 - 1),
                             "GetLongLength" => Value::Int64(n as i64),
@@ -478,15 +648,15 @@ pub(crate) fn invoke(
                         }
                     }
                     ("Item" | "get_Item" | "GetValue" | "Get" | "Set" | "SetValue" | "set_Item" | "Address", _) => {
-                        if method == "Address" && !bound {
+                        if name == "Address" && !bound {
                             return Err(auxiliary::byref_error(a.element_type(), span));
                         }
-                        let (indices, write) = match method {
+                        let (indices, write) = match name {
                             "SetValue" => (&args[1..], Some(&args[0])),
                             "Set" | "set_Item" => (&args[..argc - 1], args.last()),
                             _ => (args, None),
                         };
-                        if matches!(method, "SetValue" | "GetValue") && matches!(indices, [Value::Null]) {
+                        if matches!(name, "SetValue" | "GetValue") && matches!(indices, [Value::Null]) {
                             return Err(Error::Invocation {
                                 span,
                                 id: "MethodCountCouldNotFindBest",
@@ -494,7 +664,7 @@ pub(crate) fn invoke(
                             });
                         }
                         let mut packed = false;
-                        let indices = if matches!(method, "SetValue" | "GetValue")
+                        let indices = if matches!(name, "SetValue" | "GetValue")
                             && let [Value::Object(arg)] = indices
                             && let Ok(Object::Array(items)) = frame.inspect(*arg)
                             && items.dimensions().len() == 1
@@ -504,18 +674,9 @@ pub(crate) fn invoke(
                         } else {
                             indices
                         };
-                        if indices.len() != a.dimensions().len() {
-                            let detail = match indices.len() {
-                                1 if !packed => "Array was not a one-dimensional array.",
-                                2 if !packed => "Array was not a two-dimensional array.",
-                                3 if !packed => "Array was not a three-dimensional array.",
-                                _ => "Indices length does not match the array rank.",
-                            };
-                            return Err(exception("ArgumentException", detail.into()));
-                        }
                         let mut coords = Vec::with_capacity(indices.len());
                         for (i, arg) in indices.iter().enumerate() {
-                            let parameter = match (method, indices.len(), i) {
+                            let parameter = match (name, indices.len(), i) {
                                 ("Set" | "Get", _, _) => "",
                                 (_, 1, _) => "index",
                                 (_, 2 | 3, 0) => "index1",
@@ -523,7 +684,7 @@ pub(crate) fn invoke(
                                 (_, 3, 2) => "index3",
                                 _ => "indices",
                             };
-                            if matches!(method, "GetValue" | "SetValue")
+                            if matches!(name, "GetValue" | "SetValue")
                                 && let Some(n) = data::integer(arg)
                                 && i64::try_from(n).is_ok()
                                 && i32::try_from(n).is_err()
@@ -533,7 +694,16 @@ pub(crate) fn invoke(
                                     format!("Arrays larger than 2GB are not supported. (Parameter '{parameter}')"),
                                 ));
                             }
-                            coords.push(index(arg, i + usize::from(method == "SetValue"), parameter)?);
+                            coords.push(index(arg, i + usize::from(name == "SetValue"), parameter)?);
+                        }
+                        if indices.len() != a.dimensions().len() {
+                            let detail = match indices.len() {
+                                1 if !packed => "Array was not a one-dimensional array.",
+                                2 if !packed => "Array was not a two-dimensional array.",
+                                3 if !packed => "Array was not a three-dimensional array.",
+                                _ => "Indices length does not match the array rank.",
+                            };
+                            return Err(exception("ArgumentException", detail.into()));
                         }
                         // CLR methods reject negative indices. Only PowerShell
                         // subscripting resolves these relative to the end.
@@ -548,11 +718,11 @@ pub(crate) fn invoke(
                         // The synthesized Set takes a typed parameter. SetValue
                         // and IList.set_Item accept Object and let the CLR perform
                         // only primitive widening or a reference assignment.
-                        let value = if method == "Set" {
+                        let value = if name == "Set" {
                             data::convert(frame, &element, value.clone(), span)
-                                .map_err(|_| conversion_error(value, &element, method, &(argc - 1).to_string(), span))?
+                                .map_err(|_| conversion_error(value, &element, name, &(argc - 1).to_string(), span))?
                         } else if value == &Value::Null {
-                            Value::default_for(&element).ok_or_else(unsupported)?
+                            Value::default_for(&element).ok_or_else(no_overload)?
                         } else if let Some(from) = value.scalar_type()
                             && from != element
                             && !matches!(from, "Decimal" | "String")
@@ -586,9 +756,9 @@ pub(crate) fn invoke(
                         let (element, dimensions, items) = (a.element_type().to_owned(), a.dimensions().to_vec(), a.to_vec());
                         Value::Object(frame.typed_array(&element, dimensions, items).map_err(runtime)?)
                     }
-                    _ => return collections::invoke(frame, *h, method, args, span, &exception),
+                    _ => return collections::invoke(frame, *h, name, args, span, &exception),
                 },
-                _ => return collections::invoke(frame, *h, method, args, span, &exception),
+                _ => return collections::invoke(frame, *h, name, args, span, &exception),
             },
             _ => return Err(no_overload()),
         },

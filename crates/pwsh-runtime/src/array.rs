@@ -17,7 +17,27 @@ pub struct Array {
 enum Shape {
     // Keep the common Object[] case free of additional allocations.
     Vector([usize; 1]),
+    Sequence(MetadataSequence, [usize; 1]),
     Typed(Box<TypedShape>),
+}
+
+/// A read-only reflection result. Sequences reuse the same contiguous
+/// storage and tracing as arrays without claiming CLR array identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataSequence {
+    DeclaredNestedTypes,
+    DeclaredMethods,
+    CustomAttributes,
+}
+
+impl MetadataSequence {
+    fn element(self) -> &'static str {
+        match self {
+            Self::DeclaredNestedTypes => "Reflection.TypeInfo",
+            Self::DeclaredMethods => "Reflection.MethodInfo",
+            Self::CustomAttributes => "Reflection.CustomAttributeData",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -26,13 +46,32 @@ struct TypedShape {
     dimensions: Box<[usize]>,
 }
 
+fn reference_element(name: &str) -> bool {
+    matches!(
+        name,
+        "String"
+            | "Globalization.Calendar"
+            | "Type"
+            | "Reflection.MemberInfo"
+            | "Reflection.TypeInfo"
+            | "Reflection.MethodInfo"
+            | "Reflection.FieldInfo"
+            | "Reflection.ConstructorInfo"
+            | "Reflection.EventInfo"
+            | "Reflection.PropertyInfo"
+            | "Reflection.CustomAttributeData"
+            | "Reflection.ParameterInfo"
+    ) || name.ends_with(']')
+        || name.ends_with("Attribute")
+}
+
 impl Array {
     // CLR Array.MaxLength applies to each dimension even if another is zero.
     const MAX_LENGTH: usize = 0x7fff_ffc7;
 
     pub fn dimensions(&self) -> &[usize] {
         match &self.shape {
-            Shape::Vector(dims) => dims,
+            Shape::Vector(dims) | Shape::Sequence(_, dims) => dims,
             Shape::Typed(shape) => &shape.dimensions,
         }
     }
@@ -41,12 +80,38 @@ impl Array {
     pub fn element_type(&self) -> &str {
         match &self.shape {
             Shape::Vector(_) => "Object",
+            Shape::Sequence(kind, _) => kind.element(),
             Shape::Typed(shape) => &shape.element,
         }
     }
 
+    pub fn sequence(&self) -> Option<MetadataSequence> {
+        match self.shape {
+            Shape::Sequence(kind, _) => Some(kind),
+            _ => None,
+        }
+    }
+
     pub fn has_type(&self, name: &str) -> bool {
-        split_array_type(name) == Some((self.element_type(), self.dimensions().len()))
+        self.sequence().is_none()
+            && split_array_type(name) == Some((self.element_type(), self.dimensions().len()))
+    }
+
+    /// CLR element types with identical storage for array casts. Names use
+    /// the short form supplied by `element_type`, without the System prefix.
+    pub fn same_storage(actual: &str, expected: &str) -> bool {
+        actual == expected
+            || matches!(
+                (actual, expected),
+                ("Byte", "SByte")
+                    | ("SByte", "Byte")
+                    | ("Int16", "UInt16")
+                    | ("UInt16", "Int16")
+                    | ("Int32", "UInt32")
+                    | ("UInt32", "Int32")
+                    | ("Int64", "UInt64")
+                    | ("UInt64", "Int64")
+            )
     }
 
     /// CLR arrays are covariant in reference types. Casting String[] to
@@ -57,13 +122,13 @@ impl Array {
         let Some((mut expected, rank)) = split_array_type(name) else {
             return false;
         };
-        if self.dimensions().len() != rank {
+        if self.sequence().is_some() || self.dimensions().len() != rank {
             return false;
         }
         let mut actual = self.element_type();
         while actual != expected {
             if expected == "Object" {
-                return actual == "String" || actual.ends_with(']');
+                return reference_element(actual);
             }
             match (split_array_type(actual), split_array_type(expected)) {
                 (Some((a, r)), Some((b, s))) if r == s => {
@@ -71,17 +136,7 @@ impl Array {
                     expected = b;
                 }
                 _ => {
-                    return matches!(
-                        (actual, expected),
-                        ("Byte", "SByte")
-                            | ("SByte", "Byte")
-                            | ("Int16", "UInt16")
-                            | ("UInt16", "Int16")
-                            | ("Int32", "UInt32")
-                            | ("UInt32", "Int32")
-                            | ("Int64", "UInt64")
-                            | ("UInt64", "Int64")
-                    );
+                    return Self::same_storage(actual, expected);
                 }
             }
         }
@@ -160,7 +215,42 @@ impl Value {
             name = element;
         }
         let value = match name {
-            "Object" | "String" => Self::Null,
+            "Object" => Self::Null,
+            name if reference_element(name) => Self::Null,
+            "TypeCode" => Self::TypeCode(0),
+            "StringComparison" => Self::Enum("StringComparison", 0),
+            "StringSplitOptions" => Self::Enum("StringSplitOptions", 0),
+            "DateTimeKind" => Self::Enum("DateTimeKind", 0),
+            "Text.NormalizationForm" => Self::Enum("NormalizationForm", 0),
+            "Management.Automation.PSMemberTypes" => {
+                Self::Enum("System.Management.Automation.PSMemberTypes", 0)
+            }
+            "Management.Automation.ActionPreference" => {
+                Self::Enum("System.Management.Automation.ActionPreference", 0)
+            }
+            "Runtime.Serialization.StreamingContextStates" => {
+                Self::Enum("System.Runtime.Serialization.StreamingContextStates", 0)
+            }
+            "DayOfWeek"
+            | "Reflection.BindingFlags"
+            | "Reflection.TypeAttributes"
+            | "Reflection.MemberTypes"
+            | "Reflection.CallingConventions" => Self::Metadata(
+                crate::Metadata {
+                    type_name: format!("System.{name}").into(),
+                    text: match name {
+                        "DayOfWeek" => "Sunday",
+                        "Reflection.BindingFlags" => "Default",
+                        "Reflection.TypeAttributes" => "NotPublic",
+                        _ => "0",
+                    }
+                    .into(),
+                    owner: None,
+                    name: None,
+                    token: 0,
+                }
+                .into(),
+            ),
             "Boolean" => Self::Boolean(false),
             "Byte" => Self::Byte(0),
             "SByte" => Self::SByte(0),
@@ -190,6 +280,20 @@ impl Frame<'_> {
         }
         Ok(self.allocate(Object::Array(Array {
             shape: Shape::Vector([items.len()]),
+            items: items.into_boxed_slice(),
+        })))
+    }
+
+    pub fn metadata_sequence(
+        &mut self,
+        kind: MetadataSequence,
+        items: Vec<Value>,
+    ) -> Result<Handle, Error> {
+        for item in &items {
+            self.validate_element(kind.element(), item)?;
+        }
+        Ok(self.allocate(Object::Array(Array {
+            shape: Shape::Sequence(kind, [items.len()]),
             items: items.into_boxed_slice(),
         })))
     }
@@ -231,7 +335,57 @@ impl Frame<'_> {
         self.session.validate(value)?;
         let valid = element == "Object"
             || match value {
-                Value::Null => element == "String" || element.ends_with(']'),
+                Value::CultureComponent(c) => {
+                    element == "Globalization.Calendar" && c.type_name.ends_with("Calendar")
+                }
+                Value::Null => reference_element(element),
+                Value::Type(_) => matches!(
+                    element,
+                    "Type" | "Reflection.MemberInfo" | "Reflection.TypeInfo"
+                ),
+                Value::TypeCode(_) => element == "TypeCode",
+                Value::MemberType(_) => element == "Management.Automation.PSMemberTypes",
+                Value::Enum("NormalizationForm", _) => element == "Text.NormalizationForm",
+                Value::Enum(name, _) => element == name.strip_prefix("System.").unwrap_or(name),
+                Value::Metadata(m)
+                    if m.type_name.strip_prefix("System.") == Some(element)
+                        || element == "Attribute" && m.type_name.ends_with("Attribute") =>
+                {
+                    true
+                }
+                Value::Metadata(m) => matches!(
+                    (element, m.type_name.as_ref()),
+                    (
+                        "Reflection.MemberInfo",
+                        "System.Reflection.RuntimeMethodInfo"
+                            | "System.Reflection.RuntimePropertyInfo"
+                            | "System.Reflection.RuntimeConstructorInfo"
+                            | "System.Reflection.RuntimeEventInfo"
+                            | "System.Reflection.MdFieldInfo"
+                            | "System.Reflection.RtFieldInfo"
+                    ) | (
+                        "Reflection.MethodInfo",
+                        "System.Reflection.RuntimeMethodInfo"
+                    ) | (
+                        "Reflection.PropertyInfo",
+                        "System.Reflection.RuntimePropertyInfo"
+                    ) | (
+                        "Reflection.ConstructorInfo",
+                        "System.Reflection.RuntimeConstructorInfo"
+                    ) | ("Reflection.EventInfo", "System.Reflection.RuntimeEventInfo")
+                        | (
+                            "Reflection.FieldInfo",
+                            "System.Reflection.MdFieldInfo" | "System.Reflection.RtFieldInfo"
+                        )
+                        | (
+                            "Reflection.CustomAttributeData",
+                            "System.Reflection.RuntimeCustomAttributeData"
+                        )
+                        | (
+                            "Reflection.ParameterInfo",
+                            "System.Reflection.RuntimeParameterInfo"
+                        )
+                ),
                 Value::Object(h) => {
                     matches!(self.inspect(*h)?, Object::Array(a) if a.assignable_to(element))
                 }

@@ -505,6 +505,9 @@ fn boxed_entries_are_copied_for_variables_but_retained_in_object_slots() {
         $c.Value=$a
         $r=[ref]$b
         $r.Value=$a
+        $other=0
+        $alias=[ref]$other
+        $alias.set_Value($a)
         $s=[ref]0
         $s.Value=$a
         function New-Binding { $n=0; [ref]$n }
@@ -516,11 +519,12 @@ fn boxed_entries_are_copied_for_variables_but_retained_in_object_slots() {
         $arr[0].Value
         $c.Value.Value
         $b.Value
+        $other.Value
         $s.Value.Value
         $escaped.Value.Value
     "#,
     );
-    assert_eq!(result, [9, 9, 9, 9, 1, 9, 9].map(Value::Int32));
+    assert_eq!(result, [9, 9, 9, 9, 1, 1, 9, 9].map(Value::Int32));
 }
 
 #[test]
@@ -957,5 +961,28 @@ fn boolean_cast_observes_live_ilist_contents_without_recursing_into_cycles() {
                 "System.ArgumentException".into()
             ]
         )
+    );
+}
+
+#[test]
+fn function_reference_writes_preserve_boxes_while_the_slot_is_live() {
+    assert_eq!(
+        values(
+            r#"
+        function Test-Local($x) {
+            $y=0
+            $a=([ordered]@{x=1}).Keys.SyncRoot.Item(0)
+            $r=[ref]$x
+            $s=[ref]$y
+            $r.Value=$a
+            $s.set_Value($a)
+            $a.set_Value(9)
+            $x.Value
+            $y.Value
+        }
+        Test-Local 0
+    "#
+        ),
+        [Value::Int32(9), Value::Int32(9)]
     );
 }

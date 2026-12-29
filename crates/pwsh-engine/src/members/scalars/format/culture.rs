@@ -17,7 +17,7 @@ struct Style {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::members::scalars) struct Culture {
+pub(in crate::members) struct Culture {
     pub decimal: char,
     pub group: char,
     symbols: &'static [&'static str; 7],
@@ -39,7 +39,7 @@ struct DateProfile {
 
 /// Calendar years are indexed by their starting day since 0001-01-01.
 /// The generated month lengths include any partial final year.
-pub(in crate::members::scalars) struct Calendar {
+pub(in crate::members) struct Calendar {
     first_year: i64,
     starts: Vec<i64>,
     layouts: Vec<u8>,
@@ -192,24 +192,34 @@ static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
 
 impl Culture {
     pub fn provider(provider: &Value) -> Option<Self> {
-        Self::lookup(
-            match provider {
-                Value::Null => "en-US",
-                Value::Culture(s) => s.as_ref(),
-                _ => return None,
-            },
-            'N',
-        )
+        Self::for_provider(provider, false, 'N')
+    }
+    pub fn for_provider(provider: &Value, date: bool, kind: char) -> Option<Self> {
+        match provider {
+            Value::Null => Self::lookup("en-US", kind),
+            Value::Culture(c) => Self::lookup(&c.format_name(date), kind),
+            Value::CultureComponent(c)
+                if matches!(c.type_name, "NumberFormatInfo" | "DateTimeFormatInfo") =>
+            {
+                let name = if date == (c.type_name == "DateTimeFormatInfo") {
+                    &c.name
+                } else {
+                    "en-US"
+                };
+                Self::lookup(name, kind)
+            }
+            _ => None,
+        }
     }
     pub fn lookup(name: &str, kind: char) -> Option<Self> {
         let name = name.to_ascii_lowercase();
-        let row = match kind {
-            'U' => TABLE
-                .gregorian
-                .get(name.as_str())
-                .or_else(|| TABLE.names.get(name.as_str())),
-            _ => TABLE.names.get(name.as_str()),
-        }?;
+        let lookup = |key: &str| match kind {
+            'U' => TABLE.gregorian.get(key).or_else(|| TABLE.names.get(key)),
+            _ => TABLE.names.get(key),
+        };
+        let row = lookup(&name)
+            .or_else(|| lookup(name.split_once('-')?.0))
+            .or_else(|| lookup("en-us"))?;
         let date = &TABLE.dates[row[4]];
         let style = &TABLE.styles[row[match kind {
             'C' => 2,

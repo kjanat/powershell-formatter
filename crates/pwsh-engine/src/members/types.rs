@@ -1,5 +1,6 @@
 //! Typed operands for overloaded methods. Only adapters owned by the native
 //! engine are constructed here. No host type loading or execution is involved.
+pub(crate) use super::calendar::secondary_text;
 pub(crate) use super::scalars::date_string;
 pub(crate) use super::scalars::member_string;
 use super::*;
@@ -28,6 +29,9 @@ fn short(name: &str) -> String {
 /// Type accelerators are used when converting a Type to a string and
 /// synthesizing array signatures. Type.ToString() itself keeps the CLR name.
 pub(crate) fn type_text(name: &str) -> String {
+    if let Some(parameter) = reflection::parameter_name(name) {
+        return parameter.to_owned();
+    }
     let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
     let alias = match base {
         "System.Boolean" => "bool",
@@ -87,15 +91,43 @@ fn culture(name: &str) -> Value {
             part.make_ascii_uppercase();
         }
     }
-    Value::Culture(canonical.into())
+    Value::Culture(calendar::culture_info(&canonical, true))
 }
 
-fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+pub(super) fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match short(name).as_str() {
         "stringcomparison" => ("StringComparison", COMPARISON),
         "stringsplitoptions" => ("StringSplitOptions", OPTIONS),
         "text.normalizationform" | "normalizationform" => ("NormalizationForm", FORMS),
         "typecode" => ("TypeCode", CODES),
+        "dayofweek" => (
+            "DayOfWeek",
+            &[
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ],
+        ),
+        "globalization.culturetypes" => (
+            "System.Globalization.CultureTypes",
+            &[
+                "",
+                "NeutralCultures",
+                "SpecificCultures",
+                "",
+                "InstalledWin32Cultures",
+                "",
+                "",
+                "AllCultures",
+                "UserCustomCulture",
+                "NeutralCultures, UserCustomCulture",
+                "SpecificCultures, UserCustomCulture",
+            ],
+        ),
         "datetimekind" => ("DateTimeKind", &["Unspecified", "Utc", "Local"]),
         "management.automation.actionpreference" => {
             (crate::commands::ACTION_TYPE, crate::commands::ACTION_NAMES)
@@ -105,6 +137,9 @@ fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
 }
 
 pub(crate) fn enum_name(ty: &str, n: i32) -> Option<&'static str> {
+    if ty == "System.Globalization.CompareOptions" {
+        return ["None", "IgnoreCase"].get(n as usize).copied();
+    }
     if ty == "StringSplitOptions" && n == 3 {
         return Some("RemoveEmptyEntries, TrimEntries");
     }
@@ -137,28 +172,146 @@ fn enum_value(name: &str, key: &str) -> Option<Value> {
     })
 }
 
+/// Convert a script value to System.Type. Numeric operands are converted
+/// through their text, while enum values follow IConvertible.ToType.
+pub(crate) fn convert_type(frame: &Frame<'_>, value: Value, span: Span) -> Result<Value, Error> {
+    match &value {
+        Value::Type(_) | Value::Null => return Ok(value),
+        Value::AutomationNull => return Ok(Value::Null),
+        Value::String(s) => {
+            if let Ok(ty) = literal(s, span) {
+                return Ok(ty);
+            }
+        }
+        _ => {}
+    }
+    let text = diagnostic_text(frame, &value, span);
+    let source = type_name(frame, &value, span)?;
+    let (id, message) = if value.scalar_type().is_some()
+        && !matches!(value, Value::Char(_) | Value::Boolean(_))
+    {
+        (
+            "InvalidCastFromStringToType",
+            format!(
+                r#"Cannot convert the "{text}" value of type "System.String" to type "System.Type"."#
+            ),
+        )
+    } else if matches!(
+        value,
+        Value::Char(_)
+            | Value::Boolean(_)
+            | Value::DateTime(_)
+            | Value::Enum(..)
+            | Value::TypeCode(_)
+            | Value::MemberType(_)
+    ) || reflection::assignable(&source, "System.IConvertible")
+    {
+        (
+            "InvalidCastIConvertible",
+            format!(
+                r#"Cannot convert value "{text}" to type "System.Type". Error: "Invalid cast from '{source}' to 'System.Type'.""#
+            ),
+        )
+    } else {
+        (
+            "ConvertToFinalInvalidCastException",
+            format!(
+                r#"Cannot convert the "{text}" value of type "{source}" to type "System.Type"."#
+            ),
+        )
+    };
+    Err(Error::Invocation { span, id, message })
+}
+
 pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
+    let name = name.trim();
+    if let Some((base, suffix)) = name.split_once('[') {
+        let suffix: String = std::iter::once('[')
+            .chain(suffix.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let mut rest = suffix.as_str();
+        while let Some((inner, _)) = pwsh_runtime::split_array_type(rest) {
+            rest = inner;
+        }
+        if rest.is_empty()
+            && let Value::Type(element) = simple_literal(base.trim_end(), span)?
+        {
+            return Ok(Value::Type(format!("{element}{suffix}").into()));
+        }
+    }
+    simple_literal(name, span)
+}
+
+fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
     let ty = match short(name).as_str() {
         "hashtable" | "collections.hashtable" => "Collections.Hashtable".into(),
         "management.automation.language.nullstring" => {
             "Management.Automation.Language.NullString".into()
         }
         "array" => "Array".into(),
+        "enum" => "Enum".into(),
+        "uri" => "Uri".into(),
+        "typecode" => "TypeCode".into(),
+        "text.normalizationform" => "Text.NormalizationForm".into(),
         "datetime" => "DateTime".into(),
+        "timespan" => "TimeSpan".into(),
+        "dateonly" => "DateOnly".into(),
+        "timeonly" => "TimeOnly".into(),
+        "dayofweek" => "DayOfWeek".into(),
+        "globalization.culturetypes" => "Globalization.CultureTypes".into(),
+        "globalization.datetimeformatinfo" => "Globalization.DateTimeFormatInfo".into(),
+        "globalization.numberformatinfo" => "Globalization.NumberFormatInfo".into(),
+        "globalization.calendar" => "Globalization.Calendar".into(),
         "datetimekind" => "DateTimeKind".into(),
         "cultureinfo" | "globalization.cultureinfo" => "Globalization.CultureInfo".into(),
         "stringcomparison" => "StringComparison".into(),
         "management.automation.actionpreference" => "Management.Automation.ActionPreference".into(),
         "stringsplitoptions" => "StringSplitOptions".into(),
         "text.rune" => "Text.Rune".into(),
-        _ => data::type_name(name).ok_or(Error::Unsupported(span))?,
+        _ => match data::type_name(name) {
+            Some(ty) => ty,
+            None => return reflection::literal(name).ok_or(Error::Unsupported(span)),
+        },
     };
     Ok(Value::Type(format!("System.{ty}").into()))
 }
 
+pub(crate) fn static_field(
+    frame: &mut Frame<'_>,
+    name: &str,
+    key: &str,
+    span: Span,
+) -> Result<Value, Error> {
+    if key.eq_ignore_ascii_case("EmptyTypes") && short(name) == "type" {
+        return frame
+            .typed_array("Type", vec![0], Vec::new())
+            .map(Value::Object)
+            .map_err(|_| Error::Unsupported(span));
+    }
+    static_value(name, key, span)
+}
+
 pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, Error> {
+    if matches!(
+        short(name).as_str(),
+        "datetime" | "dateonly" | "timeonly" | "timespan"
+    ) {
+        return calendar::construct(&short(name), key, &[]).ok_or(Error::Unsupported(span));
+    }
     if key.eq_ignore_ascii_case("MaxValue") {
         return data::max_value(name, span);
+    }
+    if short(name) == "runtime.serialization.streamingcontextstates" {
+        if key.eq_ignore_ascii_case("All") {
+            return Ok(serialization::state(255));
+        }
+        if let Some(i) = serialization::FLAGS
+            .iter()
+            .position(|v| v.eq_ignore_ascii_case(key))
+        {
+            return Ok(serialization::state(1 << i));
+        }
     }
     if let Some(v) = enum_value(name, key) {
         return Ok(v);
@@ -183,10 +336,10 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
             })
         }
         ("cultureinfo" | "globalization.cultureinfo", "invariantculture") => {
-            Value::Culture("".into())
+            Value::Culture(pwsh_runtime::CultureInfo::new("", true, false))
         }
         ("cultureinfo" | "globalization.cultureinfo", "currentculture") => {
-            Value::Culture("en-US".into())
+            Value::Culture(pwsh_runtime::CultureInfo::new("en-US", true, true))
         }
         ("stringcomparer", _) => Value::Comparer(
             COMPARISON
@@ -220,30 +373,30 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
                 },
             ),
         },
-        ("runtime.serialization.streamingcontextstates", _) => {
-            Value::Int32(match folded.as_str() {
-                "all" => 255,
-                "crossprocess" => 1,
-                "crossmachine" => 2,
-                "file" => 4,
-                "persistence" => 8,
-                "remoting" => 16,
-                "other" => 32,
-                "clone" => 64,
-                "crossappdomain" => 128,
-                _ => return Err(Error::Unsupported(span)),
-            })
-        }
-        _ => return Err(Error::Unsupported(span)),
+        _ => return reflection::static_value(name, key).ok_or(Error::Unsupported(span)),
     };
     Ok(value)
 }
 
-pub(crate) fn cast(name: &str, value: &Value, span: Span) -> Option<Result<Value, Error>> {
+pub(crate) fn cast(
+    frame: &mut Frame<'_>,
+    name: &str,
+    value: &Value,
+    span: Span,
+) -> Option<Result<Value, Error>> {
     let result = match (short(name).as_str(), value) {
+        (ty @ ("datetime" | "timespan"), _) => {
+            return Some(calendar::cast(frame, ty, value, span));
+        }
         ("cultureinfo" | "globalization.cultureinfo", Value::String(s)) => Some(culture(s)),
         ("text.rune", _) => rune(value).map(Value::Rune),
-        ("type", Value::String(s)) => return Some(literal(s, span)),
+        (
+            "reflection.bindingflags"
+            | "reflection.membertypes"
+            | "reflection.callingconventions"
+            | "reflection.typeattributes",
+            Value::String(s),
+        ) => reflection::static_value(name, s),
         ("management.automation.actionpreference", _) => {
             return Some(crate::commands::cast_action(value, span));
         }
@@ -275,6 +428,17 @@ pub(crate) fn construct(
     args: &[Value],
     span: Span,
 ) -> Result<Value, Error> {
+    construct_with_capture(frame, name, key, args, span, |_, _, _| None)
+}
+
+pub(crate) fn construct_with_capture(
+    frame: &mut Frame<'_>,
+    name: &str,
+    key: &str,
+    args: &[Value],
+    span: Span,
+    capture: impl FnOnce(&mut Frame<'_>, usize, &Value) -> Option<Handle>,
+) -> Result<Value, Error> {
     let new = key.eq_ignore_ascii_case("new");
     let missing = || Error::Invocation {
         span,
@@ -288,7 +452,27 @@ pub(crate) fn construct(
         ("cultureinfo" | "globalization.cultureinfo", [Value::String(s)])
             if new || key.eq_ignore_ascii_case("GetCultureInfo") =>
         {
-            Ok(culture(s))
+            if new {
+                Ok(culture(s))
+            } else {
+                let Value::Culture(c) = culture(s) else {
+                    unreachable!()
+                };
+                Ok(Value::Culture(frame.cached_culture(&c)))
+            }
+        }
+        (
+            "cultureinfo" | "globalization.cultureinfo",
+            [Value::String(s), Value::Boolean(overrides)],
+        ) if new => Ok(Value::Culture(calendar::culture_info(s, *overrides))),
+        (ty @ ("datetime" | "timeonly" | "dateonly" | "timespan"), _) => {
+            calendar::construct(ty, key, args).ok_or_else(|| {
+                if new && ty == "datetime" {
+                    calendar::constructor_error(args, span)
+                } else {
+                    missing()
+                }
+            })
         }
         ("text.rune", [v]) if new => rune(v).map(Value::Rune).ok_or_else(missing),
         ("text.rune", [Value::Char(a), Value::Char(b)]) if new => char::decode_utf16([*a, *b])
@@ -297,10 +481,39 @@ pub(crate) fn construct(
             .filter(|c| c.len_utf16() == 2)
             .map(Value::Rune)
             .ok_or_else(missing),
-        ("runtime.serialization.streamingcontext", [v]) if new => data::integer(v)
-            .and_then(|n| i32::try_from(n).ok())
-            .map(Value::StreamingContext)
-            .ok_or_else(missing),
+        ("runtime.serialization.streamingcontext", [v, rest @ ..]) if new && rest.len() <= 1 => {
+            let state = match v {
+                Value::Enum(serialization::STATES, state) => *state,
+                _ => data::integer(v)
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(missing)?,
+            };
+            let Some(payload) = rest.first() else {
+                return Ok(Value::StreamingContext(state));
+            };
+            // Handles and reference-counted values already carry identity.
+            // Preserve a variable's current box for inline value types.
+            let cell = match payload {
+                Value::Object(_)
+                | Value::Null
+                | Value::String(_)
+                | Value::Utf16(_)
+                | Value::Type(_)
+                | Value::Culture(_)
+                | Value::CultureComponent(_)
+                | Value::Metadata(_)
+                | Value::Comparer(_)
+                | Value::NullString
+                | Value::AutomationNull => None,
+                _ => capture(frame, 1, payload),
+            };
+            match cell {
+                Some(h) => frame.streaming_context_from_cell(state, h),
+                None => frame.streaming_context(state, payload.clone()),
+            }
+            .map(Value::Object)
+            .map_err(|_| missing())
+        }
         ("runtime.serialization.formatterconverter", []) if new => {
             Ok(Value::Object(frame.formatter_converter()))
         }

@@ -1,10 +1,13 @@
 //! String overloads use UTF-16 indices, including positions in surrogate pairs.
 //! Delay conversion back to a Rust string until a method returns a string.
 mod comparison;
+mod enumeration;
 mod split;
 pub(super) use comparison::compare_collection_strings;
 pub(crate) use comparison::compare_strings;
 
+use super::binding::Param;
+use super::binding::{self};
 use super::invoke::conversion_error;
 use super::invoke::count_error;
 use super::invoke::property_error;
@@ -22,6 +25,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 struct Call<'a> {
     text: &'a [u16],
+    overload: &'a binding::Overload,
     method: &'a str,
     args: &'a [Value],
     span: Span,
@@ -29,37 +33,16 @@ struct Call<'a> {
     bound: Option<usize>,
 }
 
-pub(super) fn invoke(
-    frame: &mut Frame<'_>,
-    text: &str,
-    method: &str,
-    args: &[Value],
-    span: Span,
-    exception: &dyn Fn(&'static str, String) -> Error,
-    bound: Option<usize>,
-) -> Result<Output> {
-    invoke_utf16(
-        frame,
-        &text.encode_utf16().collect::<Vec<_>>(),
-        method,
-        args,
-        span,
-        exception,
-        bound,
-    )
-}
-
 pub(super) fn invoke_utf16(
     frame: &mut Frame<'_>,
     text: &[u16],
-    method: &str,
-    args: &[Value],
-    span: Span,
-    exception: &dyn Fn(&'static str, String) -> Error,
+    site: &binding::Call<'_>,
     bound: Option<usize>,
 ) -> Result<Output> {
+    let (method, args, span, exception) = (site.method.name, site.args, site.span, site.exception);
     let call = Call {
         text,
+        overload: site.overload,
         method,
         args,
         span,
@@ -71,7 +54,22 @@ pub(super) fn invoke_utf16(
         return Ok(None);
     }
     let value = match method {
-        "Clone" | "ToString" if matches!(args, [] | [Value::Null] | [Value::Culture(_)]) => {
+        "Clone" | "ToString" => {
+            if let [provider] = args
+                && !super::buffers::format_provider(provider)
+            {
+                let text = super::diagnostic_text(frame, provider, span);
+                let source = super::type_name(frame, provider, span)?;
+                return Err(call.invalid_argument(
+                    0,
+                    "provider",
+                    "System.IFormatProvider",
+                    &text,
+                    &format!(
+                        r#". Error: "Invalid cast from '{source}' to 'System.IFormatProvider'.""#
+                    ),
+                ));
+            }
             from_units(text, span)?
         }
         "CompareTo" | "Equals" | "GetHashCode" | "StartsWith" | "EndsWith" | "Contains"
@@ -80,7 +78,7 @@ pub(super) fn invoke_utf16(
         }
         "ToUpper" | "ToLower" | "ToUpperInvariant" | "ToLowerInvariant" | "ToUpperOrdinal"
         | "ToLowerOrdinal" => call.case()?,
-        "Normalize" | "IsNormalized" => call.normalize()?,
+        "Normalize" | "IsNormalized" => call.normalize(frame)?,
         "Trim" | "TrimStart" | "TrimEnd" => call.trim(frame)?,
         "Split" => call.split(frame)?,
         "ReplaceLineEndings" => call.replace_lines(frame)?,
@@ -102,18 +100,6 @@ pub(super) fn invoke_utf16(
 }
 
 impl Call<'_> {
-    fn ambiguous(&self) -> Error {
-        Error::Invocation {
-            span: self.span,
-            id: "MethodCountCouldNotFindBest",
-            message: format!(
-                r#"Multiple ambiguous overloads found for "{}" and the argument count: "{}"."#,
-                self.method,
-                self.args.len()
-            ),
-        }
-    }
-
     fn no_overload(&self) -> Error {
         Error::Invocation {
             span: self.span,
@@ -275,81 +261,47 @@ impl Call<'_> {
         }
     }
 
-    // Overload selection distinguishes a strongly typed enum from a string
-    // naming one of its values. Convert strings only after choosing the overload.
-    fn enumeration(&self, i: usize, ty: &str) -> Result<i32> {
-        let (param, full, names, values): (_, _, &[&str], &[i32]) = match ty {
-            "StringComparison" => (
-                "comparisonType",
-                "System.StringComparison",
-                &[
-                    "CurrentCulture",
-                    "CurrentCultureIgnoreCase",
-                    "InvariantCulture",
-                    "InvariantCultureIgnoreCase",
-                    "Ordinal",
-                    "OrdinalIgnoreCase",
-                ],
-                &[0, 1, 2, 3, 4, 5],
-            ),
-            "StringSplitOptions" => (
-                "options",
-                "System.StringSplitOptions",
-                &["None", "RemoveEmptyEntries", "TrimEntries"],
-                &[0, 1, 2],
-            ),
-            "NormalizationForm" => (
-                "normalizationForm",
-                "System.Text.NormalizationForm",
-                &["FormC", "FormD", "FormKC", "FormKD"],
-                &[1, 2, 5, 6],
-            ),
-            _ => return Err(self.no_overload()),
-        };
-        let v = &self.args[i];
-        if let Value::Enum(kind, n) = v
-            && *kind == ty
+    fn rune(&self, frame: &Frame<'_>, i: usize, param: &str) -> Result<char> {
+        let value = &self.args[i];
+        let parameter = self.parameter(i, param);
+        // PowerShell can construct a value type from a property bag. Rune's
+        // fields are read-only, so only an empty dictionary can initialize it.
+        if let Value::Object(h) = value
+            && let Ok(Object::Dictionary(map)) = frame.inspect(*h)
         {
-            return Ok(*n);
-        }
-        let text = data::scalar_string(v).ok_or_else(|| self.no_overload())?;
-        let err = |reason: &str| self.invalid_argument(i, param, full, &text, reason);
-        if matches!(v, Value::Null) {
-            return Err(self.no_overload());
-        }
-        if matches!(v, Value::Boolean(_)) {
-            return Err(err(&format!(
-                r#". Error: "Invalid cast from 'System.Boolean' to '{full}'.""#
-            )));
-        }
-        let mut value = 0;
-        for token in text.split(',').map(str::trim) {
-            if let Some(pos) = names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(token))
+            let Some((key, _)) = map.entries().next() else {
+                return Ok(char::default());
+            };
+            let key = super::diagnostic_text(frame, key, self.span);
+            let name = super::type_name(frame, value, self.span)?;
+            let method = self.method;
+            let detail = if super::auxiliary::property(
+                &Value::Rune(char::default()),
+                &super::identifier(&key),
+            )
+            .is_some()
             {
-                value |= values[pos];
-            } else if let Ok(n) = token.parse::<i32>() {
-                value |= n;
+                format!(r#""{key}" is a ReadOnly property."#)
             } else {
-                return Err(err(&format!(
-                    ". Error: \"Unable to match the identifier name {token} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}\"",
-                    names.join(", ")
-                )));
-            }
+                format!(
+                    "The property '{key}' was not found for the 'System.Text.Rune' object. There is no settable property available."
+                )
+            };
+            return Err(Error::Invocation {
+                span: self.span,
+                id: "MethodArgumentConversionInvalidCastArgument",
+                message: format!(
+                    r#"Cannot convert argument "{parameter}", with value: "{name}", for "{method}" to type "System.Text.Rune": "Cannot create object of type "System.Text.Rune". {detail}""#
+                ),
+            });
         }
-        if values.contains(&value) || (ty == "StringSplitOptions" && value == 3) {
-            return Ok(value);
-        }
-        Err(err(&format!(
-            r#" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}"."#,
-            names.join(",")
-        )))
+        super::auxiliary::rune_argument(value, self.method, self.span, &parameter, self.args.len())
     }
 
     fn culture(&self, i: usize) -> Result<String> {
         let name = match self.args.get(i) {
-            Some(Value::String(s) | Value::Culture(s)) => s.to_string(),
+            Some(Value::String(s)) => s.to_string(),
+            Some(Value::Culture(s)) => s.to_string(),
             None | Some(Value::Null) => "en-US".to_owned(),
             Some(v) => data::scalar_string(v).ok_or_else(|| self.no_overload())?,
         };
@@ -408,11 +360,11 @@ impl Call<'_> {
         from_units(&units, self.span)
     }
 
-    fn normalize(&self) -> Result<Value> {
+    fn normalize(&self, frame: &Frame<'_>) -> Result<Value> {
         let form = if self.args.is_empty() {
             1
         } else {
-            self.enumeration(0, "NormalizationForm")?
+            self.enumeration(frame, 0, "NormalizationForm")?
         };
         let text = String::from_utf16(self.text).map_err(|_| {
             let param = if self.method == "Normalize" {

@@ -64,7 +64,7 @@ pub(super) fn convert(
         (_, [provider]) => (&call.method[2..], provider),
         _ => return Err(call.count_error(args.len())),
     };
-    let culture = Culture::provider(provider).ok_or_else(|| {
+    let culture = Culture::for_provider(provider, to == "DateTime", 'N').ok_or_else(|| {
         wrong_type(
             frame,
             provider,
@@ -74,9 +74,15 @@ pub(super) fn convert(
             "provider",
         )
     })?;
-    let from = receiver.scalar_type().unwrap_or("Enum");
+    let from = if matches!(receiver, Value::DateTime(_)) {
+        "DateTime"
+    } else {
+        receiver.scalar_type().unwrap_or("Enum")
+    };
     if to == "Object"
         || from == to
+        || (matches!(receiver, Value::Enum(..) | Value::TypeCode(_))
+            && type_name(frame, receiver, call.span)? == format!("System.{to}"))
         || (member(receiver).is_some()
             && matches!(to, "Management.Automation.PSMemberTypes" | "Enum"))
     {
@@ -124,6 +130,7 @@ pub(super) fn convert(
     if matches!(
         (from, to),
         (_, "DateTime")
+            | ("DateTime", _)
             | ("Boolean" | "Single" | "Double" | "Decimal", "Char")
             | ("Char", "Boolean" | "Single" | "Double" | "Decimal")
     ) {
@@ -133,6 +140,8 @@ pub(super) fn convert(
         ));
     }
     let source = match receiver {
+        Value::Enum(_, bits) => Value::Int32(*bits),
+        Value::TypeCode(code) => Value::Int32(i32::from(*code)),
         _ if let Some(bits) = member(receiver) => Value::Int32(bits),
         _ => receiver.clone(),
     };
@@ -189,23 +198,21 @@ fn parse_string(
             let iso = text.as_bytes().get(4) == Some(&b'-')
                 && matches!(text.as_bytes().get(10), Some(b'T' | b't'));
             let (wall_time, offset) = split_zone(text, iso).ok_or_else(invalid_date)?;
-            let ticks = date_ticks(wall_time, culture, iso).ok_or_else(invalid_date)?;
-            let (ticks, kind) = match offset {
-                None => (ticks, DateTimeKind::Unspecified),
+            let ticks = date_ticks(frame, wall_time, culture, iso).ok_or_else(invalid_date)?;
+            let local = match offset {
+                None => DateTime::new(ticks, DateTimeKind::Unspecified),
                 Some(seconds) if seconds.abs() > 14 * 3600 => {
                     return Err(error(format!(
                         "The time zone offset of string '{original}' must be within plus or minus 14 hours."
                     )));
                 }
-                Some(seconds) => (ticks - seconds * 10_000_000, DateTimeKind::Local),
+                Some(seconds) => frame.time_zone().local_date(ticks - seconds * 10_000_000),
             };
-            return DateTime::new(ticks, kind)
-                .map(Value::DateTime)
-                .ok_or_else(|| {
-                    error(format!(
-                        "The DateTime represented by the string '{original}' is out of range."
-                    ))
-                });
+            return local.map(Value::DateTime).ok_or_else(|| {
+                error(format!(
+                    "The DateTime represented by the string '{original}' is out of range."
+                ))
+            });
         }
         _ => {}
     }
@@ -341,7 +348,7 @@ fn split_zone(text: &str, iso: bool) -> Option<(&str, Option<i64>)> {
 
 // Round the input to 100 ns ticks before applying the zone. ISO
 // date-times use Gregorian dates regardless of the supplied provider.
-fn date_ticks(text: &str, culture: &Culture, iso: bool) -> Option<i64> {
+fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Option<i64> {
     let invariant = Culture::lookup("", 'N')?;
     let culture = if iso { &invariant } else { culture };
     let text = text
@@ -390,10 +397,25 @@ fn date_ticks(text: &str, culture: &Culture, iso: bool) -> Option<i64> {
     } else {
         month_num(second).map(|month| (month, first))
     };
+    // Only consult the host clock when a date component was omitted.
+    let implicit_year;
+    let today = || -> Option<String> {
+        let (y, _, _) = culture.calendar.components(frame.local_day()?)?;
+        Some(format!("{y:04}"))
+    };
     let clock_text;
     let (y, month, d, time, trailing_day) = if let Some((month, a)) = named {
-        let b = words.next()?;
-        let (day, year) = if a.len() == 4 { (b, a) } else { (a, b) };
+        let (day, year) = match words.peek() {
+            Some(b) if !b.contains(':') => {
+                let b = words.next()?;
+                if a.len() == 4 { (b, a) } else { (a, b) }
+            }
+            _ if a.len() == 4 => ("1", a),
+            _ => {
+                implicit_year = today()?;
+                (a, implicit_year.as_str())
+            }
+        };
         let trailing_day = words.peek().and_then(|token| culture.parse_weekday(token));
         if trailing_day.is_some() {
             words.next();
@@ -406,33 +428,48 @@ fn date_ticks(text: &str, culture: &Culture, iso: bool) -> Option<i64> {
             clock_text.as_str(),
             trailing_day,
         )
+    } else if !iso && first.contains(':') {
+        ("", 0, "", text, None)
     } else {
         let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, ""));
         let mut fields = date
             .trim_end_matches('.')
             .split(['-', '/', '.'])
             .map(|s| s.trim_matches(['\u{200e}', '\u{200f}']));
-        let (a, b, c) = (fields.next()?, fields.next()?, fields.next()?);
+        let (a, b, c) = (fields.next()?, fields.next()?, fields.next());
         if fields.next().is_some() {
             return None;
         }
         let order = culture.date[0];
         let year_first = order.find('y') < order.find('M') && order.find('y') < order.find('d');
-        let (y, m, d) = if a.len() == 4 || year_first {
-            (a, b, c)
-        } else if culture.month_first() {
-            (c, a, b)
-        } else {
-            (c, b, a)
+        let (y, m, d) = match c {
+            Some(c) if a.len() == 4 || year_first => (a, b, c),
+            Some(c) if culture.month_first() => (c, a, b),
+            Some(c) => (c, b, a),
+            None if iso => return None,
+            None if a.len() == 4 => (a, b, "1"),
+            None if b.len() == 4 => (b, a, "1"),
+            None => {
+                implicit_year = today()?;
+                if culture.month_first() {
+                    (implicit_year.as_str(), a, b)
+                } else {
+                    (implicit_year.as_str(), b, a)
+                }
+            }
         };
         (y, m.parse().ok()?, d, time, None)
     };
-    let mut year: i64 = y.parse().ok()?;
-    if y.len() <= 2 {
-        let max = culture.two_digit_max;
-        year = max - (max - year).rem_euclid(100);
-    }
-    let days = culture.calendar.day_number(year, month, d.parse().ok()?)?;
+    let days = if y.is_empty() && d.is_empty() && month == 0 {
+        frame.local_day()?
+    } else {
+        let mut year: i64 = y.parse().ok()?;
+        if y.len() <= 2 {
+            let max = culture.two_digit_max;
+            year = max - (max - year).rem_euclid(100);
+        }
+        culture.calendar.day_number(year, month, d.parse().ok()?)?
+    };
     if weekday
         .into_iter()
         .chain(trailing_day)

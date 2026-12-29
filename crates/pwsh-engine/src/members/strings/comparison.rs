@@ -252,7 +252,7 @@ impl Call<'_> {
         let trailing = &self.args[at..];
         Ok(match trailing {
             [] => Mode::new(default, None),
-            [_] => Mode::new(self.enumeration(at, "StringComparison")?, None),
+            [_] => Mode::new(self.enumeration(frame, at, "StringComparison")?, None),
             [_, _] => Mode::new(
                 i32::from(self.boolean(frame, at)?),
                 Some(&self.culture(at + 1)?),
@@ -299,14 +299,10 @@ impl Call<'_> {
             _ => {}
         }
         let any = self.method.ends_with("Any");
-        let character = !matches!(
-            self.args[0],
-            Value::String(_) | Value::Utf16(_) | Value::Object(_) | Value::NullString
-        ) && !(self.args.len() == 3
-            && matches!(self.method, "StartsWith" | "EndsWith"));
-        if character && !any && matches!(self.args[0], Value::Boolean(_)) {
-            return Err(self.ambiguous());
-        }
+        let character = matches!(
+            self.overload.params.first(),
+            Some(Param::Char | Param::Rune)
+        );
         // Parameter conversion precedes the method's null check.
         let query = |frame: &mut Frame<'_>| {
             if self.args[0] == Value::NullString && !any {
@@ -316,7 +312,12 @@ impl Call<'_> {
                     return Err(self.null_argument("anyOf"));
                 }
                 self.char_array(frame, 0, "anyOf")
-            } else if character && !matches!(self.args[0], Value::Rune(_)) {
+            } else if self.overload.params.first() == Some(&Param::Rune) {
+                Ok(self
+                    .rune(frame, 0, "value")?
+                    .encode_utf16(&mut [0; 2])
+                    .to_vec())
+            } else if character {
                 Ok(vec![self.unit(&self.args[0], 0, "value")?])
             } else {
                 self.string_arg(frame, 0)
@@ -337,10 +338,7 @@ impl Call<'_> {
             }));
         }
         let reverse = self.method.starts_with("Last");
-        let has_mode = !any
-            && (self.args.len() == 4
-                || matches!(self.args.last(), Some(Value::Enum("StringComparison", _)))
-                    && self.args.len() > 1);
+        let has_mode = self.overload.params.last() == Some(&Param::StringComparison);
         let params = self.args.len() - usize::from(has_mode);
         let start = if params >= 2 {
             self.int(1, "startIndex")?
@@ -410,32 +408,17 @@ impl Call<'_> {
     }
 
     fn replace(&self, frame: &mut Frame<'_>, text: &[u16]) -> Result<Value> {
-        fn char_overload(old: &Value, new: &Value) -> bool {
-            match (old, new) {
-                (Value::Char(_) | Value::Null | Value::Boolean(_), _)
-                | (Value::NullString, Value::Char(_)) => true,
-                (
-                    Value::String(_)
-                    | Value::Utf16(_)
-                    | Value::NullString
-                    | Value::Rune(_)
-                    | Value::Object(_),
-                    _,
-                )
-                | (_, Value::String(_) | Value::Utf16(_) | Value::NullString | Value::Object(_)) => {
-                    false
-                }
-                _ => true,
-            }
-        }
-
         let mode = self.mode(frame, 2, 4)?;
         let (old, new) = match self.args {
-            [Value::Rune(a), Value::Rune(b)] => (
-                a.encode_utf16(&mut [0; 2]).to_vec(),
-                b.encode_utf16(&mut [0; 2]).to_vec(),
+            [_, _] if self.overload.params == [Param::Rune, Param::Rune] => (
+                self.rune(frame, 0, "oldRune")?
+                    .encode_utf16(&mut [0; 2])
+                    .to_vec(),
+                self.rune(frame, 1, "newRune")?
+                    .encode_utf16(&mut [0; 2])
+                    .to_vec(),
             ),
-            [a, b] if char_overload(a, b) => (
+            [a, b] if self.overload.params == [Param::Char, Param::Char] => (
                 vec![self.unit(a, 0, "oldChar")?],
                 vec![self.unit(b, 1, "newChar")?],
             ),

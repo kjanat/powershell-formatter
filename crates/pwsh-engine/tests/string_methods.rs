@@ -820,3 +820,89 @@ fn pipeline_consumers_use_their_own_separator_while_a_producer_is_suspended() {
         [text("-a|b"), text("-a|b"), text("a|b")]
     );
 }
+
+#[test]
+fn string_members_honor_cast_constraints_and_variadic_element_types() {
+    assert_eq!(
+        events(
+            r#"
+        $c = [char]'a'
+        'ab'.Replace('ab',[char]'c')
+        'ab'.Replace.Invoke('ab',[char]'c')
+        'ab'.Replace('ab',$c)
+        'ab'.Split([char]'a',$null).Length
+        'ab'.Split($c,$null).Length
+        'ab'.Split.Invoke([char]'a',$null).Length
+        'aen-USb'.Split([cultureinfo]'en-US')
+        'abc'.Trim([int[]](97,99))
+        'abc'.Trim('a',[Text.Rune]::new(98))
+        'abc'.Trim('a','xy')
+        'abc'.Replace([Text.Rune]::new(97),128512)
+        'abc'.Replace([Text.Rune]::new(97),-1)
+        'abc'.ToString([cultureinfo]::InvariantCulture.NumberFormat)
+        'abc'.ToString($true)
+        'abcdef'.Substring([StringComparison]::Ordinal)
+        "#
+        ),
+        [
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("c"),
+            text("a"),
+            number(0),
+            number(2),
+            number(2),
+            text("a"),
+            text("b"),
+            text("b"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("😀bc"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("abc"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("ef")
+        ]
+    )
+}
+
+#[test]
+fn comparison_modes_convert_collections_names_and_underlying_enum_values() {
+    assert_eq!(
+        events(
+            r#"
+        'ABC'.Equals('abc',[int[]](1,4))
+        'ABC'.Equals('abc',[int[]](2,4))
+        'ABC'.Equals('abc',[char[]]'1')
+        'ABC'.Equals('abc','OrdinalI')
+        'ABC'.Equals('abc','Ord')
+        'ABC'.Equals('abc','1,2')
+        'ABC'.Equals('abc',[StringSplitOptions]::RemoveEmptyEntries)
+        'ABC'.Equals('abc',[StringSplitOptions]::TrimEntries)
+        'ABC'.Equals('abc',@{value__=1})
+        'ABC'.Equals('abc',@{value__=8})
+        'ABC'.Equals('abc',@{unknown=0})
+        'ABC'.Equals('abc',[Text.Rune]::new(1))
+        'ABC'.Trim(@{})
+        'ABC'.Trim(@{Value=97})
+        'ABC'.IndexOf([char[]]'B')
+    "#
+        ),
+        [
+            boolean(true),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            boolean(true),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            Err("ArgumentException"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodCountCouldNotFindBest"),
+            text("ABC"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            number(1)
+        ]
+    );
+}

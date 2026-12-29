@@ -206,9 +206,15 @@ fn identifier(text: &str) -> String {
     text.chars().map(ordinal_uppercase).collect()
 }
 
+// $_ and $PSItem name one variable, including in parameter lists and [ref] cells.
+fn variable_key(name: &str) -> String {
+    let key = identifier(name);
+    if key == "PSITEM" { "_".into() } else { key }
+}
+
 fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
     let path = variable(ast, id)?;
-    let key = identifier(path);
+    let key = variable_key(path);
     if matches!(key.as_str(), "TRUE" | "FALSE") || (parameter && key == "NULL") {
         return Err(Error::VariableNotWritable(BindingError {
             span: ast.span(id),
@@ -363,23 +369,22 @@ fn store(
                 if key.eq_ignore_ascii_case("Value")
                     && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
             {
-                // A reference to a live variable still writes that variable.
-                // A standalone reference or one that outlived its scope
-                // instead stores the original object.
-                let value = if matches!(value, Value::Object(v) if matches!(frame.inspect(v), Ok(Object::Entry(_))))
-                    && scopes
-                        .iter()
-                        .any(|scope| scope.references.borrow().values().any(|&cell| cell == h))
-                {
-                    frame
-                        .copy_entry(value.clone())
-                        .map_err(|_| Error::InvalidArgumentHandle)?
-                } else {
-                    value.clone()
-                };
                 frame
-                    .set_reference(h, value)
+                    .set_reference(h, value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
+            }
+            Target::Member(Value::Object(h), key, span)
+                if matches!(frame.inspect(h), Ok(Object::SerializationInfo(_)))
+                    && (key.eq_ignore_ascii_case("AssemblyName")
+                        || key.eq_ignore_ascii_case("FullTypeName")) =>
+            {
+                members::invoke(
+                    frame,
+                    Value::Object(h),
+                    &format!("set_{key}"),
+                    std::slice::from_ref(&value),
+                    span,
+                )?;
             }
             Target::Member(Value::Object(h), key, span)
                 if matches!(frame.inspect(h), Ok(Object::Dictionary(_))) =>
@@ -453,14 +458,13 @@ fn store(
                 let value = frame
                     .copy_entry(value.clone())
                     .map_err(|_| Error::InvalidArgumentHandle)?;
-                if matches!(key.as_str(), "_" | "PSITEM") {
+                if key == "_" {
                     let owner = scopes
                         .last()
                         .unwrap()
                         .item_owner
                         .unwrap_or(scopes.len() - 1);
-                    set_variable(&mut scopes[owner], frame, "_".into(), value.clone());
-                    set_variable(&mut scopes[owner], frame, "PSITEM".into(), value);
+                    set_variable(&mut scopes[owner], frame, key, value);
                 } else if key != "NULL" {
                     let owner = scopes.last().unwrap().shared.unwrap_or(scopes.len() - 1);
                     let value = if owner == 0 {
@@ -591,9 +595,9 @@ fn set_variable(scope: &mut Scope<'_>, frame: &mut Frame<'_>, key: String, value
 fn lookup<'a>(scopes: &'a [Scope<'_>], frame: &'a Frame<'_>, key: &str) -> Option<&'a Value> {
     ancestors(scopes).find_map(|s| {
         if let Some(h) = s.references.borrow().get(key)
-            && let Ok(Object::Reference(v)) = frame.inspect(*h)
+            && let Ok(value) = frame.reference_value(*h)
         {
-            return Some(&v.value);
+            return Some(value);
         }
         s.variables.get(key)
     })
@@ -724,7 +728,12 @@ fn output(
         Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Array(_))) => {
             Stream::Array(h, 0)
         }
-        Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Enumerator(_))) => {
+        Some(Value::Object(h))
+            if matches!(
+                frame.inspect(h),
+                Ok(Object::Enumerator(_) | Object::FieldCursor(_))
+            ) =>
+        {
             Stream::Cursor(h, ast.span(id))
         }
         Some(value @ Value::Object(h))
@@ -1018,8 +1027,7 @@ pub fn execute(
                     let mut consumer = block(ast, script, tail)?;
                     consumer.caller = Some(owner);
                     consumer.shared = Some(scopes[owner].shared.unwrap_or(owner));
-                    consumer.variables.insert("_".into(), value.clone());
-                    consumer.variables.insert("PSITEM".into(), value);
+                    consumer.variables.insert("_".into(), value);
                     scopes.push(consumer);
                 }
                 None => {
@@ -1096,8 +1104,7 @@ pub fn execute(
                     if top != 0 {
                         scope.process = None;
                     }
-                    set_variable(scope, &mut frame, "_".into(), value.clone());
-                    set_variable(scope, &mut frame, "PSITEM".into(), value);
+                    set_variable(scope, &mut frame, "_".into(), value);
                 }
                 scopes.push(consumer);
                 continue;

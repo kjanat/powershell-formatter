@@ -7,6 +7,7 @@ use pwsh_runtime::Object;
 use pwsh_runtime::Order;
 use pwsh_runtime::Session;
 use pwsh_runtime::Value;
+use pwsh_runtime::VariableKind;
 use pwsh_runtime::ViewKind;
 
 fn bind(frame: &mut Frame<'_>, receiver: Handle, name: &'static str) -> Result<Handle, Error> {
@@ -108,4 +109,30 @@ fn adapted_state_rejects_mismatched_and_stale_edges() {
         frame.reference(Value::Object(cell)),
         Err(Error::StaleHandle)
     );
+}
+
+#[test]
+fn reference_aliases_trace_the_cell_and_reclaim_cycles() {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let cell = frame.reference(Value::Int32(1)).unwrap();
+    let first = frame
+        .capture_reference(cell, VariableKind::Local, "First".into())
+        .unwrap();
+    let next = frame
+        .capture_reference(first, VariableKind::Local, "Next".into())
+        .unwrap();
+    frame.set_reference(next, Value::Object(next)).unwrap();
+    frame.collect(&[Value::Object(first)]).unwrap();
+    assert_eq!(frame.live_objects(), 3);
+    assert_eq!(frame.reference_value(first), Ok(&Value::Object(next)));
+    frame.collect(&[Value::Object(next)]).unwrap();
+    assert_eq!(frame.live_objects(), 2);
+    assert_eq!(frame.reference_value(first), Err(Error::StaleHandle));
+    assert_eq!(
+        frame.capture_reference(first, VariableKind::Local, "Expired".into()),
+        Err(Error::StaleHandle)
+    );
+    frame.collect(&[]).unwrap();
+    assert_eq!(frame.live_objects(), 0);
 }

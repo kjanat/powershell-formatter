@@ -184,3 +184,21 @@ fn named_blocks_share_the_item_but_pipeline_stages_restore_it() {
         ]
     );
 }
+
+#[test]
+fn parameter_aliases_share_a_local_cell_and_shadow_the_pipeline() {
+    assert_eq!(
+        outputs(
+            r#"
+        function F($PSItem) { $_ }
+        function G($_) { $PSItem }
+        function Change($pSiTeM) { $cell=[ref]$_; $cell.Value=31; $PSItem; $_=32; $cell.Value }
+        F 42
+        G 58
+        7,8 | ForEach-Object { F 11; G 22; Change 30; $_; $PSItem }
+    "#,
+            &[]
+        ),
+        [42, 58, 11, 22, 31, 32, 7, 7, 11, 22, 31, 32, 8, 8].map(Value::Int32)
+    );
+}

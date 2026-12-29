@@ -13,6 +13,9 @@ publish                = false
 harness = false
 name    = "values"
 
+[dependencies]
+hashbrown.workspace = true
+
 [dev-dependencies]
 divan.workspace = true
 

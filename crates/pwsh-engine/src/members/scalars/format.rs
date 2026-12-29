@@ -2,7 +2,7 @@ use super::*;
 use pwsh_runtime::ClrString;
 use std::borrow::Cow;
 mod culture;
-pub(super) use culture::Culture;
+pub(in crate::members) use culture::Culture;
 
 pub(super) fn to_string(
     frame: &mut Frame<'_>,
@@ -13,17 +13,18 @@ pub(super) fn to_string(
     let missing = || call.count_error(args.len());
     let (fmt, provider) = match args {
         [] => (None, &Value::Null),
-        [p @ (Value::Null | Value::Culture(_))] => (None, p),
+        [p @ (Value::Null | Value::Culture(_) | Value::CultureComponent(_))] => (None, p),
         // A single Char or Boolean prefers the IFormatProvider overload.
         // With two arguments the first is always the format string.
-        [p @ (Value::Char(_) | Value::Boolean(_))] => {
+        [p @ (Value::Char(_) | Value::Boolean(_))]
+        | [_, p @ (Value::Char(_) | Value::Boolean(_))] => {
             let text = match p {
                 Value::Char(c) => String::from_utf16_lossy(&[*c]),
                 _ => data::scalar_string(p).ok_or_else(missing)?,
             };
             let ty = type_name(frame, p, call.span)?;
             return Err(call.invalid_argument(
-                call.parameter(0, "provider"),
+                call.parameter(args.len()-1, "provider"),
                 &text,
                 "IFormatProvider",
                 &format!(r#"Cannot convert value "{text}" to type "System.IFormatProvider". Error: "Invalid cast from '{ty}' to 'System.IFormatProvider'.""#),
@@ -33,7 +34,10 @@ pub(super) fn to_string(
         [f, p] => (Some(f), p),
         _ => return Err(missing()),
     };
-    if !matches!(provider, Value::Culture(_) | Value::Null) {
+    if !matches!(
+        provider,
+        Value::Culture(_) | Value::CultureComponent(_) | Value::Null
+    ) {
         return Err(missing());
     }
     if let Value::Char(c) = value
@@ -55,50 +59,69 @@ pub(super) fn to_string(
         Some(v) => data::bind_string(frame, v, call.span).ok_or_else(missing)?,
     };
     if let Value::DateTime(date) = value {
-        return date::date_text(*date, &format, provider, args.len(), call);
+        return date::date_text(
+            *date,
+            &format,
+            provider,
+            args.len(),
+            call,
+            frame.time_zone(),
+        );
     }
     let culture = Culture::provider(provider).ok_or_else(missing)?;
     // Borrow ordinary formats. In a CLR format string every unpaired unit
     // before the first NUL forces custom formatting, so it must reach the
     // tokenizer unchanged. A valid UTF-16 prefix may still be a standard spec.
-    let text =
-        match &format {
-            ClrString::Null => Cow::Borrowed(""),
-            ClrString::Text(s) => Cow::Borrowed(s.as_ref()),
-            ClrString::Utf16(units) => {
-                let prefix = units.split(|&u| u == 0).next().unwrap();
-                match String::from_utf16(prefix) {
-                    Ok(s) => Cow::Owned(s),
-                    Err(_) if member(value).is_some() => return Err((call.exception)(
+    let text = match &format {
+        ClrString::Null => Cow::Borrowed(""),
+        ClrString::Text(s) => Cow::Borrowed(s.as_ref()),
+        ClrString::Utf16(units) => {
+            let prefix = units.split(|&u| u == 0).next().unwrap();
+            match String::from_utf16(prefix) {
+                Ok(s) => Cow::Owned(s),
+                Err(_)
+                    if matches!(
+                        value,
+                        Value::MemberType(_) | Value::Enum(..) | Value::TypeCode(_)
+                    ) =>
+                {
+                    return Err((call.exception)(
                         "FormatException",
                         r#"Format string can be only "G", "g", "X", "x", "F", "f", "D" or "d"."#
                             .into(),
-                    )),
-                    Err(_) => {
-                        let special = match value {
-                            Value::Double(n) => Some(*n),
-                            Value::Single(n) => Some(f64::from(*n)),
-                            _ => None,
-                        };
-                        if let Some(n) = special
-                            && !n.is_finite()
-                        {
-                            return Ok(string(if n.is_nan() {
-                                culture.nan()
-                            } else {
-                                culture.infinity(n.is_sign_negative())
-                            }));
-                        }
-                        let mut digits = Digits::new(value, true).ok_or_else(missing)?;
-                        return Ok(digits.custom(prefix.iter().copied(), &culture));
+                    ));
+                }
+                Err(_) => {
+                    let special = match value {
+                        Value::Double(n) => Some(*n),
+                        Value::Single(n) => Some(f64::from(*n)),
+                        _ => None,
+                    };
+                    if let Some(n) = special
+                        && !n.is_finite()
+                    {
+                        return Ok(string(if n.is_nan() {
+                            culture.nan()
+                        } else {
+                            culture.infinity(n.is_sign_negative())
+                        }));
                     }
+                    let mut digits = Digits::new(value, true).ok_or_else(missing)?;
+                    return Ok(digits.custom(prefix.iter().copied(), &culture));
                 }
             }
-        };
+        }
+    };
     let fmt = text.split('\0').next().unwrap();
-    if let Some(bits) = member(value) {
+    if let Some(bits) = member(value).or_else(|| match value {
+        Value::TypeCode(c) => Some(i32::from(*c)),
+        Value::Enum(_, n) => Some(*n),
+        _ => None,
+    }) {
         return Ok(string(match fmt {
-            "" | "g" | "G" | "f" | "F" => member_text(bits),
+            "" | "g" | "G" | "f" | "F" => {
+                data::scalar_string(value).unwrap_or_else(|| bits.to_string())
+            }
             "d" | "D" => bits.to_string(),
             "x" | "X" => format!("{bits:08X}"),
             _ => {
@@ -185,12 +208,8 @@ pub(super) fn to_string(
             culture.localize(&data::scalar_string(value).ok_or_else(missing)?),
         ));
     }
-    let culture = if matches!(kind, 'C' | 'P')
-        && let Value::Culture(name) = provider
-    {
-        Culture::lookup(name, kind).ok_or_else(missing)?
-    } else if matches!(kind, 'C' | 'P') {
-        Culture::lookup("en-US", kind).ok_or_else(missing)?
+    let culture = if matches!(kind, 'C' | 'P') {
+        Culture::for_provider(provider, false, kind).ok_or_else(missing)?
     } else {
         culture
     };

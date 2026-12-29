@@ -54,8 +54,8 @@ impl Call<'_> {
         let right = self.method != "TrimStart";
         let chars = match self.args {
             [] => vec![],
-            [Value::Boolean(_)] => return Err(self.ambiguous()),
-            [Value::Rune(c)] => {
+            [_] if self.overload.params == [Param::Rune] => {
+                let c = self.rune(frame, 0, "trimRune")?;
                 let mut s = self.text;
                 let mut buf = [0; 2];
                 let pattern: &[u16] = c.encode_utf16(&mut buf);
@@ -71,7 +71,7 @@ impl Call<'_> {
                 }
                 return from_units(s, self.span);
             }
-            [Value::Object(_) | Value::Utf16(_) | Value::String(_) | Value::Null] => {
+            [_] if matches!(self.overload.params, [Param::CharArray | Param::ReadChars]) => {
                 self.char_array(frame, 0, "trimChars")?
             }
             [v] => vec![self.unit(v, 0, "trimChar")?],
@@ -92,7 +92,7 @@ impl Call<'_> {
         if args.is_empty() {
             return Ok((Separators::Whitespace, count, flags));
         }
-        if args.len() > 3 || args.iter().all(|arg| matches!(arg, Value::Char(_))) {
+        if self.overload.variadic && (args.len() > 1 || matches!(args[0], Value::Char(_))) {
             let chars = args
                 .iter()
                 .enumerate()
@@ -100,33 +100,28 @@ impl Call<'_> {
                 .collect::<Result<_>>()?;
             return Ok((Separators::Chars(chars), count, flags));
         }
-        if matches!(
-            args,
-            [Value::Null, _, _] | [Value::String(_), Value::Char(_)] | [Value::Boolean(_)]
-        ) {
-            return Err(self.ambiguous());
-        }
-        // With only one argument, String[] binds to the String overload
-        // through PowerShell's normal conversion of an array to text.
-        let mut string_array = false;
-        let separator = match &args[0] {
-            Value::Null => Separators::Whitespace,
-            Value::Object(h)
-                if let Ok(Object::Array(a)) = frame.inspect(*h)
-                    && a.has_type("Char[]") =>
-            {
-                if a.is_empty() {
+        // A single String[] can bind to String through normal PowerShell
+        // text conversion. The String[] overload preserves each delimiter.
+        let separator = match (self.overload.params.first(), &args[0]) {
+            (_, Value::Null) => Separators::Whitespace,
+            (Some(Param::Rune), _) => Separators::Strings(vec![
+                self.rune(frame, 0, "separator")?
+                    .encode_utf16(&mut [0; 2])
+                    .to_vec(),
+            ]),
+            (Some(Param::Char), v) => Separators::Chars(vec![self.unit(v, 0, "separator")?]),
+            (Some(Param::CharArray | Param::ReadChars), _) => {
+                let chars = self.char_array(frame, 0, "separator")?;
+                if chars.is_empty() {
                     Separators::Whitespace
                 } else {
-                    Separators::Chars(self.char_array(frame, 0, "separator")?)
+                    Separators::Chars(chars)
                 }
             }
-            Value::Object(h)
-                if args.len() > 1
-                    && let Ok(Object::Array(a)) = frame.inspect(*h)
+            (Some(Param::StringArray), Value::Object(h))
+                if let Ok(Object::Array(a)) = frame.inspect(*h)
                     && a.has_type("String[]") =>
             {
-                string_array = true;
                 if a.is_empty() {
                     Separators::Whitespace
                 } else {
@@ -141,19 +136,15 @@ impl Call<'_> {
                     )
                 }
             }
-            Value::String(_) | Value::Utf16(_) | Value::Object(_) | Value::Rune(_) => {
-                Separators::Strings(vec![self.string_arg(frame, 0)?])
-            }
-            v => Separators::Chars(vec![self.unit(v, 0, "separator")?]),
+            (_, Value::NullString) => Separators::Strings(Vec::new()),
+            _ => Separators::Strings(vec![self.string_arg(frame, 0)?]),
         };
-        if args.len() == 2
-            && (string_array || matches!(args[1], Value::Enum("StringSplitOptions", _)))
-        {
-            flags = self.enumeration(1, "StringSplitOptions")?;
+        if args.len() == 2 && self.overload.params.get(1) == Some(&Param::StringSplitOptions) {
+            flags = self.enumeration(frame, 1, "StringSplitOptions")?;
         } else if args.len() >= 2 {
             let n = self.int(1, "count")?;
             if args.len() == 3 && args[2] != Value::Null {
-                flags = self.enumeration(2, "StringSplitOptions")?
+                flags = self.enumeration(frame, 2, "StringSplitOptions")?
             }
             count = self.nonnegative(n, "count")?;
         }

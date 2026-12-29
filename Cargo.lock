@@ -725,6 +725,7 @@ name = "pwsh-runtime"
 version = "0.2.0"
 dependencies = [
  "divan",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]

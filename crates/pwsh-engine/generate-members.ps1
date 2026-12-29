@@ -33,20 +33,23 @@ $receivers = [ordered]@{
 	Converter     = [Runtime.Serialization.FormatterConverter]::new()
 	NullString    = [System.Management.Automation.Language.NullString]::Value
 }
+# GetEnumerator exposes two additional return types on SerializationInfo.
+$info = $receivers.Serialization
+$info.AddValue('value', 1)
+$cursor = $info.GetEnumerator()
+$null = $cursor.MoveNext()
+$adapters = [ordered]@{} + $receivers
+$adapters.FieldCursor = $cursor
+$adapters.Field = $cursor.Current
 # Share entries when both name and ordered overload lists match.
 $core = ', ' + [object].Assembly.FullName
 $automation = ', ' + [psobject].Assembly.FullName
 $groups = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
-foreach ($pair in $receivers.GetEnumerator()) {
+foreach ($pair in $adapters.GetEnumerator()) {
 	$value = $pair.Value
 	$members = Get-Member -InputObject $value -Force -MemberType Method, ParameterizedProperty
 	foreach ($member in $members) {
 		$name = $member.Name
-		# Secondary return types expose their object identity, value rendering
-		# and the accessors needed to consume the result.
-		if ($pair.Key -in 'TypeCode', 'DateTime', 'Rune', 'Culture', 'Comparison', 'Options', 'Normalization', 'Comparer', 'Context', 'Converter' -and $name -notin 'ToString', 'GetType', 'Equals', 'GetHashCode') { continue }
-		if ($pair.Key -eq 'Serialization' -and $name -notin 'GetInt32', 'GetSingle', 'GetBoolean', 'GetValue', 'get_MemberCount', 'get_ObjectType', 'GetType', 'ToString', 'Equals', 'GetHashCode') { continue }
-		if ($pair.Key -eq 'Type' -and $name -notin 'Equals', 'GetType', 'ToString') { continue }
 		$full = $value.$name.GetType().FullName.Replace($core, '@C').Replace($automation, '@P')
 		$signatures = $value.$name.OverloadDefinitions
 		$key = $name.ToUpperInvariant() + ':' + ($signatures -join '|') + ':' + $full
@@ -62,22 +65,76 @@ foreach ($pair in $receivers.GetEnumerator()) {
 	}
 }
 
-# Decode the adapter's display syntax once, at regeneration time. Keep
-# disjoint overloads separate and leave parameter arrays open-ended.
-function Get-ArgumentRange([string] $signature) {
+# Decode display syntax at generation time. The runtime binds typed
+# parameters and keeps the original signature solely for introspection.
+function Get-Operation([string] $name) {
+	$name -creplace '^get_', 'Read' -creplace '^set_', 'Write'
+}
+function Get-Overload([string] $signature) {
 	if ($signature -notmatch '\(([^)]*)\)') { throw "Missing parameter list in $signature" }
-	$minimum = 0
-	$maximum = 0
-	foreach ($parameter in ($Matches[1] -split ', ')) {
-		if (!$parameter) { continue }
-		if ($parameter.StartsWith('Params ', [StringComparison]::Ordinal)) {
-			return "super::Arity::AtLeast($minimum)"
+	$required = 0
+	$variadic = 'false'
+	$parameters = foreach ($part in ($Matches[1] -split ', ')) {
+		if (!$part) { continue }
+		if ($variadic -eq 'true') { throw "Argument after ParamArray in $signature" }
+		$param = $part
+		if ($param.StartsWith('Params ', [StringComparison]::Ordinal)) {
+			$variadic = 'true'
+			$param = $param.Substring(7)
 		}
-		if (!$parameter.Contains(' = ')) { $minimum++ }
-		$maximum++
+		elseif (!$param.Contains(' = ')) { $required++ }
+		$byRef = $param.StartsWith('[ref] ', [StringComparison]::Ordinal)
+		if ($byRef) { $param = $param.Substring(6) }
+		$typeName = ($param -split ' ')[0]
+		$kind = switch -CaseSensitive ($typeName) {
+			'System.Span[byte]' { 'ByteSpan' }
+			'System.Span[char]' { 'CharSpan' }
+			'System.ReadOnlySpan[char]' { 'ReadChars' }
+			'System.TypeCode' { 'TypeCode' }
+			'System.Object' { 'Object' }
+			'System.Object[]' { 'ObjectArray' }
+			'System.Enum' { 'Enum' }
+			'cultureinfo' { 'Culture' }
+			'datetime' { 'DateTime' }
+			'timespan' { 'TimeSpan' }
+			'uint' { 'UInt' }
+			'ulong' { 'ULong' }
+			'ushort' { 'UShort' }
+			'sbyte' { 'SByte' }
+			default {
+				$short = $typeName.Split('.')[-1].Replace('[]', 'Array')
+				$short.Substring(0, 1).ToUpperInvariant() + $short.Substring(1)
+			}
+		}
+		if ($byRef) { $kind = 'Ref' + $kind }
+		$type = [type]$typeName
+		if ($types.ContainsKey($kind) -and $types[$kind] -ne $type) {
+			throw "Conflicting parameter kind $kind for $signature"
+		}
+		$types[$kind] = $type
+		"Param::$kind"
 	}
-	if ($minimum -eq $maximum) { return "super::Arity::Exact($minimum)" }
-	"super::Arity::Between($minimum, $maximum)"
+	'Overload {{ params: &[{0}], required: {1}, variadic: {2} }}' -f ($parameters -join ', '), $required, $variadic
+}
+
+# Conversion order is versioned PowerShell data. Capture the full relation
+# between parameter types, including pairs used to break overload ties.
+$language = [System.Management.Automation.LanguagePrimitives]
+$rank = $language.GetMethod('GetConversionRank', [Reflection.BindingFlags]'Static,NonPublic')
+$types = [Collections.Generic.SortedDictionary[string, type]]::new([StringComparer]::Ordinal)
+$types['Null'] = $language.GetNestedType('Null', 'NonPublic')
+$types['Reference'] = [ref]
+$types['DateOnly'] = [System.DateOnly]
+$types['TimeOnly'] = [System.TimeOnly]
+$types['StringComparer'] = [StringComparer]
+$types['RuntimeType'] = [int].GetType()
+$types['Hashtable'] = [hashtable]
+$types['OrderedDictionary'] = [Collections.Specialized.OrderedDictionary]
+$types['DictionaryEntry'] = [Collections.DictionaryEntry]
+$types['ArrayList'] = [Collections.ArrayList]
+$types['StringCollection'] = [Collections.ObjectModel.Collection[string]]
+foreach ($group in $groups.Values) {
+	$group.Overloads = @($group.Signatures | ForEach-Object { Get-Overload $_ } | Select-Object -Unique)
 }
 
 # Native lookup can fold a name in a fixed-size stack buffer because
@@ -89,19 +146,49 @@ $source = @(
 	'//! Array Get, Set and Address signatures are specialized at lookup time.'
 	'use super::Receiver;'
 	'use super::Receiver::*;'
+	'use super::binding::Overload;'
 	'pub(super) const MAX_NAME: usize = {0};' -f $longest
 	'pub(super) const CORE: &str ='
 	'    "{0}";' -f $core
 	'pub(super) const AUTOMATION: &str = "{0}";' -f $automation
 	''
+	'#[derive(Clone, Copy, Debug, Eq, PartialEq)]'
+	'pub(super) enum Param {'
+	foreach ($kind in $types.Keys) { "    $kind," }
+	'}'
+	''
+	"pub(super) const NUMERIC_IMPLICIT: u16 = $([int]$rank.ReturnType::NumericImplicit);"
+	"pub(super) const NULL_TO_VALUE: u16 = $([int]$rank.ReturnType::NullToValue);"
+	"pub(super) const UNRELATED_ARRAYS: u16 = $([int]$rank.ReturnType::UnrelatedArrays);"
+	"pub(super) const IMPLICIT_CAST: u16 = $([int]$rank.ReturnType::ImplicitCast);"
+	'#[rustfmt::skip]'
+	"pub(super) static RANKS: [[u16; $($types.Count)]; $($types.Count)] = ["
+	foreach ($from in $types.GetEnumerator()) {
+		$row = foreach ($to in $types.Values) {
+			[int]$rank.Invoke($null, [type[]]@($from.Value, $to))
+		}
+		"    [$($row -join ', ')], // $($from.Key)"
+	}
+	'];'
+	''
+	'#[derive(Clone, Copy, Debug, Eq, PartialEq)]'
+	'pub(super) enum Operation {'
+	foreach ($name in ($groups.Values.Name | Sort-Object -Unique -Culture en-US)) {
+		'    {0},' -f (Get-Operation $name)
+	}
+	'}'
+	''
 	'#[rustfmt::skip]'
 	"pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<&'static super::Member> {"
 	'    Some(match (receiver, key) {'
 	foreach ($group in $groups.Values) {
-		$types = if ($group.Types.Count -eq $receivers.Count) { '_' } else { $group.Types -join ' | ' }
-		$arity = @($group.Signatures | ForEach-Object { Get-ArgumentRange $_ } | Select-Object -Unique)
+		$types = if ($group.Types.Count -eq $adapters.Count) { '_' } else { $group.Types -join ' | ' }
+		if ($group.Types.Contains('Hashtable') -and $group.Name -cin 'GetType', 'GetHashCode', 'Equals', 'ToString' -and $types -ne '_') {
+			$types += ' | Secondary'
+		}
+		$overloads = $group.Overloads
 		$kind = if ($group.Name -in 'Item', 'Chars') { 'ParameterizedProperty' } else { 'Method' }
-		'        ({0}, "{1}") => &super::Member {{ name: "{2}", kind: super::MemberKind::{3}, arities: &[{4}], signatures: &[' -f $types, $group.Name.ToUpperInvariant(), $group.Name, $kind, ($arity -join ', ')
+		'        ({0}, "{1}") => &super::Member {{ name: "{2}", kind: super::MemberKind::{3}, operation: Operation::{4}, overloads: &[{5}], signatures: &[' -f $types, $group.Name.ToUpperInvariant(), $group.Name, $kind, (Get-Operation $group.Name), ($overloads -join ', ')
 		foreach ($sig in $group.Signatures) {
 			'            "{0}",' -f $sig.Replace('\', '\\').Replace('"', '\"')
 		}

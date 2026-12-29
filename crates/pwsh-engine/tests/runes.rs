@@ -1,0 +1,357 @@
+use pwsh_engine::run_with_streams;
+use pwsh_runtime::Session;
+use pwsh_runtime::Value;
+use std::ops::ControlFlow::Continue;
+
+type Record = Result<Value, &'static str>;
+
+fn events(source: &str) -> Vec<Record> {
+    let mut session = Session::default();
+    let mut records = Vec::new();
+    let state = run_with_streams(&mut session, source, |event| {
+        records.push(
+            event
+                .map(|r| r.value().clone())
+                .map_err(|e| e.stream_record().unwrap().0),
+        );
+        Continue(())
+    })
+    .unwrap();
+    assert_eq!(state, Continue(()));
+    assert_eq!(session.live_objects(), 0);
+    records
+}
+
+fn text(s: &str) -> Record {
+    Ok(Value::String(s.into()))
+}
+fn number(n: i32) -> Record {
+    Ok(Value::Int32(n))
+}
+fn boolean(b: bool) -> Record {
+    Ok(Value::Boolean(b))
+}
+
+#[test]
+fn rune_methods_bind_public_signatures_and_convert_implicit_constructor_arguments() {
+    assert_eq!(
+        events(
+            r#"
+        $r=[Text.Rune]::new(0x1f600)
+        $a=[Text.Rune]::new(65)
+        $r.get_Plane()
+        $r.Plane
+        $a.get_IsAscii()
+        $r.get_IsBmp()
+        $r.get_Utf16SequenceLength()
+        $r.get_Utf8SequenceLength.Invoke()
+        $r.get_Value()
+        $r.ToString()
+        $r.CompareTo($a)
+        $a.CompareTo.Invoke(97)
+        $r.CompareTo([char]65)
+        $r.CompareTo(-1)
+        $r.CompareTo('a')
+        $r.CompareTo([long]65)
+        $r.ToString('G',$null)
+        $n=9
+        $ch=[char[]]::new(8)
+        $r.TryFormat($ch,[ref]$n,'X',$null)
+        $r.TryFormat.Invoke($ch,[ref]$n,'X',$null)
+        $n
+        "#
+        ),
+        [
+            number(1),
+            number(1),
+            boolean(true),
+            boolean(false),
+            number(2),
+            number(4),
+            number(128512),
+            text("😀"),
+            number(128447),
+            number(-32),
+            number(128447),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodCountCouldNotFindBest"),
+            Err("MethodCountCouldNotFindBest"),
+            number(9)
+        ]
+    );
+}
+
+#[test]
+fn rune_encoding_borrows_direct_typed_buffers_and_preserves_short_destinations() {
+    assert_eq!(
+        events(
+            r#"
+        $r=[Text.Rune]::new(0x1f600)
+        $n=99
+        $ch=[char[]]::new(2)
+        $b=[byte[]]::new(4)
+        $short=[byte[]](9,8,7)
+        $r.EncodeToUtf16($ch)
+        $ch
+        $r.TryEncodeToUtf8($b,[ref]$n)
+        $n
+        $b
+        $r.TryEncodeToUtf8($short,[ref]$n)
+        $n
+        $short
+        $r.EncodeToUtf8($short)
+        $r.TryEncodeToUtf16($ch,[ref]$n)
+        $n
+        $r.EncodeToUtf8($b)
+        $r.EncodeToUtf16($b)
+        $r.TryEncodeToUtf8($ch,0)
+        $r.TryEncodeToUtf16.Invoke($ch,[ref]$n)
+        $r.EncodeToUtf8.Invoke($b)
+        $n
+    "#
+        ),
+        [
+            number(2),
+            Ok(Value::Char(55357)),
+            Ok(Value::Char(56832)),
+            boolean(true),
+            number(4),
+            Ok(Value::Byte(240)),
+            Ok(Value::Byte(159)),
+            Ok(Value::Byte(152)),
+            Ok(Value::Byte(128)),
+            boolean(false),
+            number(0),
+            Ok(Value::Byte(9)),
+            Ok(Value::Byte(8)),
+            Ok(Value::Byte(7)),
+            Err("ArgumentException"),
+            boolean(true),
+            number(2),
+            number(4),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("NonRefArgumentToRefParameterMsg"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            number(2)
+        ]
+    );
+}
+
+#[test]
+fn string_comparers_choose_text_or_object_comparison_and_borrow_read_only_spans() {
+    assert_eq!(
+        events(
+            r#"
+        $c=[StringComparer]::Ordinal
+        $ci=[StringComparer]::OrdinalIgnoreCase
+        $nil=[System.Management.Automation.Language.NullString]::Value
+        $c.Compare('foo','food')
+        $ci.Compare('a','C')
+        $c.Compare('1',1)
+        $c.Compare(1,'1')
+        $c.Compare.Invoke([char]88,[char]65)
+        $c.Compare($null,'')
+        $c.Compare('',$null)
+        $c.Compare('',$nil)
+        $c.Compare($nil,'')
+        $c.GetHashCode($nil)
+        $c.Compare(@{},@{})
+        $c.Compare([Text.Rune]::new(97),[Text.Rune]::new(65))
+        $c.Create([char[]]'abc')
+        $c.Create('abc')
+        $c.Create('😀'.Substring(1))
+        $c.Create.Invoke('abc')
+        $c.Create([byte[]]::new(3))
+    "#
+        ),
+        [
+            number(-1),
+            number(-2),
+            number(0),
+            Err("ArgumentException"),
+            number(23),
+            number(-1),
+            number(0),
+            number(1),
+            number(-1),
+            Err("ArgumentNullException"),
+            Err("ArgumentException"),
+            number(32),
+            text("abc"),
+            text("abc"),
+            Ok(Value::Utf16([56832].into())),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument")
+        ]
+    );
+}
+
+#[test]
+fn comparer_serialization_records_the_ordinal_type_or_the_culture_options() {
+    assert_eq!(
+        events(
+            r#"
+        $ctx=[Runtime.Serialization.StreamingContext]::new(1)
+        $f=[Runtime.Serialization.FormatterConverter]::new()
+        $i=[Runtime.Serialization.SerializationInfo]::new([int],$f)
+        $c=[StringComparer]::OrdinalIgnoreCase
+        $c.GetObjectData($i,$ctx)
+        $i.MemberCount
+        $i.FullTypeName
+        $i.GetBoolean('_ignoreCase')
+        $c.GetObjectData($null,$ctx)
+        $j=[Runtime.Serialization.SerializationInfo]::new([int],$f)
+        [StringComparer]::InvariantCulture.GetObjectData($j,$ctx)
+        $j.MemberCount
+        $j.FullTypeName
+        $j.GetBoolean('_ignoreCase')
+        $j.GetValue('_compareInfo',[object]).GetType().FullName
+        $j.GetValue('_options',[object]).GetType().FullName
+    "#
+        ),
+        [
+            number(1),
+            text("System.OrdinalComparer"),
+            boolean(true),
+            Err("NullReferenceException"),
+            number(3),
+            text("System.Int32"),
+            boolean(false),
+            text("System.Globalization.CompareInfo"),
+            text("System.Globalization.CompareOptions")
+        ]
+    );
+}
+
+#[test]
+fn contexts_capture_a_box_once_per_write_without_retyping_the_variable() {
+    assert_eq!(
+        events(
+            r#"
+        $state=[Runtime.Serialization.StreamingContextStates]::File
+        $v=53
+        $first=[Runtime.Serialization.StreamingContext]::new($state,$v)
+        $again=[Runtime.Serialization.StreamingContext]::new(4,$v)
+        $first.Equals($again)
+        $first.Equals([Runtime.Serialization.StreamingContext]::new(4,53))
+        $first.Equals([Runtime.Serialization.StreamingContext]::new(1,$v))
+        $first.GetHashCode()
+        $h=@{}
+        $h.Add($first,'captured')
+        $h[$again]
+        $v='abc'
+        $ref=[ref]$v
+        $ref.GetType().FullName.Contains('System.String')
+        $ref.Value=66
+        $second=[Runtime.Serialization.StreamingContext]::new(4,$v)
+        $first.Context
+        $second.Context
+        $first.Equals($second)
+        $ref.set_Value(72)
+        $second.Equals([Runtime.Serialization.StreamingContext]::new(4,$v))
+        $x=[Runtime.Serialization.StreamingContext]::new(4)
+        $y=[Runtime.Serialization.StreamingContext]::new(4,$null)
+        $x.Equals($y)
+        $h.Add($x,'null')
+        $h[$y]
+        $obj=@{}
+        $a=[Runtime.Serialization.StreamingContext]::new(4,$obj)
+        $b=[Runtime.Serialization.StreamingContext]::new(4,$obj)
+        $a.Equals($b)
+        $a.Equals([Runtime.Serialization.StreamingContext]::new(4,@{}))
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            number(4),
+            text("captured"),
+            boolean(true),
+            number(53),
+            number(66),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            text("null"),
+            boolean(true),
+            boolean(false)
+        ]
+    );
+}
+
+#[test]
+fn dictionary_probes_hash_mutable_boxes_at_lookup_and_clone() {
+    assert_eq!(
+        events(
+            r#"
+        $d=[ordered]@{A=1;B=2}
+        $l=$d.Keys.SyncRoot
+        $k=$l[0]
+        $h=@{}
+        $h.Add($k,1)
+        $k.Value=32
+        $h.Contains($k)
+        $k.Key='other'
+        $h.Contains($k)
+        $h.Clone().Contains($k)
+        $k.Key='A'
+        $h.Contains($k)
+        $o=[ordered]@{}
+        $o.Add($l[0],1)
+        $l[0].Key='other'
+        $o.Contains($l[0])
+        $o.RemoveAt(0)
+        $o.Count
+        $l[0].Key='A'
+        $o.Contains($l[0])
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            number(0),
+            boolean(true)
+        ]
+    );
+}
+
+#[test]
+fn span_formatting_accepts_typed_format_providers() {
+    assert_eq!(
+        events(
+            r#"
+        $de=[cultureinfo]'de-DE'
+        $chars=[char[]]::new(8)
+        $n=0
+        (1.25).TryFormat($chars,[ref]$n,'F1',$de.NumberFormat)
+        $n
+        $chars[1]
+        (1.25).TryFormat($chars,[ref]$n,'F1',$de.DateTimeFormat)
+        $chars[1]
+        [datetime]::new(2024,2,29).TryFormat($chars,[ref]$n,'MMM',$de.DateTimeFormat)
+        $n
+        $chars[0]
+        (1.25).TryFormat($chars,[ref]$n,'F1',$de.TextInfo)
+    "#
+        ),
+        [
+            boolean(true),
+            number(3),
+            Ok(Value::Char(44)),
+            boolean(true),
+            Ok(Value::Char(46)),
+            boolean(true),
+            number(3),
+            Ok(Value::Char(70)),
+            Err("MethodCountCouldNotFindBest")
+        ]
+    );
+}

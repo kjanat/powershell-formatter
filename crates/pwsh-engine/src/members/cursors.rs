@@ -406,6 +406,19 @@ pub(crate) fn start(frame: &mut Frame<'_>, source: &Value, span: Span) -> Result
 }
 
 pub(crate) fn next(frame: &mut Frame<'_>, h: Handle, span: Span) -> Result<Option<Value>, Error> {
+    if matches!(frame.inspect(h), Ok(Object::FieldCursor(_))) {
+        if !frame
+            .advance_field(h, false)
+            .map_err(|_| Error::InvalidArgumentHandle)?
+        {
+            return Ok(None);
+        }
+        return frame
+            .current_field(h)
+            .map(Value::Object)
+            .map(Some)
+            .map_err(|_| Error::InvalidArgumentHandle);
+    }
     let error = |_, detail: String| Error::Invocation {
         span,
         id: "BadEnumeration",

@@ -116,3 +116,42 @@ foreach ($name in $names) {
 }
 $path = Join-Path $PSScriptRoot 'src/members/scalars/format/cultures.tsv'
 [IO.File]::WriteAllText($path, ($rows -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+# CultureInfo properties and alternative date patterns are not needed by
+# ordinary numeric formatting. Keep this table independently lazy.
+$metadata = [Collections.Generic.List[string]]::new()
+foreach ($name in $names) {
+	$culture = [cultureinfo]::GetCultureInfo($name)
+	$d = $culture.DateTimeFormat
+	$fields = @(
+		$name, $culture.Name, $culture.DisplayName, $culture.EnglishName, $culture.NativeName,
+		$culture.IetfLanguageTag, $culture.TwoLetterISOLanguageName, $culture.ThreeLetterISOLanguageName,
+		$culture.ThreeLetterWindowsLanguageName, $culture.LCID, $culture.KeyboardLayoutId,
+		[int]$culture.CultureTypes, $culture.Parent.Name, $culture.GetConsoleFallbackUICulture().Name,
+		$culture.Calendar.GetType().Name, (($culture.OptionalCalendars | ForEach-Object { $_.GetType().Name }) -join '|')
+		foreach ($kind in 'd', 'D', 't', 'T', 'm', 'y') {
+			$patterns = $d.GetAllDateTimePatterns([char]$kind)
+			if ($patterns -match '\|') { throw "Invalid date pattern for $name" }
+			$patterns -join '|'
+		}
+	)
+	if ($fields.Count -ne 22 -or $fields -match '[\t\n\r]') { throw "Invalid metadata for $name" }
+	$metadata.Add($fields -join "`t")
+}
+$path = Join-Path $PSScriptRoot 'src/members/calendar/cultures.tsv'
+[IO.File]::WriteAllText($path, ($metadata -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+# ICU also recognizes regions in custom culture names absent from GetCultures.
+# Use an unregistered language so the text in parentheses is just the region.
+$regions = [Collections.Generic.List[string]]::new()
+foreach ($a in 65..90) {
+	foreach ($b in 65..90) {
+		$code = [string][char]$a + [char]$b
+		$label = [cultureinfo]::GetCultureInfo("zz-$code").EnglishName
+		if ($label -match '^zz \((.*)\)$' -and $Matches[1] -cne $code) {
+			$regions.Add("$code`t$($Matches[1])")
+		}
+	}
+}
+$path = Join-Path $PSScriptRoot 'src/members/calendar/regions.tsv'
+[IO.File]::WriteAllText($path, ($regions -join "`n") + "`n", [Text.UTF8Encoding]::new($false))

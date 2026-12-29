@@ -13,6 +13,7 @@ use pwsh_runtime::Output;
 mod conversion;
 mod date;
 mod format;
+pub(super) use format::Culture;
 
 struct Call<'a> {
     method: &'a str,
@@ -424,6 +425,74 @@ pub(super) fn invoke(
         // an exact Byte[] with an explicit Int32 offset. TryWrite... uses
         // the reference-aware span binder and write_bytes above instead.
         _ => return Err(missing()),
+    };
+    Ok(Some(result))
+}
+
+pub(super) fn enumeration(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    call: &binding::Call<'_>,
+) -> Result<Output, Error> {
+    use catalog::Operation as Op;
+    let bits = |v: &Value| match v {
+        Value::TypeCode(n) => Some(i32::from(*n)),
+        Value::Enum(_, n) => Some(*n),
+        _ => member(v),
+    };
+    let n = bits(receiver).ok_or_else(|| call.missing())?;
+    let result = match (call.method.operation, call.args) {
+        (Op::GetTypeCode, []) => Value::TypeCode(9),
+        (Op::GetHashCode, []) => Value::Int32(n),
+        (Op::Equals, [v]) => Value::Boolean(v == receiver),
+        (Op::CompareTo, [Value::Null]) => Value::Int32(1),
+        (Op::HasFlag, [Value::Null]) => return Err(call.null("flag")),
+        (op @ (Op::CompareTo | Op::HasFlag), [other]) => {
+            let ty = type_name(frame, receiver, call.span)?;
+            let other_ty = type_name(frame, other, call.span)?;
+            if op == Op::HasFlag && bits(other).is_none() {
+                let parameter = if call.bound { "0" } else { "flag" };
+                let text = diagnostic_text(frame, other, call.span);
+                return Err(Error::Invocation {
+                    span: call.span,
+                    id: "MethodArgumentConversionInvalidCastArgument",
+                    message: format!(
+                        r#"Cannot convert argument "{parameter}", with value: "{text}", for "HasFlag" to type "System.Enum": "Cannot convert value "{text}" to type "System.Enum". Error: "Late bound operations cannot be performed on types or methods for which ContainsGenericParameters is true."""#
+                    ),
+                });
+            }
+            if ty != other_ty {
+                return Err((call.exception)(
+                    "ArgumentException",
+                    if op == Op::CompareTo {
+                        format!(
+                            "Object must be the same type as the enum. The type passed in was '{other_ty}'; the enum type was '{ty}'."
+                        )
+                    } else {
+                        format!(
+                            "The argument type, '{other_ty}', is not the same as the enum type '{ty}'."
+                        )
+                    },
+                ));
+            }
+            let m = bits(other).ok_or_else(|| call.missing())?;
+            if op == Op::CompareTo {
+                Value::Int32(n.cmp(&m) as i32)
+            } else {
+                Value::Boolean(n & m == m)
+            }
+        }
+        _ => {
+            return invoke(
+                frame,
+                receiver,
+                call.method.name,
+                call.args,
+                call.span,
+                call.exception,
+                call.bound,
+            );
+        }
     };
     Ok(Some(result))
 }

@@ -39,6 +39,7 @@ pub(super) fn byref_error(element: &str, span: Span) -> Error {
 
 pub(super) fn property(receiver: &Value, key: &str) -> Option<Value> {
     Some(match (receiver, key) {
+        (Value::Rune(c), "PLANE") => Value::Int32((*c as i32) >> 16),
         (Value::Rune(c), "VALUE") => Value::Int32(*c as i32),
         (Value::Rune(c), "UTF16SEQUENCELENGTH") => Value::Int32(c.len_utf16() as i32),
         (Value::Rune(c), "UTF8SEQUENCELENGTH") => Value::Int32(c.len_utf8() as i32),
@@ -51,7 +52,7 @@ pub(super) fn property(receiver: &Value, key: &str) -> Option<Value> {
         (Value::Enum(_, code), "VALUE__") => Value::Int32(*code),
         (Value::DateTime(d), "TICKS") => Value::Int64(d.ticks()),
         (Value::DateTime(d), "KIND") => Value::Enum("DateTimeKind", d.kind() as i32),
-        (Value::Culture(s), "NAME") => string(s.clone()),
+        (Value::Culture(s), "NAME") => string(s.as_ref()),
         _ => return None,
     })
 }
@@ -63,28 +64,18 @@ pub(super) fn equal(frame: &Frame<'_>, a: &Value, b: &Value) -> bool {
 pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
     let mut hasher = DefaultHasher::new();
     match v {
-        Value::Object(h) if let Ok(Object::Entry(pair)) = frame.inspect(*h) => {
-            // ValueType.GetHashCode uses the first non-null field for
-            // DictionaryEntry. Follow nested entries without recursion.
-            let mut field = if pair.0 == Value::Null {
-                &pair.1
-            } else {
-                &pair.0
+        Value::Object(h) if let Ok(Object::Entry(_)) = frame.inspect(*h) => {
+            let Some(field) = frame.key(v).entry_hash_field() else {
+                return 0;
             };
-            let mut seen = std::collections::HashSet::new();
-            while let Value::Object(k) = field
-                && let Ok(Object::Entry(nested)) = frame.inspect(*k)
-            {
-                if !seen.insert(*k) {
-                    return 0;
-                }
-                field = if nested.0 == Value::Null {
-                    &nested.1
-                } else {
-                    &nested.0
-                };
-            }
             match field {
+                Value::Object(k) if let Ok(Object::Context(ctx)) = frame.inspect(*k) => {
+                    ctx.state.hash(&mut hasher)
+                }
+                Value::StreamingContext(state) => state.hash(&mut hasher),
+                Value::Object(k) if let Ok(Object::Field(f)) = frame.inspect(*k) => {
+                    (&f.name, &f.declared).hash(&mut hasher)
+                }
                 Value::Object(k) => k.hash(&mut hasher),
                 Value::Decimal(d) => d.normalized().hash(&mut hasher),
                 Value::Single(f) if *f == 0.0 => 0.hash(&mut hasher),
@@ -94,146 +85,38 @@ pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
                 _ => data::scalar_string(field).hash(&mut hasher),
             }
         }
+        Value::Object(h) if let Ok(Object::Context(ctx)) = frame.inspect(*h) => return ctx.state,
+        Value::Object(h) if let Ok(Object::Field(f)) = frame.inspect(*h) => {
+            (&f.name, &f.declared).hash(&mut hasher)
+        }
         Value::Object(h) => h.hash(&mut hasher),
         Value::TypeCode(n) => return i32::from(*n),
         Value::Enum(_, n) | Value::StreamingContext(n) => return *n,
         Value::Rune(c) => return *c as i32,
         Value::Comparer(mode) => mode.hash(&mut hasher),
+        Value::Metadata(info) => info.hash(&mut hasher),
         Value::DateTime(d) => return (d.ticks() ^ (d.ticks() >> 32)) as i32,
-        Value::Culture(s) | Value::Type(s) => s.hash(&mut hasher),
+        Value::Culture(s) => s.hash(&mut hasher),
+        Value::CultureComponent(c) => c.hash(&mut hasher),
+        Value::DateOnly(n) => return *n,
+        Value::TimeSpan(n) | Value::TimeOnly(n) => return (*n ^ (*n >> 32)) as i32,
+        Value::Type(s) => s.hash(&mut hasher),
         _ => std::mem::discriminant(v).hash(&mut hasher),
     }
     hasher.finish() as i32
 }
 
-pub(super) fn display(
-    frame: &Frame<'_>,
-    v: &Value,
-    args: &[Value],
-    span: Span,
-) -> Result<Value, Error> {
+pub(super) fn display(frame: &Frame<'_>, v: &Value, span: Span) -> Result<Value, Error> {
     Ok(string(match v {
         Value::Type(name) => display_type(name),
+        Value::Metadata(info) => info.text.to_string(),
         Value::Rune(c) => c.to_string(),
         Value::Culture(s) => s.to_string(),
-        Value::Enum(..) | Value::TypeCode(_) => {
-            let (ty, n) = match v {
-                Value::Enum(ty, n) => (*ty, *n),
-                Value::TypeCode(n) => ("TypeCode", i32::from(*n)),
-                _ => unreachable!(),
-            };
-            let format = match args.first() {
-                Some(Value::String(s)) => s.as_ref(),
-                _ => "G",
-            };
-            match format.to_ascii_uppercase().as_str() {
-                "D" => n.to_string(),
-                "X" => format!("{n:08X}"),
-                "" | "G" | "F" => {
-                    types::enum_name(ty, n).map_or_else(|| n.to_string(), str::to_owned)
-                }
-                _ => {
-                    return Err(Error::Invocation {
-                        span,
-                        id: "FormatException",
-                        message: invoke::call_error(
-                            "ToString",
-                            args.len(),
-                            "Format string can be only \"G\", \"g\", \"X\", \"x\", \"F\", \"f\", \"D\" or \"d\".",
-                        ),
-                    });
-                }
-            }
-        }
         _ => display_type(&type_name(frame, v, span)?),
     }))
 }
 
 type Exception<'a> = &'a dyn Fn(&'static str, String) -> Error;
-pub(super) fn field(
-    frame: &mut Frame<'_>,
-    h: Handle,
-    method: &str,
-    args: &[Value],
-    span: Span,
-    exception: Exception<'_>,
-    bound: bool,
-) -> Result<Value, Error> {
-    let name = data::join_string(frame, &args[0], span)
-        .unwrap_or(type_name(frame, &args[0], span).unwrap_or_default());
-    let target = match method {
-        "GetValue" => match &args[1] {
-            Value::Null => {
-                return Err(exception(
-                    "ArgumentNullException",
-                    "Value cannot be null. (Parameter 'type')".into(),
-                ));
-            }
-            Value::Type(t) => t.to_string(),
-            ty => {
-                let text = data::scalar_string(ty).unwrap_or_default();
-                let Ok(Value::Type(t)) = types::literal(&text, span) else {
-                    let from = type_name(frame, ty, span)?;
-                    let param = if bound { "1" } else { "type" };
-                    return Err(Error::Invocation {
-                        span,
-                        id: "MethodArgumentConversionInvalidCastArgument",
-                        message: format!(
-                            r#"Cannot convert argument "{param}", with value: "{text}", for "GetValue" to type "System.Type": "Cannot convert the "{text}" value of type "{from}" to type "System.Type".""#
-                        ),
-                    });
-                };
-                t.to_string()
-            }
-        },
-        "GetInt32" | "GetBoolean" | "GetSingle" => format!("System.{}", &method[3..]),
-        _ => return Err(Error::Unsupported(span)),
-    };
-    let Object::SerializationInfo(info) =
-        frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)?
-    else {
-        return Err(Error::InvalidArgumentHandle);
-    };
-    let value = info
-        .fields
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.clone())
-        .ok_or_else(|| {
-            exception(
-                "SerializationException",
-                format!("Member '{name}' was not found."),
-            )
-        })?;
-    if value == Value::Null
-        || target == "System.Object"
-        || target == type_name(frame, &value, span)?
-    {
-        return Ok(value);
-    }
-    if value.scalar_type().is_some() {
-        return scalars::invoke(
-            frame,
-            &value,
-            "ToType",
-            &[Value::Type(target.into()), Value::Null],
-            span,
-            exception,
-            bound,
-        )?
-        .ok_or(Error::Unsupported(span));
-    }
-    if target == "System.Array"
-        && matches!(value,Value::Object(id) if matches!(frame.inspect(id),Ok(Object::Array(_))))
-    {
-        return Ok(value);
-    }
-    Err(exception(
-        "InvalidCastException",
-        "Object must implement IConvertible.".into(),
-    ))
-}
-
 pub(super) fn serialize(
     frame: &mut Frame<'_>,
     receiver: &Value,
@@ -265,7 +148,9 @@ pub(super) fn serialize(
     let [info, ctx] = args else {
         return Err(invalid());
     };
-    if !matches!(ctx, Value::StreamingContext(_)) {
+    if !matches!(ctx, Value::StreamingContext(_))
+        && !matches!(ctx,Value::Object(h) if matches!(frame.inspect(*h), Ok(Object::Context(_))))
+    {
         if matches!(receiver, Value::Object(_)) {
             return Err(invalid());
         }
@@ -285,6 +170,12 @@ pub(super) fn serialize(
             ),
         });
     }
+    if *info == Value::Null && matches!(receiver, Value::Comparer(_)) {
+        return Err(exception(
+            "NullReferenceException",
+            "Object reference not set to an instance of an object.".into(),
+        ));
+    }
     if *info == Value::Null {
         return Err(exception(
             "ArgumentNullException",
@@ -294,11 +185,40 @@ pub(super) fn serialize(
     let Value::Object(h) = info else {
         return Err(invalid());
     };
-    let Object::SerializationInfo(info) = frame.inspect(*h).map_err(runtime)? else {
+    let Object::SerializationInfo(_) = frame.inspect(*h).map_err(runtime)? else {
         return Err(invalid());
     };
-    let mut existing = info.fields.clone();
+
     let fields = match receiver {
+        Value::Comparer(mode) => {
+            let ignore = mode.ends_with("IgnoreCase");
+            let mut fields = Vec::new();
+            if mode.starts_with("Ordinal") {
+                frame
+                    .set_serialization_type(*h, "System.OrdinalComparer".into())
+                    .map_err(runtime)?;
+            } else {
+                let culture = pwsh_runtime::CultureInfo::from(if mode.starts_with("Current") {
+                    "en-US"
+                } else {
+                    ""
+                });
+                fields.push((
+                    "_compareInfo",
+                    Value::CultureComponent(culture.component("CompareInfo")),
+                ));
+                fields.push((
+                    "_options",
+                    Value::Enum("System.Globalization.CompareOptions", i32::from(ignore)),
+                ));
+            }
+            fields.push(("_ignoreCase", Value::Boolean(ignore)));
+            fields
+        }
+        Value::DateTime(date) => vec![
+            ("ticks", Value::Int64(date.ticks())),
+            ("dateData", Value::UInt64(date.date_data())),
+        ],
         Value::Decimal(d) => {
             let [lo, mid, hi] = d.coefficient;
             let flags = (u32::from(d.negative) << 31) | (u32::from(d.scale()) << 16);
@@ -350,46 +270,44 @@ pub(super) fn serialize(
     // SerializationInfo.AddValue commits fields in order. A duplicate
     // leaves any fields written before it available to the caller.
     for (name, value) in fields {
-        if existing.iter().any(|(key, _)| *key == name) {
-            frame
-                .set_serialization_fields(*h, existing)
-                .map_err(runtime)?;
-            return Err(exception(
-                "SerializationException",
-                "Cannot add the same member twice to a SerializationInfo object.".into(),
-            ));
-        }
-        existing.push((name, value));
+        serialization::add(frame, *h, name.into(), value, None, span, exception)?;
     }
-    frame
-        .set_serialization_fields(*h, existing)
-        .map_err(runtime)?;
     Ok(None)
 }
 
 // A Rune argument may bind through the public Char, Int32 or UInt32
 // constructor. A plain string or an Int64 is not an implicit Rune.
-fn rune_argument(value: &Value, span: Span, bound: bool) -> Result<Value, Error> {
+pub(super) fn rune_argument(
+    value: &Value,
+    method: &str,
+    span: Span,
+    parameter: &str,
+    argc: usize,
+) -> Result<char, Error> {
     let converted = match value {
-        Value::Rune(_) => return Ok(value.clone()),
+        Value::Rune(c) => return Ok(*c),
         Value::Char(n) => char::from_u32(u32::from(*n)),
-        Value::Int32(_) | Value::UInt32(_) | Value::Int16(_) | Value::SByte(_) | Value::Byte(_) => {
-            data::integer(value)
-                .and_then(|n| u32::try_from(n).ok())
-                .and_then(char::from_u32)
-        }
+        Value::Enum(..)
+        | Value::MemberType(_)
+        | Value::TypeCode(_)
+        | Value::Int32(_)
+        | Value::UInt32(_)
+        | Value::Int16(_)
+        | Value::SByte(_)
+        | Value::Byte(_) => data::integer(value)
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(char::from_u32),
         Value::Boolean(_) => None,
         _ => {
             return Err(Error::Invocation {
                 span,
                 id: "MethodCountCouldNotFindBest",
-                message: invoke::count_error("Equals", 2),
+                message: invoke::count_error(method, argc),
             });
         }
     };
-    converted.map(Value::Rune).ok_or_else(|| {
+    converted.ok_or_else(|| {
         let text = data::scalar_string(value).unwrap_or_else(|| char::REPLACEMENT_CHARACTER.to_string());
-        let parameter = if bound { "0" } else { "other" };
         let detail = match value {
             Value::Boolean(_) => "Invalid cast from 'System.Boolean' to 'System.Text.Rune'.",
             Value::Char(_) => "Specified argument was out of the range of valid values. (Parameter 'ch')",
@@ -399,7 +317,7 @@ fn rune_argument(value: &Value, span: Span, bound: bool) -> Result<Value, Error>
             span,
             id: "MethodArgumentConversionInvalidCastArgument",
             message: format!(
-                r#"Cannot convert argument "{parameter}", with value: "{text}", for "Equals" to type "System.Text.Rune": "Cannot convert value "{text}" to type "System.Text.Rune". Error: "{detail}"""#
+                r#"Cannot convert argument "{parameter}", with value: "{text}", for "{method}" to type "System.Text.Rune": "Cannot convert value "{text}" to type "System.Text.Rune". Error: "{detail}"""#
             ),
         }
     })
@@ -417,22 +335,36 @@ pub(super) fn comparison(
     // Use the string adapter for all text comparisons and hashes so that
     // collation, ordinal casing, UTF-16 and the process hash seed agree.
     let mut text_call = |text: &[u16], operands: &[Value]| {
-        strings::invoke_utf16(
-            frame,
-            text,
-            method,
-            operands,
+        let member =
+            catalog::lookup(Receiver::String, &identifier(method)).expect("shared text method");
+        let overload =
+            binding::choose(frame, member, operands).map_err(|failure| Error::Invocation {
+                span,
+                id: "MethodCountCouldNotFindBest",
+                message: failure.message(method, operands.len()),
+            })?;
+        let call = binding::Call {
+            method: member,
+            overload,
+            args: operands,
             span,
+            bound,
             exception,
-            bound.then_some(args.len()),
-        )
-        .map(|result| result.expect("string comparison returns a value"))
+        };
+        strings::invoke_utf16(frame, text, &call, bound.then_some(args.len()))
+            .map(|result| result.expect("string comparison returns a value"))
     };
     match (receiver, method, args) {
         (_, "Equals", [other]) => Ok(Value::Boolean(equal(frame, receiver, other))),
         (_, "GetHashCode", []) => Ok(Value::Int32(hash(frame, receiver))),
         (Value::Rune(c), "Equals", [other, mode]) => {
-            let rhs = rune_argument(other, span, bound)?;
+            let rhs = Value::Rune(rune_argument(
+                other,
+                method,
+                span,
+                if bound { "0" } else { "other" },
+                args.len(),
+            )?);
             text_call(c.encode_utf16(&mut [0; 2]), &[rhs, mode.clone()])
         }
         (Value::Comparer(mode), "Equals", [left, right]) => {
@@ -448,7 +380,7 @@ pub(super) fn comparison(
         (Value::Comparer(mode), "GetHashCode", [value]) => {
             let args = [string(*mode)];
             match value {
-                Value::Null => Err(exception(
+                Value::Null | Value::NullString => Err(exception(
                     "ArgumentNullException",
                     "Value cannot be null. (Parameter 'obj')".into(),
                 )),

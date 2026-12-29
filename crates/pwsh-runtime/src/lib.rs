@@ -1,11 +1,20 @@
 #![doc = include_str!("../README.md")]
 
+mod calendar;
+pub use calendar::CultureComponent;
+pub use calendar::CultureInfo;
+pub use calendar::TimeZone;
+pub use calendar::ZoneOffset;
 mod adapted;
 mod array;
 pub use adapted::CursorKind;
 pub use adapted::Enumerator;
+pub use adapted::FieldCursor;
 pub use adapted::Reference;
+pub use adapted::SerializationField;
 pub use adapted::SerializationInfo;
+pub use adapted::StreamingContext;
+pub use adapted::VariableKind;
 mod collections;
 pub use collections::List;
 mod lowercase;
@@ -32,6 +41,7 @@ mod float;
 mod ordinal;
 
 pub use array::Array;
+pub use array::MetadataSequence;
 pub use array::split_array_type;
 pub use collections::Key;
 pub use float::invariant_double;
@@ -48,12 +58,13 @@ use std::sync::atomic::Ordering;
 pub type Output = Option<Value>;
 
 /// A timestamp with a validated count of 100 ns ticks since 0001-01-01.
-/// The execution host uses UTC for its local timezone. Kind still matters
+/// The execution host defaults to UTC. The kind still matters
 /// when formatting round-trip strings and reading the Kind property.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DateTime {
     ticks: i64,
     kind: DateTimeKind,
+    ambiguous_daylight: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,17 +79,43 @@ impl DateTime {
     pub const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
 
     pub fn new(ticks: i64, kind: DateTimeKind) -> Option<Self> {
-        (0..=Self::MAX_TICKS)
-            .contains(&ticks)
-            .then_some(Self { ticks, kind })
+        (0..=Self::MAX_TICKS).contains(&ticks).then_some(Self {
+            ticks,
+            kind,
+            ambiguous_daylight: false,
+        })
     }
 
+    pub fn with_ticks(self, ticks: i64) -> Option<Self> {
+        (0..=Self::MAX_TICKS)
+            .contains(&ticks)
+            .then_some(Self { ticks, ..self })
+    }
+    pub fn date_data(self) -> u64 {
+        let kind = if self.ambiguous_daylight {
+            3
+        } else {
+            self.kind as u64
+        };
+        (kind << 62) | self.ticks as u64
+    }
     pub fn ticks(self) -> i64 {
         self.ticks
     }
     pub fn kind(self) -> DateTimeKind {
         self.kind
     }
+}
+
+/// A reflected CLR value. All links use type names and metadata tokens, never
+/// host pointers or session handles. These values are leaves for collection.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Metadata {
+    pub type_name: Rc<str>,
+    pub text: Rc<str>,
+    pub name: Option<Rc<str>>,
+    pub owner: Option<Rc<str>>,
+    pub token: i32,
 }
 
 /// Storage equality compares tags and payloads, with identity for objects.
@@ -92,9 +129,14 @@ pub enum Value {
     /// converts to an empty string when a string parameter is selected.
     NullString,
     TypeCode(u8),
+    Metadata(Rc<Metadata>),
     DateTime(DateTime),
     Rune(char),
-    Culture(Rc<str>),
+    TimeSpan(i64),
+    DateOnly(i32),
+    TimeOnly(i64),
+    Culture(CultureInfo),
+    CultureComponent(Rc<CultureComponent>),
     Enum(&'static str, i32),
     Comparer(&'static str),
     Null,
@@ -169,6 +211,19 @@ impl PartialEq for ClrString {
 }
 
 impl Eq for ClrString {}
+
+// Hash the same UTF-16 sequence for either representation. Serialization
+// field names compare case-sensitively and may contain unpaired surrogates.
+impl std::hash::Hash for ClrString {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Null => return state.write_u8(0),
+            Self::Text(s) => s.encode_utf16().for_each(|u| state.write_u16(u)),
+            Self::Utf16(s) => s.iter().for_each(|&u| state.write_u16(u)),
+        }
+        state.write_u8(1);
+    }
+}
 
 impl ClrString {
     pub fn from_utf16(units: &[u16]) -> Self {
@@ -296,6 +351,9 @@ pub enum Object {
     Reference(Box<Reference>),
     Enumerator(Box<Enumerator>),
     SerializationInfo(Box<SerializationInfo>),
+    FieldCursor(Box<FieldCursor>),
+    Field(Box<SerializationField>),
+    Context(Box<StreamingContext>),
     Dictionary(Dictionary),
     Member(Box<BoundMember>),
     View(DictionaryView),
@@ -341,10 +399,10 @@ pub enum Order {
 
 /// Hashtable keeps the first key spelling. OrderedDictionary updates its
 /// ordered entry in place, retaining the original key in the lookup table.
-/// Both use linear lookup. Only ordered dictionaries guarantee insertion order.
+/// Both index key positions. Only ordered dictionaries guarantee insertion order.
 #[derive(Debug)]
 pub struct Dictionary {
-    entries: Vec<(Value, Value)>,
+    entries: Box<collections::Entries>,
     version: u32,
     hash_size: u32,
     ordered: Option<Box<collections::Ordered>>,
@@ -364,17 +422,11 @@ impl Dictionary {
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.lookup()
-            .iter()
-            .find(|(name, _)| collections::matches_name(name, key))
-            .map(|(_, value)| value)
+        self.lookup().get_name(key)
     }
 
     pub fn get_key(&self, key: Key<'_>) -> Option<&Value> {
-        self.lookup()
-            .iter()
-            .find(|(k, _)| key.matches(k))
-            .map(|(_, v)| v)
+        self.lookup().get_pair(key).map(|(_, v)| v)
     }
 }
 
@@ -389,6 +441,9 @@ struct Slot {
 /// including retained ones. Slots are reused with a fresh process-wide ID.
 #[derive(Default)]
 pub struct Session {
+    time_zone: TimeZone,
+    clock: Option<std::time::SystemTime>,
+    cached_cultures: std::collections::HashMap<String, CultureInfo>,
     slots: Vec<Option<Slot>>,
     free: Vec<usize>,
     work: Vec<usize>,
@@ -493,7 +548,12 @@ impl Session {
                         visit(&mut self.work, value);
                     }
                 }
-                Object::Reference(cell) => visit(&mut self.work, &cell.value),
+                Object::Reference(r) => match &r.target {
+                    adapted::ReferenceTarget::Cell(value) => visit(&mut self.work, value),
+                    adapted::ReferenceTarget::Alias { cell, .. } => {
+                        visit(&mut self.work, &Value::Object(*cell))
+                    }
+                },
                 Object::Enumerator(e) => {
                     visit(&mut self.work, &e.source);
                     if let Some(value) = &e.current {
@@ -501,10 +561,17 @@ impl Session {
                     }
                 }
                 Object::SerializationInfo(info) => {
-                    for (_, v) in &info.fields {
+                    for field in info.fields.iter() {
+                        visit(&mut self.work, &field.value);
+                    }
+                }
+                Object::FieldCursor(c) => {
+                    for v in c.values() {
                         visit(&mut self.work, v);
                     }
                 }
+                Object::Field(f) => visit(&mut self.work, &f.value),
+                Object::Context(c) => visit(&mut self.work, &c.payload),
                 Object::FormatterConverter | Object::StringCollection(_) => {} // no heap edges
                 Object::Entry(entry) => {
                     visit(&mut self.work, &entry.0);
@@ -567,7 +634,7 @@ impl Frame<'_> {
 
     pub fn dictionary(&mut self, order: Order) -> Handle {
         self.allocate(Object::Dictionary(Dictionary {
-            entries: Vec::new(),
+            entries: Box::default(),
             version: 0,
             hash_size: 3,
             ordered: (order == Order::Ordered).then(Box::default),
@@ -683,6 +750,9 @@ impl Frame<'_> {
         let Object::Array(items) = self.inspect(array)? else {
             return Err(Error::ExpectedArray);
         };
+        if items.sequence().is_some() {
+            return Err(Error::ReadOnly);
+        }
         self.validate_element(items.element_type(), &value)?;
         let Object::Array(items) = &mut self.slot_mut(array)?.object else {
             unreachable!()

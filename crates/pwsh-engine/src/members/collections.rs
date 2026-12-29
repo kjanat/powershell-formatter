@@ -23,13 +23,7 @@ struct Call<'a> {
 
 impl Call<'_> {
     fn runtime(&self, e: pwsh_runtime::Error) -> Error {
-        match e {
-            pwsh_runtime::Error::InvalidRange => (self.exception)(
-                "InvalidOperationException",
-                "This range in the underlying list is invalid. A possible cause is that elements were removed.".into(),
-            ),
-            _ => Error::Unsupported(self.span),
-        }
+        super::invoke::runtime_error(e, self.exception)
     }
 
     fn fail(&self, id: &'static str, message: &str) -> Error {
@@ -427,7 +421,7 @@ pub(super) fn invoke(
 
 // StringComparer also implements the non-generic IComparer. For non-string
 // operands it falls back to the object's IComparable implementation.
-fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
+pub(super) fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
     if x.clr_equals(y) {
         return Some(0);
     }
@@ -445,6 +439,20 @@ fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
             };
             super::strings::compare_collection_strings(x, y, mode)
         }
+        (Value::Rune(a), Value::Rune(b)) => Some(*a as i32 - *b as i32),
+        (Value::Char(a), Value::Char(b)) | (Value::UInt16(a), Value::UInt16(b)) => {
+            Some(i32::from(*a) - i32::from(*b))
+        }
+        (Value::Int16(a), Value::Int16(b)) => Some(i32::from(*a) - i32::from(*b)),
+        (Value::Byte(a), Value::Byte(b)) => Some(i32::from(*a) - i32::from(*b)),
+        (Value::SByte(a), Value::SByte(b)) => Some(i32::from(*a) - i32::from(*b)),
+        (Value::DateTime(a), Value::DateTime(b)) => Some(a.ticks().cmp(&b.ticks()) as i32),
+        (Value::TimeSpan(a), Value::TimeSpan(b)) | (Value::TimeOnly(a), Value::TimeOnly(b)) => {
+            Some(a.cmp(b) as i32)
+        }
+        (Value::DateOnly(a), Value::DateOnly(b)) => Some(a.cmp(b) as i32),
+        (Value::Enum(kind, a), Value::Enum(other, b)) if kind == other => Some(a.cmp(b) as i32),
+        (Value::TypeCode(a), Value::TypeCode(b)) => Some(a.cmp(b) as i32),
         _ => super::invoke::compare(x, y).map(|v| v as i32),
     }
 }

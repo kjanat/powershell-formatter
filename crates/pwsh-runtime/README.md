@@ -45,10 +45,25 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
-- `DateTime::new` checks the range of 100 ns ticks. The execution host
-  uses UTC for local time. An explicit offset or `Z` converts to local time
+- `DateTime::new` checks the range of 100 ns ticks. Sessions default to UTC.
+  Hosts can call `Session::set_time_zone` with `TimeZone::fixed(minutes)`
+  or `TimeZone::new(initial, transitions)`. Each transition pairs an
+  increasing UTC tick count with a `ZoneOffset` in minutes east of UTC and
+  a daylight-saving flag. The initial offset applies before the first
+  transition, even for an instant immediately before year 1. No OS
+  time-zone data is read implicitly. Partial dates and time-only strings
+  use the current day in that zone. Set `Session::set_clock(Some(instant))`
+  for reproducible parsing across midnight or year boundaries.
+- Parsing an explicit offset or `Z` checks the resulting local wall clock
   and retains `DateTimeKind::Local`. A missing zone stays unspecified.
-  Storage preserves the kind. CLR equality and hashing use ticks alone.
+  During a repeated hour the stored daylight flag preserves the original
+  instant for conversion back to UTC. CLR equality and hashing use wall
+  ticks alone. See the [year 1 examples](../../docs/powershell-quirks.md#8-the-first-calendar-day-depends-on-the-local-offset).
+- `CultureInfo` shares format objects across aliases. A writable copy
+  owns independent formats. `Frame::cached_culture` returns the shared
+  read-only instance for a canonical name until `clear_culture_cache`.
+  The engine uses the PowerShell 7.7.1 and ICU 72 culture tables generated
+  by `crates/pwsh-engine/generate-cultures.ps1`.
 - Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
   prints handles at edges, so a cycle never triggers recursive formatting.
@@ -73,7 +88,21 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   ordered list. Assigning by integer position keeps it unchanged.
   Dictionary `CopyTo` reads the original spelling from the lookup table.
   The keys and values views enumerate the visible list.
-  Both forms use linear lookup. Only ordered dictionaries promise insertion order.
+  Only ordered dictionaries promise insertion order. Small dictionaries scan up
+  to eight scalar keys. Larger dictionaries and those with object keys use a
+  hash index over the stored pairs. Identity keys use the handle. Mutable
+  boxed entries retain the hash of their first non-null field at insertion.
+  Changing that field can make a stored key unreachable until it is restored
+  or reinserted. Ordered insertion and removal shift subsequent positions.
+  A detached ordered list keeps its own index, separate from the lookup table.
+- `SerializationInfo` indexes names by case-sensitive UTF-16 contents. Each
+  field keeps its declared type separately from its payload. Enumerators
+  share an insertion-order snapshot until the next write. The collector
+  follows payloads in the live object, snapshots and individual entries.
+- `StreamingContext` compares state and the identity of the optional
+  payload. The evaluator records a variable cell's generation and write
+  version when boxing an inline variable for this constructor. Two
+  independent scalar literals create separate boxes.
 
 ## Ownership and collection
 
@@ -120,8 +149,8 @@ control string `answer` allocated once (24 bytes).
 | Value         |    24 |
 | Handle        |    16 |
 | Retained      |    32 |
-| Object        |    40 |
-| Optional slot |    64 |
+| Object        |    32 |
+| Optional slot |    56 |
 
 Sizes exclude payload buffers and root tokens and depend on compiler and target.
 
@@ -129,6 +158,27 @@ The `borrowed_entry_search` benchmark looks for the last integer key and value
 in an ordered list. Divan reported zero allocations per search at 1, 64 and
 1,024 entries. The iterator borrows the pairs and stops at the first match.
 Comparing nested boxed entries can allocate a worklist and a set of visited pairs.
+
+The `dictionary_lookup`, `boxed_key_lookup` and `detached_ordered_update`
+benchmarks time string and boxed-entry probes and a replacement in prebuilt
+dictionaries. The `dictionary_build` benchmark includes allocation, insertion
+of distinct integer keys and teardown.
+Each runs at 1, 64, 1,024 and 8,192 entries. These are eight-sample Divan
+medians on the same x86-64 Linux host, with the same benchmark applied to
+the baseline at `b9f3f8e`.
+
+| Operation               | Entries | Baseline |  Indexed |
+| ----------------------- | ------: | -------: | -------: |
+| String lookup           |       1 | 14.87 ns | 17.26 ns |
+| String lookup           |   8,192 | 67.91 µs | 65.90 ns |
+| Detached ordered update |       1 | 43.97 ns | 88.98 ns |
+| Detached ordered update |   8,192 | 135.5 µs |   126 ns |
+| Build with integer keys |   8,192 | 271.7 ms | 635.1 µs |
+
+Peak allocation for the 8,192-key build grew from 393.4 KB to 680.2 KB.
+The hash table and stored fingerprints trade memory for faster repeated
+access. The one-key measurements include the cost of choosing the small
+dictionary path.
 
 The two storage benchmarks each build a set of two-array cycles and return a
 reference to the first pair. The temporary arena uses plain indices. Keeping
@@ -165,9 +215,13 @@ retain a method after its script returns and call `pwsh_engine::invoke_bound`
 in the same session. Void calls return `None`. A returned null has its own
 retained value. Arguments from another session or stale slots are rejected.
 
-A variable passed by `[ref]` shares a traced cell with the caller. A retained
-reference can keep the value alive after the variable leaves scope. A cursor
-keeps its source and current item reachable. A range retains its parent list
+Each `[ref]` capture has its own identity and retains the variable's type
+at capture. All captures share one traced cell. A retained reference can keep
+the value alive after scope exit. Writing a boxed dictionary entry through a
+reference copies the box for a session variable and retains it for a function
+local, even when the reference escapes.
+
+A cursor keeps its source and current item reachable. A range retains its parent list
 and checks its version before access. Ordered dictionary views share the
 backing list. A shallow list copy shares boxed entries, while assigning an
 entry to a variable copies its key and value. Removing a box from the last

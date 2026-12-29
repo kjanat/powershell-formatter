@@ -8,18 +8,13 @@ pub(super) fn date_text(
     provider: &Value,
     argc: usize,
     call: &Call<'_>,
+    zone: &pwsh_runtime::TimeZone,
 ) -> Result<Value, Error> {
-    let ticks = timestamp.ticks();
     let error = || {
         (call.exception)(
             "FormatException",
             "Input string was not in a correct format.".into(),
         )
-    };
-    let culture = match provider {
-        Value::Null => "en-US",
-        Value::Culture(c) => c.as_ref(),
-        _ => return Err(call.count_error(argc)),
     };
     // Only a single UTF-16 code unit denotes a standard format specifier.
     // Custom patterns may include supplementary or unpaired units verbatim.
@@ -33,6 +28,12 @@ pub(super) fn date_text(
         [unit] => Some(char::from_u32(u32::from(*unit)).ok_or_else(error)?),
         _ => None,
     };
+    let timestamp = if spec == Some('U') {
+        zone.to_utc(timestamp)
+    } else {
+        timestamp
+    };
+    let ticks = timestamp.ticks();
     let seconds = ticks / 10_000_000;
     let days = seconds / 86400;
     let hour = seconds / 3600 % 24;
@@ -40,13 +41,26 @@ pub(super) fn date_text(
     let sec = seconds % 60;
     let frac = format!("{:07}", ticks % 10_000_000);
     let weekday = ((days + 1) % 7) as usize;
-    let culture = if matches!(spec, Some('o' | 'O' | 'r' | 'R' | 's' | 'u')) {
-        ""
+    let profile = if matches!(spec, Some('o' | 'O' | 'r' | 'R' | 's' | 'u')) {
+        Culture::lookup("", 'N')
     } else {
-        culture
+        Culture::for_provider(provider, true, if spec == Some('U') { 'U' } else { 'N' })
+    }
+    .ok_or_else(|| call.count_error(argc))?;
+    let zone_text = |n: usize| {
+        let minutes = if timestamp.kind() == DateTimeKind::Utc {
+            0
+        } else {
+            zone.at_local(timestamp).minutes()
+        };
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let (h, m) = (minutes.abs() / 60, minutes.abs() % 60);
+        match n {
+            1 => format!("{sign}{h}"),
+            2 => format!("{sign}{h:02}"),
+            _ => format!("{sign}{h:02}:{m:02}"),
+        }
     };
-    let kind = if spec == Some('U') { 'U' } else { 'N' };
-    let profile = format::Culture::lookup(culture, kind).ok_or(Error::Unsupported(call.span))?;
     // Only calendar-dependent fields can fail for dates outside this
     // calendar's supported range. Weekdays and clocks still render.
     let date = profile.calendar.components(days);
@@ -237,7 +251,7 @@ pub(super) fn date_text(
                 let suffix = match timestamp.kind() {
                     DateTimeKind::Unspecified => "",
                     DateTimeKind::Utc => "Z",
-                    DateTimeKind::Local => "+00:00",
+                    DateTimeKind::Local => &zone_text(3),
                 };
                 for _ in 0..n {
                     out.extend(suffix.encode_utf16());
@@ -247,14 +261,7 @@ pub(super) fn date_text(
                 components()?;
                 out.extend(profile.era.encode_utf16())
             }
-            'z' => out.extend(
-                match n {
-                    1 => "+0",
-                    2 => "+00",
-                    _ => "+00:00",
-                }
-                .encode_utf16(),
-            ),
+            'z' => out.extend(zone_text(n).encode_utf16()),
             _ => out.extend(std::iter::repeat_n(unit, n)),
         }
     }

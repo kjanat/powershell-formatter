@@ -45,7 +45,14 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
     }
     let info = frame.serialization_info("System.Int32".into());
     frame
-        .set_serialization_fields(info, vec![("1", Value::Int32(1))])
+        .add_field(
+            info,
+            pwsh_runtime::SerializationField {
+                name: "1".into(),
+                value: Value::Int32(1),
+                declared: "System.Int32".into(),
+            },
+        )
         .unwrap();
     values.extend([
         Value::Object(frame.reference(Value::Int32(0)).unwrap()),
@@ -92,6 +99,10 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         );
         values.push(cursor);
     }
+    let cursor = frame.field_cursor(info).unwrap();
+    assert!(frame.advance_field(cursor, false).unwrap());
+    values.push(Value::Object(cursor));
+    values.push(Value::Object(frame.current_field(cursor).unwrap()));
     values
 }
 
@@ -106,6 +117,7 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
     };
     match ty {
         "System.Object" => string("x"),
+        "System.TypeCode" => Value::TypeCode(9),
         "int" => Value::Int32(0),
         "long" => Value::Int64(0),
         "short" => Value::Int16(0),
@@ -155,6 +167,7 @@ fn catalog_invocations_reach_native_handlers() {
     let mut session = Session::default();
     let mut frame = session.frame();
     let mut visited = 0;
+    let mut additional = 0;
     let mut failed = Vec::new();
     for (i, receiver) in samples(&mut frame).into_iter().enumerate() {
         let kind = receiver_type(&frame, &receiver).unwrap();
@@ -172,7 +185,7 @@ fn catalog_invocations_reach_native_handlers() {
             let overloads = method.signatures;
             for count in (0..=10).chain([usize::MAX]) {
                 assert_eq!(
-                    method.arities.iter().any(|range| range.accepts(count)),
+                    method.overloads.iter().any(|range| range.accepts(count)),
                     accepts_signature(overloads, count),
                     "{kind:?}.{name} with {count} arguments"
                 );
@@ -184,90 +197,141 @@ fn catalog_invocations_reach_native_handlers() {
                     // Supply fresh mutable receivers for every call so one
                     // Clear or Insert cannot invalidate later probes.
                     let mut receiver = samples(&mut frame).swap_remove(i);
-                    let mut args: Vec<_> = params
-                        .split(", ")
-                        .filter(|s| !s.is_empty())
-                        .map(|param| argument(&mut frame, param))
-                        .collect();
-                    match (kind, name) {
-                        (Receiver::Array, "GetValue" | "SetValue") => {
-                            let first = usize::from(name == "SetValue");
-                            if params.contains("Params") {
-                                let ty = if params.contains("int[]") {
-                                    "Int32"
-                                } else {
-                                    "Int64"
-                                };
-                                args[first] = Value::Object(
+                    let (args, expected) = match kind {
+                        Receiver::Type => reflection::coverage::probe(&mut frame, name, sig, bound),
+                        Receiver::DateTime | Receiver::Culture => {
+                            calendar::coverage::probe(&mut frame, &receiver, name, sig, bound)
+                        }
+                        _ => {
+                            let mut args: Vec<_> = params
+                                .split(", ")
+                                .filter(|s| !s.is_empty())
+                                .map(|param| argument(&mut frame, param))
+                                .collect();
+                            match (kind, name) {
+                                (
+                                    Receiver::String,
+                                    "ToUpper" | "ToLower" | "ToUpperInvariant" | "ToLowerInvariant"
+                                    | "ToUpperOrdinal" | "ToLowerOrdinal",
+                                ) => receiver = string("aBc"),
+                                (Receiver::Rune, "CompareTo") => args[0] = Value::Rune('a'),
+                                (Receiver::Serialization, "AddValue") => args[0] = string("added"),
+                                (Receiver::Serialization, "GetDateTime") => {
+                                    let Value::Object(h) = receiver else {
+                                        unreachable!()
+                                    };
+                                    args[0] = string("date");
                                     frame
-                                        .typed_array(
-                                            ty,
-                                            vec![1],
-                                            vec![Value::default_for(ty).unwrap()],
+                                        .add_field(
+                                            h,
+                                            pwsh_runtime::SerializationField {
+                                                name: "date".into(),
+                                                value: Value::DateTime(
+                                                    pwsh_runtime::DateTime::new(
+                                                        42,
+                                                        pwsh_runtime::DateTimeKind::Unspecified,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                declared: "System.DateTime".into(),
+                                            },
                                         )
-                                        .unwrap(),
-                                );
-                            } else {
-                                receiver = Value::Object(
-                                    frame
-                                        .typed_array(
-                                            "Object",
-                                            vec![1; args.len() - first],
-                                            vec![Value::Null],
-                                        )
-                                        .unwrap(),
-                                );
+                                        .unwrap();
+                                }
+                                (Receiver::Converter, _) if !args.is_empty() => {
+                                    args[0] = match name {
+                                        "ToDateTime" => string("2024-01-02"),
+                                        "ToChar" => string("a"),
+                                        _ => Value::Int32(1),
+                                    }
+                                }
+                                (_, "HasFlag") => args[0] = receiver.clone(),
+                                (Receiver::Array, "GetValue" | "SetValue") => {
+                                    let first = usize::from(name == "SetValue");
+                                    if params.contains("Params") {
+                                        let ty = if params.contains("int[]") {
+                                            "Int32"
+                                        } else {
+                                            "Int64"
+                                        };
+                                        args[first] = Value::Object(
+                                            frame
+                                                .typed_array(
+                                                    ty,
+                                                    vec![1],
+                                                    vec![Value::default_for(ty).unwrap()],
+                                                )
+                                                .unwrap(),
+                                        );
+                                    } else {
+                                        receiver = Value::Object(
+                                            frame
+                                                .typed_array(
+                                                    "Object",
+                                                    vec![1; args.len() - first],
+                                                    vec![Value::Null],
+                                                )
+                                                .unwrap(),
+                                        );
+                                    }
+                                }
+                                (Receiver::Entries, "BinarySearch" | "SetRange") => {
+                                    receiver =
+                                        Value::Object(frame.list(vec![string("x"); 4]).unwrap())
+                                }
+                                (Receiver::String, "ToDateTime") => receiver = string("2024-01-02"),
+                                (Receiver::String, "ToChar") => receiver = string("x"),
+                                (Receiver::String, "ToBoolean") => receiver = string("true"),
+                                // Strings bind the more specific string overload even
+                                // when probing Equals(Object,Object) or GetHashCode(Object).
+                                (Receiver::Comparer, "Equals" | "GetHashCode")
+                                    if params.starts_with("System.Object") =>
+                                {
+                                    args.fill(Value::Int32(37));
+                                }
+                                (Receiver::String | Receiver::Rune, "Equals")
+                                    if params.starts_with("System.Object") =>
+                                {
+                                    args[0] = Value::Int32(37);
+                                }
+                                (Receiver::Array, "CompareTo") => args[0] = receiver.clone(),
+                                (_, "CompareTo") if params.starts_with("System.Object") => {
+                                    args[0] = Value::Null
+                                }
+                                _ => {}
                             }
+                            if name == "ToString" && matches!(args.first(), Some(Value::String(_)))
+                            {
+                                args[0] = string("G")
+                            }
+                            if name == "ToArray" && args.len() == 1 {
+                                args[0] = Value::Type("System.Object".into())
+                            }
+                            if matches!(kind, Receiver::Property) && name == "Invoke" {
+                                args = vec![Value::Int32(0)]
+                            }
+                            if matches!(kind, Receiver::Method) && name == "Invoke" {
+                                args.clear()
+                            }
+                            if name == "set_Capacity" {
+                                args[0] = Value::Int32(8)
+                            }
+                            if args == [Value::Null]
+                                || name == "AddRange"
+                                || name == "CopyTo"
+                                    && args.len() == 1
+                                    && matches!(kind, Receiver::Entries)
+                            {
+                                // Invoke's Object[] parameter would spread an Object[]
+                                // into four positional arguments without this wrapper.
+                                if bound {
+                                    args = vec![Value::Object(frame.array(args).unwrap())]
+                                }
+                            }
+                            let expected = expected_error(kind, name, args.len(), bound);
+                            (args, expected)
                         }
-                        (Receiver::Entries, "BinarySearch" | "SetRange") => {
-                            receiver = Value::Object(frame.list(vec![string("x"); 4]).unwrap())
-                        }
-                        (Receiver::String, "ToDateTime") => receiver = string("2024-01-02"),
-                        (Receiver::String, "ToChar") => receiver = string("x"),
-                        (Receiver::String, "ToBoolean") => receiver = string("true"),
-                        // Strings bind the more specific string overload even
-                        // when probing Equals(Object,Object) or GetHashCode(Object).
-                        (Receiver::Comparer, "Equals" | "GetHashCode")
-                            if params.starts_with("System.Object") =>
-                        {
-                            args.fill(Value::Int32(37));
-                        }
-                        (Receiver::String | Receiver::Rune, "Equals")
-                            if params.starts_with("System.Object") =>
-                        {
-                            args[0] = Value::Int32(37);
-                        }
-                        (Receiver::Array, "CompareTo") => args[0] = receiver.clone(),
-                        (_, "CompareTo") if params.starts_with("System.Object") => {
-                            args[0] = Value::Null
-                        }
-                        _ => {}
-                    }
-                    if name == "ToString" && matches!(args.first(), Some(Value::String(_))) {
-                        args[0] = string("G")
-                    }
-                    if name == "ToArray" && args.len() == 1 {
-                        args[0] = Value::Type("System.Object".into())
-                    }
-                    if matches!(kind, Receiver::Property) && name == "Invoke" {
-                        args = vec![Value::Int32(0)]
-                    }
-                    if matches!(kind, Receiver::Method) && name == "Invoke" {
-                        args.clear()
-                    }
-                    if name == "set_Capacity" {
-                        args[0] = Value::Int32(8)
-                    }
-                    if args == [Value::Null]
-                        || name == "AddRange"
-                        || name == "CopyTo" && args.len() == 1 && matches!(kind, Receiver::Entries)
-                    {
-                        // Invoke's Object[] parameter would spread an Object[]
-                        // into four positional arguments without this wrapper.
-                        if bound {
-                            args = vec![Value::Object(frame.array(args).unwrap())]
-                        }
-                    }
+                    };
                     let (target, method) = if bound {
                         let m = resolve(&frame, &receiver, key).unwrap();
                         (Value::Object(frame.bind(m).unwrap()), "Invoke")
@@ -275,9 +339,40 @@ fn catalog_invocations_reach_native_handlers() {
                         (receiver.clone(), name)
                     };
                     let result = invoke(&mut frame, target, method, &args, Span::new(0, 0));
-                    let expected = expected_error(kind, name, args.len(), bound);
+
                     let actual = match &result {
-                        Ok(_) => None,
+                        Ok(output) => {
+                            // PowerShell exposes IList signatures too, but dispatches a
+                            // String argument to Collection<string>'s public overload.
+                            let ty = match (kind, name) {
+                                (Receiver::StringCollection, "Add") => "void",
+                                (Receiver::StringCollection, "Remove") => "bool",
+                                _ => sig.split_whitespace().next().unwrap(),
+                            };
+                            if !returns(&frame, ty, output.as_ref()) {
+                                failed.push(format!(
+                                    "{kind:?} {sig} via {method} returned {:?} {output:?}",
+                                    output
+                                        .as_ref()
+                                        .map(|v| type_name(&frame, v, Span::default()))
+                                ));
+                            }
+                            if matches!(kind, Receiver::String) {
+                                let text = match name {
+                                    "ToUpper" | "ToUpperInvariant" | "ToUpperOrdinal" => {
+                                        Some("ABC")
+                                    }
+                                    "ToLower" | "ToLowerInvariant" | "ToLowerOrdinal" => {
+                                        Some("abc")
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(text) = text {
+                                    assert_eq!(output, &Some(string(text)), "{sig} via {method}");
+                                }
+                            }
+                            None
+                        }
                         Err(Error::Invocation { id, .. }) => Some(*id),
                         Err(other) => panic!("{kind:?} {sig} via {method}: {other:?}"),
                     };
@@ -287,12 +382,17 @@ fn catalog_invocations_reach_native_handlers() {
                         ));
                     }
                 }
-                visited += 1;
+                if matches!(kind, Receiver::FieldCursor | Receiver::Field) {
+                    additional += 1;
+                } else {
+                    visited += 1;
+                }
             }
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert_eq!(visited, 1361);
+    assert_eq!(visited, 1835);
+    assert_eq!(additional, 20);
 }
 
 // These methods are visible to reflection but either have no binding in
@@ -308,9 +408,18 @@ fn expected_error(kind: Receiver, name: &str, argc: usize, bound: bool) -> Optio
         | (Char, "ToString", 2)
         | (Char, "TryFormat", _) => "MethodCountCouldNotFindBest",
         (_, name, _) if name.starts_with("Write") => "MethodCountCouldNotFindBest",
-        (Boolean | MemberType, "TryFormat", _) if bound => {
+        (Rune, "ToString", 2) | (Rune, "TryFormat", _) => "MethodCountCouldNotFindBest",
+        (Rune, "TryEncodeToUtf8" | "TryEncodeToUtf16" | "EncodeToUtf8" | "EncodeToUtf16", _)
+        | (Comparer, "Create", _)
+            if bound =>
+        {
             "MethodArgumentConversionInvalidCastArgument"
         }
+        (
+            Boolean | MemberType | Comparison | Options | Normalization | TypeCode,
+            "TryFormat",
+            _,
+        ) if bound => "MethodArgumentConversionInvalidCastArgument",
         (_, "TryFormat", _) if bound => "MethodCountCouldNotFindBest",
         (_, name, _) if bound && name.starts_with("TryWrite") => {
             "MethodArgumentConversionInvalidCastArgument"
@@ -330,7 +439,9 @@ fn expected_error(kind: Receiver, name: &str, argc: usize, bound: bool) -> Optio
         | (Char, "ToBoolean" | "ToDecimal" | "ToDouble" | "ToSingle", _) => {
             wrapped("InvalidCastException")
         }
-        (_, "ToDateTime", _) if !matches!(kind, String) => wrapped("InvalidCastException"),
+        (_, "ToDateTime", _) if !matches!(kind, String | Converter) => {
+            wrapped("InvalidCastException")
+        }
         _ => return None,
     })
 }
@@ -357,4 +468,95 @@ fn accepts_signature(overloads: &[&str], count: usize) -> bool {
         }
         count <= max
     })
+}
+
+fn returns(frame: &Frame<'_>, ty: &str, output: Option<&Value>) -> bool {
+    let Some(value) = output else {
+        return ty == "void";
+    };
+    if ty == "System.Object" || ty == "System.Object&," {
+        return true;
+    }
+    if *value == Value::Null {
+        return matches!(
+            ty,
+            "string"
+                | "type"
+                | "System.Reflection.TypeInfo"
+                | "System.Reflection.MethodInfo"
+                | "System.Reflection.PropertyInfo"
+                | "System.Reflection.EventInfo"
+                | "System.Reflection.FieldInfo"
+                | "System.Reflection.ConstructorInfo"
+                | "System.Reflection.MethodBase"
+        );
+    }
+    let actual = type_name(frame, value, Span::new(0, 0)).unwrap();
+    if actual == ty {
+        return true;
+    }
+    if let Some(element) = ty
+        .strip_prefix("System.Collections.Generic.IEnumerable[")
+        .or_else(|| ty.strip_prefix("System.Collections.Generic.IList["))
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        let element = if element == "type" {
+            "System.Type"
+        } else {
+            element
+        };
+        return matches!(value,Value::Object(h) if matches!(frame.inspect(*h), Ok(Object::Array(a)) if a.element_type()==element.strip_prefix("System.").unwrap_or(element)));
+    }
+    match ty {
+        "System.Reflection.Assembly" => actual == "System.Reflection.RuntimeAssembly",
+        "System.Reflection.Module" => actual == "System.Reflection.RuntimeModule",
+        "System.Reflection.FieldInfo" => matches!(
+            actual.as_str(),
+            "System.Reflection.MdFieldInfo" | "System.Reflection.RtFieldInfo"
+        ),
+        "System.Reflection.MethodInfo" => actual == "System.Reflection.RuntimeMethodInfo",
+        "System.Reflection.MemberInfo" => matches!(value,Value::Metadata(m) if m.owner.is_some()),
+        "System.Globalization.Calendar" => {
+            matches!(value,Value::CultureComponent(c) if c.type_name.ends_with("Calendar"))
+        }
+        "System.Collections.ArrayList" => {
+            matches!(value,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::List(_))))
+        }
+        "int" => matches!(value, Value::Int32(_)),
+        "short" => matches!(value, Value::Int16(_)),
+        "long" => matches!(value, Value::Int64(_)),
+        "uint" => matches!(value, Value::UInt32(_)),
+        "ushort" => matches!(value, Value::UInt16(_)),
+        "ulong" => matches!(value, Value::UInt64(_)),
+        "bool" => matches!(value, Value::Boolean(_)),
+        "float" => matches!(value, Value::Single(_)),
+        "char" | "System.Char&," => matches!(value, Value::Char(_)),
+        "string" => matches!(value, Value::Utf16(_) | Value::String(_)),
+        "type" | "System.Reflection.TypeInfo" => matches!(value, Value::Type(_)),
+        "System.Object[]" => {
+            matches!(value, Value::Object(h) if matches!(frame.inspect(*h), Ok(Object::Array(a)) if a.assignable_to("Object[]")))
+        }
+        "array" => actual.ends_with(']'),
+        "ordered" => actual == "System.Collections.Specialized.OrderedDictionary",
+        "cultureinfo" => matches!(value, Value::Culture(_)),
+        "System.Collections.ICollection" => {
+            matches!(value,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::View(_)|Object::Array(_))))
+        }
+        "System.Collections.IEnumerator"
+        | "System.Collections.IDictionaryEnumerator"
+        | "System.Collections.Generic.IEnumerator[char]"
+        | "System.Collections.Generic.IEnumerator[string]"
+        | "System.Collections.Generic.IEnumerator[System.Text.Rune]" => {
+            matches!(value,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::Enumerator(_))))
+        }
+        "System.Management.Automation.PSMemberInfo" => {
+            matches!(value,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::Member(_))))
+        }
+        "System.Collections.ObjectModel.Collection[string]" => {
+            matches!(value,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::StringCollection(_))))
+        }
+        _ => actual
+            .strip_prefix("System.")
+            .is_some_and(|s| s.eq_ignore_ascii_case(ty)),
+    }
 }

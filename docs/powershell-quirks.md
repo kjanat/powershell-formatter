@@ -151,7 +151,7 @@ passes a CLR null string. This is a PowerShell binding distinction. The
 [regression](../crates/pwsh-engine/tests/string_methods.rs) covers both call
 paths and verifies that invalid comparison modes still raise a binding error.
 
-## 8. An offset before the first calendar day wraps forward
+## 8. The first calendar day depends on the local offset
 
 On a UTC host, run the following in PowerShell 7.7.1.
 
@@ -160,14 +160,57 @@ On a UTC host, run the following in PowerShell 7.7.1.
 '9999-12-31T23:59:59-00:01'.ToDateTime($null).ToString('O')
 ```
 
-The first conversion returns `0001-01-01T23:59:00.0000000+00:00`.
-The actual instant falls one minute before the minimum representable date.
-The second conversion throws `FormatException` for exceeding the maximum.
+The first instant is one minute before midnight at the beginning of year 1
+in UTC. The **local** result depends on the historical offset in effect for
+that year. These are the observed first results on three PowerShell hosts.
 
-**We reject both out-of-range dates.** Wrapping would silently move the
-first instant forward by a day. Valid zoned timestamps keep the local kind
-after conversion. [Date regressions](../crates/pwsh-engine/tests/scalar_methods.rs)
-cover the boundary and round-trip formats.
+| Host                  | Local offset at year 1 | PowerShell result                   |
+| --------------------- | ---------------------- | ----------------------------------- |
+| UTC                   | +00:00                 | `0001-01-01T23:59:00.0000000+00:00` |
+| Reported Windows host | +01:00                 | `0001-01-01T00:59:00.0000000+01:00` |
+| Reported Linux host   | +00:18                 | `0001-01-01T00:17:00.0000000+00:18` |
+
+The Windows and Linux results both represent the original instant. The UTC
+result silently advances it by a day. The second conversion throws
+`FormatException` on all three hosts.
+
+**We check the range after applying the local offset.** The default UTC
+session rejects both examples with `FormatException`. A host can supply
+[time-zone rules](../crates/pwsh-runtime/README.md) to reproduce either
+valid result. The offset depends on the configured zone and its historical
+data, so an operating system name alone cannot determine it.
+[Date regressions](../crates/pwsh-engine/tests/calendar.rs) cover all
+three offsets and a repeated hour at the end of daylight saving time.
+
+## 9. Assigning a boxed dictionary entry through a reference
+
+PowerShell 7.7.1 prints `1` and then `9` when this runs in a fresh session
+with `pwsh -NoProfile -File`. The two assignments differ only in scope.
+
+```powershell
+$x = 0
+$e = ([ordered]@{A = 1 }).Keys.SyncRoot.Item(0)
+$r = [ref]$x
+$r.Value = $e
+$e.set_Value(9)
+$x.Value
+function Test-Local {
+  $x = 0
+  $e = ([ordered]@{A = 1 }).Keys.SyncRoot.Item(0)
+  $r = [ref]$x
+  $r.Value = $e
+  $e.set_Value(9)
+  $x.Value
+}
+Test-Local
+```
+
+The session variable receives a copy. The function slot retains the box,
+even before the function returns. Calling `$r.set_Value($e)` gives the same
+results. This is observable aliasing behavior. We match it for both call
+forms and keep the distinction when a reference escapes the function.
+[Regression tests](../crates/pwsh-engine/tests/collection_methods.rs)
+cover both forms and an escaped local.
 
 ## Maintaining the parser record
 

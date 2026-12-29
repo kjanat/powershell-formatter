@@ -114,3 +114,76 @@ fn borrowed_entry_search(bencher: Bencher, count: usize) {
             .position(std::convert::identity)
     });
 }
+
+#[divan::bench(args = [1, 64, 1024, 8192])]
+fn dictionary_lookup(bencher: Bencher, count: usize) {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let h = frame.dictionary(pwsh_runtime::Order::Unordered);
+    for i in 0..count {
+        frame
+            .set(h, &format!("item{i}"), Value::Int32(i as i32))
+            .unwrap();
+    }
+    let pwsh_runtime::Object::Dictionary(d) = frame.inspect(h).unwrap() else {
+        unreachable!()
+    };
+    let key = format!("ITEM{}", count - 1);
+    assert_eq!(d.get(&key), Some(&Value::Int32(count as i32 - 1)));
+    bencher.bench_local(|| d.get(black_box(&key)));
+}
+
+#[divan::bench(args = [1, 64, 1024, 8192])]
+fn dictionary_build(count: usize) {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let h = frame.dictionary(pwsh_runtime::Order::Unordered);
+    for i in 0..count {
+        frame
+            .set_key(h, Value::Int32(i as i32), Value::Null)
+            .unwrap();
+    }
+    black_box(frame.inspect(h).unwrap());
+}
+
+#[divan::bench(args = [1, 64, 1024, 8192])]
+fn detached_ordered_update(bencher: Bencher, count: usize) {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let h = frame.dictionary(pwsh_runtime::Order::Ordered);
+    for i in 0..count {
+        frame
+            .set(h, &format!("item{i}"), Value::Int32(i as i32))
+            .unwrap();
+    }
+    let key = Value::String(format!("ITEM{}", count - 1).into());
+    frame.set_key(h, key.clone(), Value::Null).unwrap();
+    bencher.bench_local(|| {
+        frame
+            .set_key(h, black_box(key.clone()), Value::Null)
+            .unwrap()
+    });
+}
+
+#[divan::bench(args = [1, 64, 1024, 8192])]
+fn boxed_key_lookup(bencher: Bencher, count: usize) {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let h = frame.dictionary(pwsh_runtime::Order::Unordered);
+    for i in 0..count {
+        let key = frame.entry(Value::Int32(i as i32), Value::Null).unwrap();
+        frame
+            .set_key(h, Value::Object(key), Value::Boolean(true))
+            .unwrap();
+    }
+    let probe = Value::Object(
+        frame
+            .entry(Value::Int32(count as i32 - 1), Value::Null)
+            .unwrap(),
+    );
+    let pwsh_runtime::Object::Dictionary(d) = frame.inspect(h).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(d.get_key(frame.key(&probe)), Some(&Value::Boolean(true)));
+    bencher.bench_local(|| d.get_key(frame.key(black_box(&probe))));
+}

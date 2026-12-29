@@ -45,6 +45,29 @@ pub(super) fn read(
     Ok(eval(ast, scopes, frame, id)?.unwrap_or(Value::Null))
 }
 
+// Allocate a cell only for a variable whose reference or boxed identity
+// escapes. Typed [ref] wrappers share this cell across assignments.
+fn variable_cell(
+    ast: &Ast,
+    scopes: &[Scope<'_>],
+    frame: &mut Frame<'_>,
+    id: NodeId,
+    value: &Value,
+) -> Option<(pwsh_runtime::Handle, pwsh_runtime::VariableKind)> {
+    let key = super::variable_key(variable(ast, id).ok()?);
+    let scope = ancestors(scopes).find(|s| s.variables.contains_key(&key))?;
+    let mut cells = scope.references.borrow_mut();
+    let cell = *cells
+        .entry(key)
+        .or_insert_with(|| frame.reference(value.clone()).expect("live variable"));
+    let kind = if scope.caller.is_none() {
+        pwsh_runtime::VariableKind::Session
+    } else {
+        pwsh_runtime::VariableKind::Local
+    };
+    Some((cell, kind))
+}
+
 fn array(frame: &mut Frame<'_>, values: Vec<Value>) -> Value {
     Value::Object(
         frame
@@ -210,8 +233,10 @@ pub(super) fn eval(
                 // cursor or mutates a collection it returned.
                 if let Some(value) = values.pop().unwrap() {
                     let items = if let Value::Object(h) = value
-                        && matches!(frame.inspect(h), Ok(Object::Enumerator(_)))
-                    {
+                        && matches!(
+                            frame.inspect(h),
+                            Ok(Object::Enumerator(_) | Object::FieldCursor(_))
+                        ) {
                         drain(frame, h, span)?
                     } else {
                         enumerable(frame, value, span)?
@@ -239,7 +264,7 @@ pub(super) fn eval(
         let mut args = args.into_iter().map(|v| v.unwrap_or(Value::Null));
         let result = match &ast[id] {
             Node::VariableExpression { .. } => {
-                let key = identifier(variable(ast, id)?);
+                let key = super::variable_key(variable(ast, id)?);
                 match key.as_str() {
                     "NULL" => Value::Null,
                     "TRUE" => Value::Boolean(true),
@@ -268,9 +293,7 @@ pub(super) fn eval(
                 if type_name.full_name.eq_ignore_ascii_case("ref") {
                     let ty = members::reference_type(frame, &value, span)?;
                     if let Node::VariableExpression { .. } = ast[*child] {
-                        let key = identifier(variable(ast, *child)?);
-                        let scope = ancestors(scopes)
-                            .find(|s| s.variables.contains_key(&key))
+                        let (cell, kind) = variable_cell(ast, scopes, frame, *child, &value)
                             .ok_or_else(|| Error::Invocation {
                                 span,
                                 id: "NonExistingVariableReference",
@@ -278,15 +301,11 @@ pub(super) fn eval(
                                     "[ref] cannot be applied to a variable that does not exist."
                                         .into(),
                             })?;
-                        let mut cells = scope.references.borrow_mut();
-                        let cell = *cells.entry(key.clone()).or_insert_with(|| {
-                            frame.typed_reference(value, Some(ty)).expect("live value")
-                        });
-                        if matches!(key.as_str(), "_" | "PSITEM") {
-                            cells.insert("_".into(), cell);
-                            cells.insert("PSITEM".into(), cell);
-                        }
-                        Value::Object(cell)
+                        Value::Object(
+                            frame
+                                .capture_reference(cell, kind, ty)
+                                .expect("live variable cell"),
+                        )
                     } else {
                         Value::Object(
                             frame
@@ -295,7 +314,7 @@ pub(super) fn eval(
                         )
                     }
                 } else if let Some(result) =
-                    members::types::cast(&type_name.full_name, &value, span)
+                    members::types::cast(frame, &type_name.full_name, &value, span)
                 {
                     result?
                 } else if type_name.full_name.eq_ignore_ascii_case("ordered") {
@@ -370,7 +389,12 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    members::types::static_value(&type_name.full_name, name(ast, *member)?, span)?
+                    members::types::static_field(
+                        frame,
+                        &type_name.full_name,
+                        name(ast, *member)?,
+                        span,
+                    )?
                 } else {
                     let receiver = args.next().unwrap();
                     match args.next() {
@@ -397,7 +421,7 @@ pub(super) fn eval(
                 is_static,
                 null_conditional: false,
                 generic_type_arguments: None,
-                ..
+                arguments,
             } => {
                 refresh_separator(scopes, frame, span)?;
                 let key = name(ast, *member)?;
@@ -405,21 +429,26 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    members::types::construct(
+                    members::types::construct_with_capture(
                         frame,
                         &type_name.full_name,
                         key,
                         &args.collect::<Vec<_>>(),
                         span,
+                        |frame, index, value| {
+                            let arg = *arguments.as_ref()?.get(index)?;
+                            variable_cell(ast, scopes, frame, arg, value).map(|(h, _)| h)
+                        },
                     )?
                 } else {
                     let receiver = args.next().unwrap();
-                    values.push(members::invoke(
+                    values.push(members::invoke_expression(
                         frame,
                         receiver,
                         key,
                         &args.collect::<Vec<_>>(),
                         span,
+                        arguments.as_deref().map(|ids| (ast, ids)),
                     )?);
                     continue;
                 }

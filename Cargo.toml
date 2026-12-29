@@ -16,6 +16,7 @@ license      = "MIT"
 bitflags              = "2"
 divan                 = "0.1"
 dprint-core           = { version = "0.80", features = ["wasm"] }
+hashbrown             = { version = "0.17", default-features = false }
 icu_collator          = "2"
 icu_locale            = "2"
 json-schema-sort      = { version = "0.1", default-features = false }
