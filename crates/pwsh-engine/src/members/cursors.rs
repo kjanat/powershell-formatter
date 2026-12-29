@@ -389,8 +389,28 @@ pub(super) fn invoke(
     Ok(result)
 }
 
+// Implicit enumeration reports PowerShell's pipeline diagnostics, distinct
+// from calling GetEnumerator or MoveNext as an explicit method.
+pub(crate) fn start(frame: &mut Frame<'_>, source: &Value, span: Span) -> Result<Handle, Error> {
+    let error = |_, detail: String| Error::Invocation {
+        span,
+        id: "ExceptionInGetEnumerator",
+        message: format!(
+            r#"The following exception occurred while trying to enumerate the collection: "{detail}"."#
+        ),
+    };
+    match create(frame, source, "GetEnumerator", &[], span, &error, false)? {
+        Some(Value::Object(h)) => Ok(h),
+        _ => Err(Error::InvalidArgumentHandle),
+    }
+}
+
 pub(crate) fn next(frame: &mut Frame<'_>, h: Handle, span: Span) -> Result<Option<Value>, Error> {
-    let error = |id, message| Error::Invocation { span, id, message };
+    let error = |_, detail: String| Error::Invocation {
+        span,
+        id: "BadEnumeration",
+        message: format!("An error occurred while enumerating through a collection: {detail}."),
+    };
     if invoke(frame, h, "MoveNext", span, &error)? != Some(Value::Boolean(true)) {
         return Ok(None);
     }

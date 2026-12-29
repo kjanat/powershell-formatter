@@ -638,3 +638,68 @@ fn ordered_cursors_observe_box_mutation_and_cast_only_on_access() {
     );
     assert_eq!(errors, ["InvalidCastException", "NullReferenceException"]);
 }
+
+#[test]
+fn pipeline_enumeration_checks_live_versions_and_preserves_error_context() {
+    assert_eq!(
+        events(
+            r#"
+            $a=([ordered]@{A=1;B=2}).Keys.SyncRoot
+            $r=$a.GetRange(1,1)
+            $e=$a.GetEnumerator()
+            $a | ForEach-Object { $_.Key; $a.Clear() }
+            $r
+            @($r)
+            [object[]]$r
+            $e
+            42
+        "#
+        ),
+        (
+            vec![text("A"), Value::Int32(42)],
+            vec![
+                "BadEnumeration".into(),
+                "ExceptionInGetEnumerator".into(),
+                "ExceptionInGetEnumerator".into(),
+                "InvalidCastExceptionEnumerableToArray".into(),
+                "BadEnumeration".into()
+            ]
+        )
+    );
+    assert_eq!(
+        values("$e=(1,2).GetEnumerator();([object[]]$e).Count;@($e).Count;$e.MoveNext()"),
+        [Value::Int32(1), Value::Int32(2), Value::Boolean(false)]
+    );
+}
+
+#[test]
+fn array_expressions_consume_each_statement_before_the_next_mutation() {
+    assert_eq!(
+        events(
+            r#"
+            $e=(1,2).GetEnumerator()
+            @($e;$e.MoveNext())
+            $a=([ordered]@{A=1;B=2}).Keys.SyncRoot
+            $r=$a.GetRange(1,1)
+            @($r;$a.Clear()).Count
+            [string]$r
+            $r[0,1].Count
+            $r[0,1]
+            42
+        "#
+        ),
+        (
+            vec![
+                Value::Int32(1),
+                Value::Int32(2),
+                Value::Boolean(false),
+                Value::Int32(1),
+                Value::Int32(2),
+                Value::Null,
+                Value::Null,
+                Value::Int32(42)
+            ],
+            vec!["InvalidCastFromAnyTypeToString".into()]
+        )
+    );
+}

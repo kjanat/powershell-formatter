@@ -1,19 +1,37 @@
 use super::*;
 
-pub(super) fn enumerable(frame: &mut Frame<'_>, value: Value) -> Vec<Value> {
+pub(super) fn enumerable(
+    frame: &mut Frame<'_>,
+    value: Value,
+    span: Span,
+) -> Result<Vec<Value>, Error> {
     if value == Value::AutomationNull {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if let Value::Object(h) = value {
         match frame.inspect(h) {
-            Ok(Object::Array(a)) => return a.to_vec(),
-            Ok(Object::StringCollection(items)) => return items.clone(),
-            Ok(Object::List(_)) => return frame.list_items(h).unwrap_or_default(),
-            Ok(Object::View(view)) => return members::enumerate_view(frame, *view),
+            Ok(Object::Array(a)) => return Ok(a.to_vec()),
+            Ok(Object::StringCollection(items)) => return Ok(items.clone()),
+            Ok(Object::List(_) | Object::View(_)) => {
+                let cursor = members::cursors::start(frame, &value, span)?;
+                return drain(frame, cursor, span);
+            }
             _ => {}
         }
     }
-    vec![value]
+    Ok(vec![value])
+}
+
+fn drain(
+    frame: &mut Frame<'_>,
+    cursor: pwsh_runtime::Handle,
+    span: Span,
+) -> Result<Vec<Value>, Error> {
+    let mut items = Vec::new();
+    while let Some(item) = members::cursors::next(frame, cursor, span)? {
+        items.push(item);
+    }
+    Ok(items)
 }
 
 pub(super) fn read(
@@ -67,6 +85,7 @@ pub(super) fn eval(
 ) -> Result<Option<Value>, Error> {
     enum Work {
         Visit(NodeId),
+        Drain(Span),
         Apply(NodeId, usize),
     }
     let mut work = vec![Work::Visit(root)];
@@ -127,7 +146,8 @@ pub(super) fn eval(
                             return Err(Error::Unsupported(ast.span(id)));
                         };
                         for n in statements.iter().rev() {
-                            visit(*n)
+                            work.push(Work::Drain(ast.span(*n)));
+                            work.push(Work::Visit(*n));
                         }
                     }
                     Node::Hashtable { key_value_pairs } => {
@@ -137,6 +157,21 @@ pub(super) fn eval(
                         }
                     }
                     _ => {}
+                }
+                continue;
+            }
+            Work::Drain(span) => {
+                // Capture each statement before a later one moves the same
+                // cursor or mutates a collection it returned.
+                if let Some(value) = values.pop().unwrap() {
+                    let items = if let Value::Object(h) = value
+                        && matches!(frame.inspect(h), Ok(Object::Enumerator(_)))
+                    {
+                        drain(frame, h, span)?
+                    } else {
+                        enumerable(frame, value, span)?
+                    };
+                    values.extend(items.into_iter().map(Some));
                 }
                 continue;
             }
@@ -152,11 +187,7 @@ pub(super) fn eval(
         }
         let args = values.split_off(start);
         if matches!(&ast[id], Node::ArrayExpression { .. }) {
-            let items = args
-                .into_iter()
-                .flatten()
-                .flat_map(|v| enumerable(frame, v))
-                .collect();
+            let items = args.into_iter().flatten().collect();
             values.push(Some(array(frame, items)));
             continue;
         }
@@ -267,7 +298,12 @@ pub(super) fn eval(
                         } else {
                             Value::String(
                                 data::join_string(frame, &value, span, &separator(scopes, frame)?)
-                                    .ok_or_else(unsupported)?
+                                    .ok_or_else(|| Error::Invocation {
+                                        span,
+                                        id: "InvalidCastFromAnyTypeToString",
+                                        message: "Cannot convert value to type System.String."
+                                            .into(),
+                                    })?
                                     .into(),
                             )
                         }

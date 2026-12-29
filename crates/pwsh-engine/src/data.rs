@@ -256,7 +256,11 @@ pub(super) fn join_string(
     // A cast joins the top-level elements using the output field
     // separator. Nested containers use ToString(), even for self-references.
     let mut text = String::new();
-    for (i, item) in enumerable(frame, value.clone()).iter().enumerate() {
+    for (i, item) in enumerable(frame, value.clone(), span)
+        .ok()?
+        .iter()
+        .enumerate()
+    {
         if i != 0 {
             text.push_str(separator);
         }
@@ -458,7 +462,20 @@ pub(super) fn convert(
                         .ok_or_else(unsupported)?;
                     results.extend(s.encode_utf16().map(Value::Char));
                 } else {
-                    let entries = enumerable(frame, value);
+                    let entries = enumerable(frame, value.clone(), span).map_err(|error| {
+                        let Error::Invocation { message, .. } = error else {
+                            return error;
+                        };
+                        let from = crate::members::type_name(frame, &value, span).unwrap_or_default();
+                        let message = format!(
+                            r#"Cannot convert value "{from}" to type "System.{name}". Error: "{message}""#
+                        );
+                        Error::Invocation {
+                            span,
+                            id: "InvalidCastExceptionEnumerableToArray",
+                            message,
+                        }
+                    })?;
                     remaining = remaining
                         .checked_sub(entries.len())
                         .ok_or_else(unsupported)?;
@@ -577,14 +594,13 @@ pub(super) fn index(
     let unsupported = || Error::Unsupported(span);
     // A one-item slice is still an Object[], unlike a single scalar index.
     let slice = matches!(key, Value::Object(h) if matches!(frame.inspect(h), Ok(Object::Array(_) | Object::View(_) | Object::List(_) | Object::StringCollection(_))));
-    let indices = enumerable(frame, key);
+    let indices = enumerable(frame, key, span)?;
     let object = match target {
         Value::Object(h) => Some(frame.inspect(*h).map_err(|_| unsupported())?),
         Value::Null => return Err(unsupported()),
         _ => None,
     };
-    if !slice
-        && let Value::Object(h) = target
+    if let Value::Object(h) = target
         && matches!(
             object,
             Some(
@@ -596,20 +612,28 @@ pub(super) fn index(
             )
         )
     {
-        let n = indices
-            .first()
-            .and_then(subscript)
-            .ok_or_else(unsupported)?;
-        let Ok(count) = frame.list_count(*h) else {
-            return Ok(Value::Null);
-        };
-        let Some(i) = position(count, n) else {
-            return Ok(Value::Null);
-        };
-        return frame.list_item(*h, i).map_err(|_| unsupported());
+        // IList slices index each element independently. Missing positions
+        // and invalidated range getters yield null without enumeration.
+        let count = frame.list_count(*h).unwrap_or(0);
+        let mut values = Vec::with_capacity(indices.len());
+        for key in indices {
+            let n = subscript(&key).ok_or_else(unsupported)?;
+            let value = match position(count, n) {
+                Some(i) => frame.list_item(*h, i).map_err(|_| unsupported())?,
+                None => Value::Null,
+            };
+            if !slice {
+                return Ok(value);
+            }
+            values.push(value);
+        }
+        return frame
+            .array(values)
+            .map(Value::Object)
+            .map_err(|_| unsupported());
     }
-    if matches!(object, Some(Object::View(_) | Object::List(_))) {
-        let entries = enumerable(frame, target.clone());
+    if matches!(object, Some(Object::View(_))) {
+        let entries = enumerable(frame, target.clone(), span)?;
         let mut values = Vec::new();
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;

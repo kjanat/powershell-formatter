@@ -470,7 +470,7 @@ pub(super) fn read(
         if !path.is_empty()
             && let Some(found) = property(frame, &value, key, &folded, span)?
         {
-            results.extend(crate::expressions::enumerable(frame, found));
+            results.extend(crate::expressions::enumerable(frame, found, span)?);
             continue;
         }
         let Value::Object(h) = value else { continue };
@@ -480,8 +480,9 @@ pub(super) fn read(
         let items = match frame.inspect(h) {
             Ok(Object::Array(a)) => a.to_vec(),
             Ok(Object::StringCollection(items)) => items.clone(),
-            Ok(Object::View(v)) => enumerate_view(frame, *v),
-            Ok(Object::List(_)) => frame.list_items(h).map_err(|_| Error::Unsupported(span))?,
+            Ok(Object::View(_) | Object::List(_)) => {
+                crate::expressions::enumerable(frame, value.clone(), span)?
+            }
             _ => continue,
         };
         path.push(h);

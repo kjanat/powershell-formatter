@@ -622,7 +622,16 @@ fn output(
         Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Enumerator(_))) => {
             Stream::Cursor(h, ast.span(id))
         }
-        Some(value) => Stream::Values(enumerable(frame, value).into_iter()),
+        Some(value @ Value::Object(h))
+            if matches!(
+                frame.inspect(h),
+                Ok(Object::List(_) | Object::View(_) | Object::StringCollection(_))
+            ) =>
+        {
+            let span = ast.span(id);
+            Stream::Cursor(members::cursors::start(frame, &value, span)?, span)
+        }
+        Some(value) => Stream::Values(enumerable(frame, value, ast.span(id))?.into_iter()),
         None => Stream::Done,
     })
 }
