@@ -72,6 +72,20 @@ try {
 			$child.RedirectStandardInput = $true
 			$child.RedirectStandardOutput = $env:PROBE_PRIVATE -eq 'yes'
 			$child.RedirectStandardError = $child.RedirectStandardOutput
+			if ($IsWindows -and $child.RedirectStandardOutput) {
+				# CreateProcess can also inherit the original pipe handles
+				# even when .NET supplies a new pair for stdout and stderr.
+				Add-Type -Name ProbeHandles -Namespace Oracle -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern System.IntPtr GetStdHandle(int id);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool SetHandleInformation(System.IntPtr handle, uint mask, uint flags);
+'@
+				foreach ($id in -11, -12) {
+					$handle = [Oracle.ProbeHandles]::GetStdHandle($id)
+					if (![Oracle.ProbeHandles]::SetHandleInformation($handle, 1, 0)) { exit 9 }
+				}
+			}
 			$child.WorkingDirectory = [IO.Path]::GetTempPath()
 			foreach ($a in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30') {
 				$child.ArgumentList.Add($a)
