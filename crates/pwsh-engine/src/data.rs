@@ -1,0 +1,661 @@
+//! Numeric values and CLR array operations. Type names below are the short
+//! CLR names stored in the heap, independent of aliases in the script.
+use crate::Error;
+use crate::expressions::enumerable;
+use pwsh_ast::Constant;
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::Span;
+use pwsh_runtime::Decimal;
+use pwsh_runtime::Frame;
+use pwsh_runtime::Object;
+use pwsh_runtime::Order;
+use pwsh_runtime::Value;
+use pwsh_runtime::split_array_type;
+
+fn type_name(name: &str) -> Option<String> {
+    let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
+    let name = base.to_ascii_lowercase();
+    let base = match name.strip_prefix("system.").unwrap_or(&name) {
+        "bool" | "boolean" => "Boolean",
+        "char" => "Char",
+        "byte" => "Byte",
+        "sbyte" => "SByte",
+        "short" | "int16" => "Int16",
+        "ushort" | "uint16" => "UInt16",
+        "int" | "int32" => "Int32",
+        "uint" | "uint32" => "UInt32",
+        "long" | "int64" => "Int64",
+        "ulong" | "uint64" => "UInt64",
+        "float" | "single" => "Single",
+        "double" => "Double",
+        "decimal" => "Decimal",
+        "string" => "String",
+        "object" => "Object",
+        _ => return None,
+    };
+    // A type accelerator such as [int] isn't a member of System.
+    if let Some(qualified) = name.strip_prefix("system.")
+        && !base.eq_ignore_ascii_case(qualified)
+    {
+        return None;
+    }
+    let canonical = format!("{base}{suffix}");
+    Value::default_for(&canonical)?;
+    Some(canonical)
+}
+
+fn decimal(text: &str) -> Option<Decimal> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let magnitude = format!("{whole}{fraction}").parse::<u128>().ok()?;
+    if magnitude >= 1 << 96 {
+        return None;
+    }
+    Decimal::new(
+        [
+            magnitude as u32,
+            (magnitude >> 32) as u32,
+            (magnitude >> 64) as u32,
+        ],
+        text.starts_with('-'),
+        u8::try_from(fraction.len()).ok()?,
+    )
+}
+
+pub(super) fn constant(literal: &Constant, span: Span) -> Result<Value, Error> {
+    // The parser already applied radix, unit, suffix and rounding rules.
+    let text = &literal.value;
+    let value = match literal.type_name.as_str() {
+        "System.Decimal" => decimal(text).map(Value::Decimal),
+        "System.Double" => text.parse().ok().map(Value::Double),
+        "System.Boolean" => text.to_ascii_lowercase().parse().ok().map(Value::Boolean),
+        ty => ty
+            .strip_prefix("System.")
+            .and_then(|name| integral(name, text.parse().ok()?)),
+    };
+    value.ok_or(Error::Unsupported(span))
+}
+
+pub(super) fn max_value(name: &str, span: Span) -> Result<Value, Error> {
+    Ok(match type_name(name).as_deref() {
+        Some("Byte") => Value::Byte(u8::MAX),
+        Some("SByte") => Value::SByte(i8::MAX),
+        Some("Char") => Value::Char(u16::MAX),
+        Some("Int16") => Value::Int16(i16::MAX),
+        Some("UInt16") => Value::UInt16(u16::MAX),
+        Some("Int32") => Value::Int32(i32::MAX),
+        Some("UInt32") => Value::UInt32(u32::MAX),
+        Some("Int64") => Value::Int64(i64::MAX),
+        Some("UInt64") => Value::UInt64(u64::MAX),
+        Some("Single") => Value::Single(f32::MAX),
+        Some("Double") => Value::Double(f64::MAX),
+        Some("Decimal") => Value::Decimal(Decimal::new([u32::MAX; 3], false, 0).unwrap()),
+        _ => return Err(Error::Unsupported(span)),
+    })
+}
+
+fn integral(name: &str, n: i128) -> Option<Value> {
+    Some(match name {
+        "Byte" => Value::Byte(n.try_into().ok()?),
+        "SByte" => Value::SByte(n.try_into().ok()?),
+        "Char" => Value::Char(n.try_into().ok()?),
+        "Int16" => Value::Int16(n.try_into().ok()?),
+        "UInt16" => Value::UInt16(n.try_into().ok()?),
+        "Int32" => Value::Int32(n.try_into().ok()?),
+        "UInt32" => Value::UInt32(n.try_into().ok()?),
+        "Int64" => Value::Int64(n.try_into().ok()?),
+        "UInt64" => Value::UInt64(n.try_into().ok()?),
+        _ => return None,
+    })
+}
+
+// Use the literal parser for radix, units and suffixes. Conversion is
+// data-only: the constant must occupy the entire trimmed string. In
+// particular trailing statements, comments and parentheses are invalid.
+fn numeric_string(text: &str) -> Option<Value> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(Value::Int32(0));
+    }
+    if let Ok(n) = text.parse::<i64>() {
+        return Some(Value::Int64(n));
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.eq_ignore_ascii_case("nan") || unsigned.eq_ignore_ascii_case("infinity") {
+        return text.parse().ok().map(Value::Double);
+    }
+    let parsed = pwsh_ast::parse(text);
+    if !parsed.is_valid() {
+        return None;
+    }
+    let ast = &parsed.ast;
+    let id = ast.find(ast.root(), Nested::Skip, |node| {
+        matches!(node, Node::ConstantExpression { .. })
+    })?;
+    let Node::ConstantExpression { value } = &ast[id] else {
+        return None;
+    };
+    if ast.text(id) != text {
+        return None;
+    }
+    constant(value, ast.span(id)).ok()
+}
+
+// When the inferred signed literal does not fit, PowerShell can still
+// parse an unsuffixed hex string at the destination integer's bit width.
+fn hex_integer(name: &str, text: &str) -> Option<Value> {
+    let text = text.trim();
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    let bits = u64::from_str_radix(digits, 16).ok()?;
+    Some(match name {
+        "SByte" => Value::SByte(u8::try_from(bits).ok()? as i8),
+        "Int16" => Value::Int16(u16::try_from(bits).ok()? as i16),
+        "Int32" => Value::Int32(u32::try_from(bits).ok()? as i32),
+        "Int64" => Value::Int64(bits as i64),
+        _ => integral(name, i128::from(bits))?,
+    })
+}
+
+pub(super) fn integer(value: &Value) -> Option<i128> {
+    Some(match value {
+        Value::Null => 0,
+        Value::Boolean(b) => i128::from(*b),
+        Value::Char(n) | Value::UInt16(n) => i128::from(*n),
+        Value::Byte(n) => i128::from(*n),
+        Value::SByte(n) => i128::from(*n),
+        Value::Int16(n) => i128::from(*n),
+        Value::Int32(n) => i128::from(*n),
+        Value::UInt32(n) => i128::from(*n),
+        Value::Int64(n) => i128::from(*n),
+        Value::UInt64(n) => i128::from(*n),
+        Value::Single(n) if n.is_finite() => n.round_ties_even() as i128,
+        Value::Double(n) if n.is_finite() => n.round_ties_even() as i128,
+        Value::Decimal(d) => {
+            let unit = 10i128.pow(d.scale().into());
+            let n = d.magnitude() as i128;
+            let (whole, twice) = (n / unit, (n % unit) * 2);
+            let rounded = whole + i128::from(twice > unit || (twice == unit && whole % 2 == 1));
+            if d.negative { -rounded } else { rounded }
+        }
+        Value::String(s) => integer(&numeric_string(s)?)?,
+        _ => return None,
+    })
+}
+
+fn real(value: &Value) -> Option<f64> {
+    match value {
+        Value::Single(n) => Some(f64::from(*n)),
+        Value::Double(n) => Some(*n),
+        Value::Decimal(d) => d.to_string().parse().ok(),
+        Value::String(s) => real(&numeric_string(s)?),
+        other => Some(integer(other)? as f64),
+    }
+}
+
+// PowerShell's cast of a floating-point value retains the binary value up to
+// Decimal's scale and coefficient limits. Literal decimals never pass through f64.
+fn float_decimal(number: f64) -> Option<Decimal> {
+    if !number.is_finite() || number.abs() >= 2f64.powi(96) {
+        return None;
+    }
+    if number.abs() <= 0.5e-28 {
+        return Decimal::new([0; 3], false, 0);
+    }
+    let exponent = ((number.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let needed = 52 - exponent - number.to_bits().trailing_zeros().min(52) as i32;
+    (0..=needed.clamp(0, 28) as usize)
+        .rev()
+        .find_map(|places| decimal(&format!("{number:.places$}")))
+}
+
+pub(super) fn scalar_string(value: &Value) -> Option<String> {
+    Some(match value {
+        Value::Null => String::new(),
+        Value::Char(c) => char::from_u32(u32::from(*c))?.to_string(),
+        Value::Boolean(true) => "True".into(),
+        Value::Boolean(false) => "False".into(),
+        Value::String(s) => s.to_string(),
+        Value::Decimal(d) => d.to_string(),
+        Value::Single(n) => pwsh_runtime::powershell_single(*n),
+        Value::Double(n) => pwsh_runtime::powershell_double(*n),
+        _ => integer(value)?.to_string(),
+    })
+}
+
+fn cast_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
+    join_string(frame, value, span, " ")
+}
+
+pub(super) fn join_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+    separator: &str,
+) -> Option<String> {
+    let Value::Object(h) = value else {
+        return scalar_string(value);
+    };
+    match frame.inspect(*h).ok()? {
+        Object::Dictionary(_) => return crate::members::type_name(frame, value, span).ok(),
+        Object::Member(_) => return members_string(frame, value, span),
+        _ => {}
+    }
+    // A cast joins the top-level elements using the output field
+    // separator. Nested containers use ToString(), even for self-references.
+    let mut text = String::new();
+    for (i, item) in enumerable(frame, value.clone()).iter().enumerate() {
+        if i != 0 {
+            text.push_str(separator);
+        }
+        let part = match item {
+            Value::Object(h) => match frame.inspect(*h).ok()? {
+                Object::Member(_) => members_string(frame, item, span)?,
+                _ => crate::members::type_name(frame, item, span).ok()?,
+            },
+            _ => scalar_string(item)?,
+        };
+        text.push_str(&part);
+    }
+    Some(text)
+}
+
+fn truthy(frame: &Frame<'_>, value: &Value) -> Option<bool> {
+    // A singleton takes its element's truth value, except that a nested
+    // array is tested only for emptiness. This also handles cyclic arrays.
+    let Value::Object(handle) = value else {
+        return Some(match value {
+            Value::String(s) => !s.is_empty(),
+            Value::Decimal(d) => d.magnitude() != 0,
+            Value::Type(_) | Value::MemberType(_) => true,
+            _ => real(value)? != 0.0,
+        });
+    };
+    let items = match frame.inspect(*handle).ok()? {
+        Object::Array(array) if array.len() == 1 && array.dimensions().len() != 1 => return None,
+        Object::Array(array) => array.as_ref(),
+        Object::StringCollection(items) => items.as_slice(),
+        _ => return Some(true),
+    };
+    let [only] = items else {
+        return Some(!items.is_empty());
+    };
+    if let Value::Object(h) = only {
+        return Some(match frame.inspect(*h).ok()? {
+            Object::Array(array) => !array.is_empty(),
+            Object::StringCollection(items) => !items.is_empty(),
+            _ => true,
+        });
+    }
+    truthy(frame, only)
+}
+
+fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option<Value> {
+    if name == "Object" || value.scalar_type() == Some(name) {
+        return Some(value);
+    }
+    if !matches!(name, "Boolean" | "Char" | "String")
+        && let Value::String(s) = &value
+    {
+        let number = numeric_string(s)?;
+        return scalar(frame, name, number, span).or_else(|| hex_integer(name, s));
+    }
+    Some(match name {
+        "String" => Value::String(cast_string(frame, &value, span)?.into()),
+        "Boolean" => Value::Boolean(truthy(frame, &value)?),
+        "Single" => Value::Single(real(&value)? as f32),
+        "Double" => Value::Double(real(&value)?),
+        "Decimal" => Value::Decimal(match &value {
+            Value::Single(_) | Value::Double(_) => float_decimal(real(&value)?)?,
+            _ => decimal(&integer(&value)?.to_string())?,
+        }),
+        "Char"
+            if matches!(
+                value,
+                Value::Boolean(_) | Value::Single(_) | Value::Double(_) | Value::Decimal(_)
+            ) =>
+        {
+            return None;
+        }
+        "Char" if let Value::String(s) = &value => {
+            let mut chars = s.encode_utf16();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            Value::Char(c)
+        }
+        _ => integral(name, integer(&value)?)?,
+    })
+}
+
+pub(super) fn convert(
+    frame: &mut Frame<'_>,
+    name: &str,
+    value: Value,
+    span: Span,
+) -> Result<Value, Error> {
+    let unsupported = || Error::Unsupported(span);
+    let name = if name.eq_ignore_ascii_case("array") || name.eq_ignore_ascii_case("system.array") {
+        if let Value::Object(h) = value
+            && matches!(frame.inspect(h), Ok(Object::Array(_)))
+        {
+            return Ok(value);
+        }
+        "Object[]".to_owned()
+    } else {
+        type_name(name).ok_or_else(unsupported)?
+    };
+    // Convert jagged arrays bottom up. Existing arrays of the requested type
+    // retain identity, even when the same inner array appears multiple times.
+    enum Work<'a> {
+        Cast(&'a str, Value),
+        Finish(&'a str, usize),
+    }
+    let mut work = vec![Work::Cast(&name, value)];
+    let mut results = Vec::new();
+    let mut remaining = MAX_ARRAY_ITEMS;
+    while let Some(step) = work.pop() {
+        match step {
+            Work::Cast(name, value) => {
+                let Some((element, rank)) = split_array_type(name) else {
+                    results.push(scalar(frame, name, value, span).ok_or_else(unsupported)?);
+                    continue;
+                };
+                if value == Value::Null {
+                    results.push(value);
+                    continue;
+                }
+                if let Value::Object(h) = value
+                    && let Ok(Object::Array(array)) = frame.inspect(h)
+                {
+                    if array.assignable_to(name) {
+                        results.push(value);
+                        continue;
+                    }
+                    if array.dimensions().len() != 1 {
+                        return Err(unsupported());
+                    }
+                }
+                if rank != 1 {
+                    return Err(unsupported());
+                }
+                work.push(Work::Finish(element, results.len()));
+                if element == "Char"
+                    && let Value::String(s) = &value
+                {
+                    remaining = remaining
+                        .checked_sub(s.encode_utf16().count())
+                        .ok_or_else(unsupported)?;
+                    results.extend(s.encode_utf16().map(Value::Char));
+                } else {
+                    let entries = enumerable(frame, value);
+                    remaining = remaining
+                        .checked_sub(entries.len())
+                        .ok_or_else(unsupported)?;
+                    work.extend(entries.into_iter().rev().map(|v| Work::Cast(element, v)));
+                }
+            }
+            Work::Finish(element, start) => {
+                let items = results.split_off(start);
+                let handle = frame
+                    .typed_array(element, vec![items.len()], items)
+                    .map_err(|_| unsupported())?;
+                results.push(Value::Object(handle));
+            }
+        }
+    }
+    results.pop().ok_or_else(unsupported)
+}
+
+// Limit materialization before allocating. A valid Int32 length can exceed
+// the host's address space, especially with several jagged dimensions.
+pub(super) const MAX_ARRAY_ITEMS: usize = 1 << 20;
+
+pub(super) fn new_array(
+    frame: &mut Frame<'_>,
+    name: &str,
+    args: &[Value],
+    span: Span,
+) -> Result<Value, Error> {
+    let unsupported = || Error::Unsupported(span);
+    let canonical = type_name(name).ok_or_else(unsupported)?;
+    let mut name = canonical.as_str();
+    let mut dims = args;
+    let mut layers = Vec::new();
+    let mut parents = 1usize;
+    let mut total = 0usize;
+    while !dims.is_empty() {
+        let (element, rank) = split_array_type(name).ok_or_else(unsupported)?;
+        // CLR's multiple-length jagged overloads only traverse vectors.
+        if rank > 1 && (!layers.is_empty() || dims.len() != rank) {
+            return Err(unsupported());
+        }
+        let (lengths, rest) = dims.split_at_checked(rank).ok_or_else(unsupported)?;
+        let lengths = lengths
+            .iter()
+            .map(|v| usize::try_from(i32::try_from(integer(v)?).ok()?).ok())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(unsupported)?;
+        let len = lengths
+            .iter()
+            .copied()
+            .try_fold(1usize, usize::checked_mul)
+            .ok_or_else(unsupported)?;
+        layers.push((element, lengths, parents, len));
+        parents = parents.checked_mul(len).ok_or_else(unsupported)?;
+        total = total.checked_add(parents).ok_or_else(unsupported)?;
+        if total > MAX_ARRAY_ITEMS {
+            return Err(unsupported());
+        }
+        dims = rest;
+        name = element;
+    }
+    // A jagged constructor with multiple lengths creates distinct inner
+    // arrays, whereas [int[][]]::new(n) leaves n null references.
+    let mut children: Option<std::vec::IntoIter<Value>> = None;
+    for (element, dimensions, parents, len) in layers.into_iter().rev() {
+        let mut arrays = Vec::with_capacity(parents);
+        for _ in 0..parents {
+            let items = match &mut children {
+                Some(children) => children.take(len).collect(),
+                None => vec![Value::default_for(element).ok_or_else(unsupported)?; len],
+            };
+            let h = frame
+                .typed_array(element, dimensions.clone(), items)
+                .map_err(|_| unsupported())?;
+            arrays.push(Value::Object(h));
+        }
+        children = Some(arrays.into_iter());
+    }
+    children
+        .and_then(|mut items| items.next())
+        .ok_or_else(unsupported)
+}
+
+fn subscript(index: &Value) -> Option<i32> {
+    if *index == Value::Null {
+        return None;
+    }
+    integer(index)?.try_into().ok()
+}
+
+fn position(length: usize, n: i32) -> Option<usize> {
+    if n < 0 {
+        length.checked_sub(n.unsigned_abs() as usize)
+    } else {
+        ((n as usize) < length).then_some(n as usize)
+    }
+}
+
+fn coordinates(indices: &[Value], rank: usize, span: Span) -> Result<Vec<i32>, Error> {
+    if indices.len() != rank {
+        return Err(Error::Unsupported(span));
+    }
+    indices
+        .iter()
+        .map(subscript)
+        .collect::<Option<_>>()
+        .ok_or(Error::Unsupported(span))
+}
+
+pub(super) fn index(
+    frame: &mut Frame<'_>,
+    target: &Value,
+    key: Value,
+    span: Span,
+) -> Result<Value, Error> {
+    let unsupported = || Error::Unsupported(span);
+    // A one-item slice is still an Object[], unlike a single scalar index.
+    let slice = matches!(key, Value::Object(h) if matches!(frame.inspect(h), Ok(Object::Array(_) | Object::View(_) | Object::StringCollection(_))));
+    let indices = enumerable(frame, key);
+    let object = match target {
+        Value::Object(h) => Some(frame.inspect(*h).map_err(|_| unsupported())?),
+        Value::Null => return Err(unsupported()),
+        _ => None,
+    };
+    if let Some(Object::View(view)) = object {
+        let entries = crate::members::enumerate_view(frame, *view);
+        let mut values = Vec::new();
+        for key in indices {
+            let n = subscript(&key).ok_or_else(unsupported)?;
+            if let Some(i) = position(entries.len(), n) {
+                values.push(entries[i].clone())
+            }
+        }
+        if !slice {
+            return Ok(values.pop().unwrap_or(Value::Null));
+        }
+        return frame
+            .array(values)
+            .map(Value::Object)
+            .map_err(|_| unsupported());
+    }
+    let text = match target {
+        Value::String(s) => Some(s.encode_utf16().collect::<Vec<_>>()),
+        _ => None,
+    };
+    let mut output = Vec::new();
+    if let Some(Object::Array(array)) = object
+        && array.dimensions().len() > 1
+    {
+        let element = |indices: &[Value]| -> Result<Value, Error> {
+            let coords = coordinates(indices, array.dimensions().len(), span)?;
+            Ok(array
+                .offset(&coords)
+                .map_or(Value::Null, |i| array[i].clone()))
+        };
+        // A flat index list addresses a single rectangular element. A list
+        // of coordinate arrays selects one result per coordinate.
+        if !matches!(indices.first(), Some(Value::Object(_))) {
+            return element(&indices);
+        }
+        for coords in indices {
+            let Value::Object(h) = coords else {
+                return Err(unsupported());
+            };
+            let Object::Array(coords) = frame.inspect(h).map_err(|_| unsupported())? else {
+                return Err(unsupported());
+            };
+            output.push(element(coords)?);
+        }
+    } else {
+        for key in &indices {
+            let n = || subscript(key).ok_or_else(unsupported);
+            let value = match object {
+                Some(Object::Array(array)) => array.offset(&[n()?]).map(|i| array[i].clone()),
+                Some(Object::Dictionary(map)) => Some(match key {
+                    Value::String(s) => map.get(s).cloned().unwrap_or(Value::Null),
+                    Value::Int32(i) if map.order() == Order::Ordered => {
+                        position(map.entries().count(), *i)
+                            .and_then(|i| map.entries().nth(i).map(|(_, v)| v.clone()))
+                            .unwrap_or(Value::Null)
+                    }
+                    Value::Null => return Err(unsupported()),
+                    _ => Value::Null, // The runtime stores string keys only.
+                }),
+                // Unlike a CLR array slice, a collection indexer keeps a null
+                // placeholder for each out-of-range position.
+                Some(Object::StringCollection(items)) => {
+                    Some(position(items.len(), n()?).map_or(Value::Null, |i| items[i].clone()))
+                }
+                _ if let Some(chars) = &text => {
+                    position(chars.len(), n()?).map(|i| Value::Char(chars[i]))
+                }
+                _ => position(1, n()?).map(|_| target.clone()),
+            };
+            if let Some(value) = value {
+                output.push(value);
+            }
+        }
+        if !slice {
+            return Ok(output.pop().unwrap_or(Value::Null));
+        }
+    }
+    frame
+        .array(output)
+        .map(Value::Object)
+        .map_err(|_| unsupported())
+}
+
+pub(super) fn set_index(
+    frame: &mut Frame<'_>,
+    target: &Value,
+    key: Value,
+    value: Value,
+    span: Span,
+) -> Result<(), Error> {
+    let unsupported = || Error::Unsupported(span);
+    let Value::Object(h) = target else {
+        return Err(unsupported());
+    };
+    match frame.inspect(*h).map_err(|_| unsupported())? {
+        Object::Array(array) => {
+            let rank = array.dimensions().len();
+            let coords = if rank == 1 {
+                vec![subscript(&key).ok_or_else(unsupported)?]
+            } else {
+                let Value::Object(h) = key else {
+                    return Err(unsupported());
+                };
+                let Object::Array(coords) = frame.inspect(h).map_err(|_| unsupported())? else {
+                    return Err(unsupported());
+                };
+                coordinates(coords, rank, span)?
+            };
+            let index = array.offset(&coords).ok_or_else(unsupported)?;
+            let element = array.element_type().to_owned();
+            let value = convert(frame, &element, value, span)?;
+            frame.replace(*h, index, value).map_err(|_| unsupported())
+        }
+        Object::StringCollection(items) => {
+            let index = position(items.len(), subscript(&key).ok_or_else(unsupported)?)
+                .ok_or_else(unsupported)?;
+            let text = cast_string(frame, &value, span).ok_or_else(unsupported)?;
+            frame
+                .replace_string(*h, index, text)
+                .map_err(|_| unsupported())
+        }
+        Object::Dictionary(map) => {
+            let key = match key {
+                Value::String(s) => s.to_string(),
+                Value::Int32(i) if map.order() == Order::Ordered => {
+                    let i = usize::try_from(i).map_err(|_| unsupported())?;
+                    map.entries().nth(i).ok_or_else(unsupported)?.0.to_owned()
+                }
+                _ => return Err(unsupported()),
+            };
+            frame.set(*h, &key, value).map_err(|_| unsupported())
+        }
+        _ => Err(unsupported()),
+    }
+}
+
+fn members_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
+    match crate::members::invoke(frame, value.clone(), "ToString", &[], span).ok()?? {
+        Value::String(s) => Some(s.to_string()),
+        _ => None,
+    }
+}

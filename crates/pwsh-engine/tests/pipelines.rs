@@ -1,0 +1,117 @@
+use pwsh_engine::Event;
+use pwsh_engine::execute;
+use pwsh_runtime::Session;
+use pwsh_runtime::Value;
+use std::ops::ControlFlow::Break;
+use std::ops::ControlFlow::Continue;
+
+fn outputs(source: &str, input: &[&str]) -> Vec<Value> {
+    let mut result = Vec::new();
+    let mut session = Session::default();
+    let input = input.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        execute(&mut session, source, &input, |_, e| {
+            let Event::Success(v) = e else {
+                panic!("{e:?}")
+            };
+            result.push(v.value().clone());
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    assert_eq!(session.live_objects(), 0);
+    result
+}
+
+#[test]
+fn pipeline_assignment_suspends_and_roots_the_original_receiver() {
+    let source = "function Emit { 1..130 | ForEach-Object { @{x=$_} } }; $a=@{}; $a.list=Emit; $a.list.Count; $a.list[0].x; $a.list[-1].x";
+    assert_eq!(outputs(source, &[]), [130, 1, 130].map(Value::Int32));
+    assert_eq!(
+        outputs("$a=3..1 | % { $_ * 4 } | % { $_ + 1 }; $a", &[]),
+        [13, 9, 5].map(Value::Int32)
+    );
+}
+
+#[test]
+fn pipeline_items_are_live_and_automatic_variables_are_local() {
+    assert_eq!(
+        outputs("$a=1,2; $a | % { $a[1]=7; $_ }", &[]),
+        [1, 7].map(Value::Int32)
+    );
+    assert_eq!(
+        outputs("1..2 | % { $_=42; $_; $PSItem }; $_", &[]),
+        [
+            Value::Int32(42),
+            Value::Int32(42),
+            Value::Int32(42),
+            Value::Int32(42),
+            Value::Null
+        ]
+    );
+    assert_eq!(
+        outputs("1..2 | % { process { $_ } }", &[]),
+        [1, 2].map(Value::Int32)
+    );
+}
+
+#[test]
+fn host_input_is_ordered_and_visible_at_end() {
+    assert_eq!(
+        outputs(
+            "begin { 0 } process { return $_; 99 } end { $_; 88 }",
+            &["a", "b"]
+        ),
+        [
+            Value::Int32(0),
+            Value::String("a".into()),
+            Value::String("b".into()),
+            Value::String("b".into()),
+            Value::Int32(88)
+        ]
+    );
+    assert_eq!(
+        outputs("process { $_; 99 }", &[]),
+        [Value::Null, Value::Int32(99)]
+    );
+}
+
+#[test]
+fn cancellation_stops_a_lazy_range_before_the_next_statement() {
+    let mut session = Session::default();
+    assert_eq!(
+        execute(
+            &mut session,
+            "1..2000000000 | % { $x=@{}; $x.self=$x; $_; throw 'late' }",
+            &[],
+            |_, e| {
+                let Event::Success(v) = e else { panic!() };
+                assert_eq!(v.value(), &Value::Int32(1));
+                Break(())
+            }
+        )
+        .unwrap(),
+        Break(())
+    );
+    assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
+fn functions_defined_in_shared_scopes_survive() {
+    assert_eq!(
+        outputs(
+            "begin {function Test-Tmp { 75 }} process { Test-Tmp }",
+            &["a", "b"]
+        ),
+        [75, 75].map(Value::Int32)
+    );
+    assert_eq!(
+        outputs("0 | % {function XyzTest { 3 }}; XyzTest", &[]),
+        [Value::Int32(3)]
+    );
+    assert_eq!(
+        outputs("$OFS='|'; [string](1,2,3)", &[]),
+        [Value::String("1|2|3".into())]
+    );
+}

@@ -42,13 +42,15 @@ pub enum Record {
         value: Typed,
     },
     Progress {
-        activity: String,
+        // The capture host always writes nullable fields, even when null.
+        #[serde(deserialize_with = "Option::deserialize")]
+        activity: Option<String>,
         #[serde(rename = "activityId")]
         activity_id: i32,
         #[serde(rename = "parentId")]
         parent_id: i32,
         kind: ProgressKind,
-        #[serde(rename = "currentOperation")]
+        #[serde(rename = "currentOperation", deserialize_with = "Option::deserialize")]
         current_operation: Option<String>,
         #[serde(rename = "secondsRemaining")]
         seconds_remaining: i32,
@@ -125,43 +127,12 @@ pub enum Typed {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    key: String,
-    value: Typed,
+    pub key: String,
+    pub value: Typed,
 }
 
 fn canonical_integer<T: std::str::FromStr + ToString>(value: &str) -> bool {
     value.parse::<T>().is_ok_and(|n| n.to_string() == value)
-}
-
-// Invariant floating-point output uses uppercase E and an explicit exponent sign.
-// Rust also parses noncanonical spellings and silently rounds underflows to zero.
-fn valid_float(text: &str, number: f64) -> bool {
-    if number == 0.0 {
-        return matches!(text, "0" | "-0");
-    }
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    let mantissa = match unsigned.split_once('E') {
-        Some((mantissa, exponent)) => {
-            let Some(digits) = exponent.strip_prefix(['+', '-']) else {
-                return false;
-            };
-            if !(2..=3).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            mantissa
-        }
-        None => unsigned,
-    };
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    number.is_finite()
-        && !whole.is_empty()
-        && (whole == "0" || !whole.starts_with('0'))
-        && !mantissa.ends_with('.')
-        && !fraction.ends_with('0')
-        && whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
 }
 
 // System.Decimal stores a 96-bit unsigned coefficient, a sign and scale 0..=28.
@@ -191,7 +162,20 @@ fn compatible_element(expected: &str, actual: &str) -> bool {
         return true;
     }
     let Some(suffix) = expected.strip_prefix("Object") else {
-        return false;
+        // CLR integral array types of the same width are interchangeable.
+        // Match all rank suffixes too, including nested array descriptors.
+        fn reduced(name: &str) -> Option<(u8, &str)> {
+            let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
+            let bits = match base {
+                "SByte" | "Byte" => 8,
+                "Int16" | "UInt16" => 16,
+                "Int32" | "UInt32" => 32,
+                "Int64" | "UInt64" => 64,
+                _ => return None,
+            };
+            Some((bits, suffix))
+        }
+        return reduced(expected).is_some_and(|ty| Some(ty) == reduced(actual));
     };
     actual.strip_suffix(suffix).is_some_and(|base| {
         matches!(base, "String" | "Hashtable" | "OrderedDictionary") || base.ends_with(']')
@@ -273,8 +257,10 @@ impl Typed {
             }
             Self::Single { value } => value
                 .parse::<f32>()
-                .is_ok_and(|n| valid_float(value, f64::from(n))),
-            Self::Double { value } => value.parse::<f64>().is_ok_and(|n| valid_float(value, n)),
+                .is_ok_and(|n| pwsh_runtime::invariant_single(n) == *value),
+            Self::Double { value } => value
+                .parse::<f64>()
+                .is_ok_and(|n| pwsh_runtime::invariant_double(n) == *value),
             Self::Array {
                 lengths,
                 lower_bounds,
@@ -322,12 +308,14 @@ pub fn decode(result: &Value) -> Result<Execution, String> {
         if let Record::Progress {
             activity,
             activity_id,
+            kind,
             parent_id,
             status,
             percent,
             ..
         } = record
-            && (activity.is_empty()
+            && ((activity.is_none() && !matches!(kind, ProgressKind::Completed))
+                || activity.as_deref() == Some("")
                 || status.is_empty()
                 || *activity_id < 0
                 || *parent_id < -1
@@ -449,6 +437,17 @@ mod tests {
             "termination":{"kind":"completed","status":0}
         });
         assert!(decode(&result).is_ok());
+        let mut completed = result.clone();
+        completed["records"][0]["activity"] = json!(null);
+        assert!(decode(&completed).is_err());
+        completed["records"][0]["kind"] = json!("Completed");
+        completed["records"][0]["secondsRemaining"] = json!(-42);
+        assert!(decode(&completed).is_ok());
+        for field in ["activity", "currentOperation"] {
+            let mut missing = completed.clone();
+            missing["records"][0].as_object_mut().unwrap().remove(field);
+            assert!(decode(&missing).is_err(), "{field}");
+        }
         for (field, invalid) in [
             ("activity", json!("")),
             ("status", json!("")),
@@ -479,6 +478,8 @@ mod tests {
             ("Double", "1.", false),
             ("Single", ".1", false),
             ("Double", "inf", false),
+            ("Double", "1E+00", false),
+            ("Single", "1.234567890123456789", false),
         ] {
             let value: Typed = serde_json::from_value(json!({"type":kind,"value":text})).unwrap();
             assert_eq!(value.valid(), valid, "{kind} {text}");

@@ -8,29 +8,28 @@
 			"status": "supported",
 			"cases": ["object-alias", "parameter-mutation", "chained-rebinding"]
 		},
-		"function-return": { "status": "unsupported", "cases": ["function-output"] },
-		"range-and-multiply": { "status": "unsupported", "cases": ["range", "function-output"] },
+		"function-return": { "status": "supported", "cases": ["function-output"] },
+		"range-and-multiply": { "status": "supported", "cases": ["range", "function-output"] },
 		"pipeline-enumeration": {
-			"status": "partial",
-			"cases": ["empty", "null", "array", "enumerated"],
-			"matched": ["empty", "null"]
+			"status": "supported",
+			"cases": ["empty", "null", "array", "enumerated"]
 		},
-		"scalar-types": { "status": "unsupported", "cases": ["scalars"] },
-		"containers": { "status": "unsupported", "cases": ["containers"] },
+		"scalar-types": { "status": "supported", "cases": ["scalars"] },
+		"containers": { "status": "supported", "cases": ["containers"] },
 		"throw": { "status": "supported", "cases": ["throw"] }
 	},
 	"builtins": {
-		"ForEach-Object": { "status": "unsupported", "cases": ["range", "function-output"] },
-		"Write-Warning": { "status": "unsupported", "cases": ["warning"] },
-		"Write-Verbose": { "status": "unsupported", "cases": ["verbose"] },
-		"Write-Debug": { "status": "unsupported", "cases": ["debug"] },
-		"Write-Information": { "status": "unsupported", "cases": ["information"] },
-		"Write-Error": { "status": "unsupported", "cases": ["error"] },
-		"Write-Progress": { "status": "unsupported", "cases": ["progress"] }
+		"ForEach-Object": { "status": "supported", "cases": ["range", "function-output"] },
+		"Write-Warning": { "status": "supported", "cases": ["warning"] },
+		"Write-Verbose": { "status": "supported", "cases": ["verbose"] },
+		"Write-Debug": { "status": "supported", "cases": ["debug"] },
+		"Write-Information": { "status": "supported", "cases": ["information"] },
+		"Write-Error": { "status": "supported", "cases": ["error"] },
+		"Write-Progress": { "status": "supported", "cases": ["progress"] }
 	},
 	"host": {
-		"pipeline-input": { "status": "unsupported", "cases": ["pipeline-input"] },
-		"ordered-streams": { "status": "unsupported", "cases": ["streams", "progress-order"] },
-		"termination": { "status": "partial", "cases": ["throw", "exit"], "matched": ["throw"] }
+		"pipeline-input": { "status": "supported", "cases": ["pipeline-input"] },
+		"ordered-streams": { "status": "supported", "cases": ["streams", "progress-order"] },
+		"termination": { "status": "supported", "cases": ["throw", "exit"] }
 	}
 }

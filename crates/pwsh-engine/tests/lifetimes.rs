@@ -1,5 +1,6 @@
 use pwsh_engine::Error;
 use pwsh_engine::run;
+use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
 use pwsh_runtime::Session;
 use pwsh_runtime::Value;
@@ -334,12 +335,38 @@ fn string_members_distinguish_read_only_and_parameterized_properties() {
             Ok(Value::Int32(3))
         ]
     );
-    for source in ["$x='abc'; $x.Chars", "$x='abc'; $x.cHaRs=42"] {
-        assert!(matches!(
-            run(&mut session, source, |_| panic!()),
-            Err(Error::Unsupported(_))
-        ));
-    }
+    assert_member(
+        "$x='abc'; $x.Chars",
+        "Chars",
+        MemberKind::ParameterizedProperty,
+    );
+    assert!(matches!(
+        run(&mut session, "$x='abc'; $x.cHaRs=42", |_| panic!()),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+fn assert_member(source: &str, name: &str, kind: MemberKind) {
+    let mut session = Session::default();
+    let mut output = Vec::new();
+    assert_eq!(
+        run(&mut session, source, |record| {
+            output.push(record);
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    let [member] = output.as_slice() else {
+        panic!("{source}")
+    };
+    let Value::Object(h) = *member.value() else {
+        panic!("{source}")
+    };
+    let Object::Member(m) = session.inspect(h).unwrap() else {
+        panic!("{source}")
+    };
+    assert_eq!((m.name, m.kind), (name, kind));
 }
 
 #[test]
@@ -348,14 +375,11 @@ fn bound_members_are_distinct_from_absent_keys() {
         outputs(
             "$a=@{}; $a.Item.Count; $a.Add.Count; $a.Keys.Count; $a.x=1; $a.y=2; $a.Values.Count; $a.Keys.Length; $x='abc'; $x.Chars.Count"
         ),
-        [1, 1, 0, 2, 1, 1].map(Value::Int32)
+        // Keys.Length projects Length over both string keys.
+        [1, 1, 0, 2, 1, 1, 1].map(Value::Int32)
     );
-    for source in ["$a=@{}; $a.Item", "$a=@{}; $a.Add"] {
-        assert!(matches!(
-            run(&mut Session::default(), source, |_| panic!()),
-            Err(Error::Unsupported(_))
-        ));
-    }
+    assert_member("$a=@{}; $a.Item", "Item", MemberKind::ParameterizedProperty);
+    assert_member("$a=@{}; $a.Add", "Add", MemberKind::Method);
     assert_eq!(
         outputs("$a=@{}; $a.Item=1; $a.Add=2; $a.item; $a.ADD; $a.missing"),
         [Value::Int32(1), Value::Int32(2), Value::Null]
@@ -370,10 +394,7 @@ fn scalar_method_groups_are_receiver_specific() {
         ),
         [1, 1, 1, 0, 0, 0].map(Value::Int32)
     );
-    for source in ["'abc'.ToUpper", "$n=42; $n.GetByteCount", "$false.tostring"] {
-        assert!(matches!(
-            run(&mut Session::default(), source, |_| panic!()),
-            Err(Error::Unsupported(_))
-        ));
-    }
+    assert_member("'abc'.ToUpper", "ToUpper", MemberKind::Method);
+    assert_member("$n=42; $n.GetByteCount", "GetByteCount", MemberKind::Method);
+    assert_member("$false.tostring", "ToString", MemberKind::Method);
 }

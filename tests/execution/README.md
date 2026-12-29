@@ -81,3 +81,30 @@ unimplemented cases separately. Partial rows list the exact matching IDs in
 `matched`, so regressions cannot hide behind an unchanged count. Each stream
 built-in has a dedicated fixture. The separate host cases check interleaving,
 progress activity IDs, parent relationships, updates and completion.
+
+## Native execution
+
+The [engine](../../crates/pwsh-engine/src/lib.rs) executes each manifest source
+with its declared input. The test harness projects each event while the frame
+is live, before another statement can mutate its values. A native error can
+never supply an expected record. The matrix reports fixture coverage, so a
+matching row makes no claim about unrelated scripts or command parameters.
+
+Use `pwsh_engine::execute` for success, diagnostic and progress events.
+Returning `ControlFlow::Break(())` cancels suspended producers as well as the
+current consumer. Ranges stream one item at a time. Materializing a range,
+collecting a command assignment or constructing a typed array has a budget
+of 1,048,576 items. Input to a process block consists of strings in host order.
+
+A bound member captures its receiver. A host may keep the returned
+`Retained` and pass it to `pwsh_engine::invoke_bound` with arguments from
+the same session. Its result distinguishes a void call from an explicit
+null. The session traces receiver edges, including cycles through dictionary
+entries. The [member tests](../../crates/pwsh-engine/tests/members.rs)
+exercise mutation after the producing frame exits and after collection.
+
+The [catalog generator](../../crates/pwsh-engine/generate-members.ps1) reads
+public member names, signatures and type metadata from PowerShell 7.7.1.
+Regenerate it explicitly with `pwsh -NoProfile -File crates/pwsh-engine/generate-members.ps1`
+and inspect the resulting Rust diff. Native calls dispatch to Rust handlers.
+An overload with no native implementation returns `Error::Unsupported`.

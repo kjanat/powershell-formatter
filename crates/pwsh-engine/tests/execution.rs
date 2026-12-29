@@ -22,7 +22,7 @@ use support::decode;
 use support::validate;
 static SNAPSHOT: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(ORACLE).unwrap());
 
-// Future native cases supply their own projected results here.
+// Compare complete records and termination, including the first differing path.
 fn compare(case: &str, actual: &Value) -> Result<(), String> {
     let expected = SNAPSHOT["cases"]
         .get(case)
@@ -90,6 +90,10 @@ fn array_declarations_constrain_items_even_in_nested_arrays() {
         })
     };
     assert!(accepts("Object[]", vec![nested("String")]));
+    assert!(accepts("Int32[]", vec![nested("UInt32")]));
+    assert!(accepts("UInt16[,][]", vec![nested("Int16[,]")]));
+    assert!(!accepts("Int32[]", vec![nested("UInt64")]));
+    assert!(!accepts("Int32[][]", vec![nested("UInt32[,]")]));
     let mut shifted = nested("Int32");
     shifted["lowerBounds"] = json!([100]);
     assert!(!accepts("Int32[]", vec![shifted.clone()]));
@@ -393,13 +397,10 @@ fn matrix_requires_native_evidence() {
     let native: BTreeMap<_, _> = fixtures
         .iter()
         .map(|(case, fixture)| {
-            let outcome = if fixture["input"] != json!([]) {
-                Outcome::Unimplemented
-            } else {
-                match native_result(fixture["source"].as_str().unwrap()) {
-                    Ok(actual) => assess(case, actual),
-                    Err(message) => Outcome::Mismatch(format!("{case}: {message}")),
-                }
+            let input: Vec<String> = serde_json::from_value(fixture["input"].clone()).unwrap();
+            let outcome = match native_result(fixture["source"].as_str().unwrap(), &input) {
+                Ok(actual) => assess(case, Some(actual)),
+                Err(message) => Outcome::Mismatch(format!("{case}: {message}")),
             };
             (case.as_str(), outcome)
         })
@@ -441,65 +442,199 @@ fn matrix_requires_native_evidence() {
     assert!(regressions.is_empty(), "{}", regressions.join("\n"));
 }
 
-fn native_result(source: &str) -> Result<Option<Value>, String> {
+fn typed(
+    frame: &pwsh_runtime::Frame<'_>,
+    value: &pwsh_runtime::Value,
+    depth: usize,
+) -> Result<Typed, String> {
+    use pwsh_runtime::Object;
+    use pwsh_runtime::Order;
+    use pwsh_runtime::Value as V;
+    if depth > 64 {
+        return Err("cyclic or deeply nested recording".into());
+    }
+    let child = |value: &V| typed(frame, value, depth + 1);
+    Ok(match value {
+        V::Null => Typed::Null {},
+        V::String(s) => Typed::String {
+            value: s.to_string(),
+        },
+        V::Boolean(b) => Typed::Boolean { value: *b },
+        V::Byte(n) => Typed::Byte {
+            value: n.to_string(),
+        },
+        V::SByte(n) => Typed::SByte {
+            value: n.to_string(),
+        },
+        V::Int16(n) => Typed::Int16 {
+            value: n.to_string(),
+        },
+        V::UInt16(n) => Typed::UInt16 {
+            value: n.to_string(),
+        },
+        V::Int32(n) => Typed::Int32 {
+            value: n.to_string(),
+        },
+        V::UInt32(n) => Typed::UInt32 {
+            value: n.to_string(),
+        },
+        V::Int64(n) => Typed::Int64 {
+            value: n.to_string(),
+        },
+        V::UInt64(n) => Typed::UInt64 {
+            value: n.to_string(),
+        },
+        V::Single(n) => Typed::Single {
+            value: pwsh_runtime::invariant_single(*n),
+        },
+        V::Double(n) => Typed::Double {
+            value: pwsh_runtime::invariant_double(*n),
+        },
+        V::Decimal(n) => Typed::Decimal {
+            value: n.to_string(),
+        },
+        V::Object(h) => match frame.inspect(*h).map_err(|e| format!("{e:?}"))? {
+            Object::Array(a) => Typed::Array {
+                element: a.element_type().into(),
+                lengths: a.dimensions().to_vec(),
+                lower_bounds: vec![0; a.dimensions().len()],
+                items: a.iter().map(child).collect::<Result<_, _>>()?,
+            },
+            Object::Dictionary(d) => {
+                let mut entries = Vec::new();
+                for (k, v) in d.entries() {
+                    entries.push(support::Entry {
+                        key: k.into(),
+                        value: child(v)?,
+                    });
+                }
+                if d.order() == Order::Ordered {
+                    Typed::OrderedDictionary { entries }
+                } else {
+                    entries.sort_by(|a, b| a.key.encode_utf16().cmp(b.key.encode_utf16()));
+                    Typed::Hashtable { entries }
+                }
+            }
+            other => return Err(format!("unrecordable object {other:?}")),
+        },
+        other => return Err(format!("unrecordable scalar {other:?}")),
+    })
+}
+
+fn record(frame: &pwsh_runtime::Frame<'_>, event: pwsh_engine::Event) -> Result<Record, String> {
     use pwsh_engine::Error;
-    use pwsh_runtime::Value as RuntimeValue;
+    use pwsh_engine::Event;
+    Ok(match event {
+        Event::Success(r) => Record::Success {
+            value: typed(frame, r.value(), 0)?,
+        },
+        Event::Error(Error::WriteError { id, message }) => Record::Error { id, message },
+        Event::Error(e) => {
+            let (id, message) = e.stream_record().ok_or_else(|| format!("{e:?}"))?;
+            Record::Error {
+                id: id.into(),
+                message,
+            }
+        }
+        Event::Warning(message) => Record::Warning { message },
+        Event::Debug(message) => Record::Debug { message },
+        Event::Verbose(message) => Record::Verbose { message },
+        Event::Information(r) => Record::Information {
+            value: typed(frame, r.value(), 0)?,
+        },
+        Event::Progress(p) => Record::Progress {
+            activity: p.activity,
+            activity_id: p.activity_id,
+            parent_id: p.parent_id,
+            kind: if p.completed {
+                support::ProgressKind::Completed
+            } else {
+                support::ProgressKind::Processing
+            },
+            current_operation: p.current_operation,
+            seconds_remaining: p.seconds_remaining,
+            status: p.status,
+            percent: p.percent,
+        },
+    })
+}
+
+fn native_result(source: &str, input: &[String]) -> Result<Value, String> {
+    use pwsh_engine::Error;
     use std::ops::ControlFlow;
     let mut session = pwsh_runtime::Session::default();
     let mut records = Vec::new();
-    let mut failure = None;
-    let result = pwsh_engine::run_with_streams(&mut session, source, |event| {
-        let record = match event {
-            Ok(record) => record,
-            Err(error) => {
-                if let Some((id, message)) = error.stream_record() {
-                    records.push(Record::Error {
-                        id: id.into(),
-                        message,
-                    });
-                    return ControlFlow::Continue(());
-                }
-                failure = Some(format!("unexpected stream error {error:?}"));
-                return ControlFlow::Break(());
-            }
-        };
-        let value = match record.value() {
-            RuntimeValue::Int32(n) => Typed::Int32 {
-                value: n.to_string(),
-            },
-            RuntimeValue::Null => Typed::Null {},
-            RuntimeValue::String(s) => Typed::String {
-                value: s.to_string(),
-            },
-            RuntimeValue::Boolean(b) => Typed::Boolean { value: *b },
-            other => {
-                failure = Some(format!("unexpected output {other:?}"));
-                return ControlFlow::Break(());
-            }
-        };
-        records.push(Record::Success { value });
+    let result = pwsh_engine::execute(&mut session, source, input, |frame, event| {
+        // Snapshot at emission, before any subsequent mutation of the graph.
+        records.push(record(frame, event));
         ControlFlow::Continue(())
     });
-    if let Some(message) = failure {
-        return Err(message);
-    }
+    let records = records.into_iter().collect::<Result<Vec<_>, _>>()?;
     let termination = match result {
         Ok(ControlFlow::Continue(())) => Termination::Completed { status: 0 },
-        Err(Error::Unsupported(_)) => return Ok(None),
-        Err(Error::Throw { value, .. }) => {
-            let RuntimeValue::String(message) = value.value() else {
-                return Err("expected string throw".into());
-            };
-            Termination::Throw {
-                status: 1,
-                id: message.to_string(),
-            }
+        Err(Error::WriteError { id, .. }) => Termination::Throw { status: 1, id },
+        Err(Error::Exit(status)) => Termination::Exit { status },
+        Err(Error::Throw { id, value, .. }) => {
+            drop(value);
+            session.collect();
+            Termination::Throw { status: 1, id }
         }
         other => return Err(format!("unexpected termination {other:?}")),
     };
     assert_eq!(session.live_objects(), 0);
-    Ok(Some(json!(Execution {
+    Ok(json!(Execution {
         records,
         termination
-    })))
+    }))
+}
+
+#[test]
+fn emitted_objects_are_observed_before_mutation() {
+    let result = native_result("$a=@{x=1}; $a; $a.x=2; $a", &[]).unwrap();
+    assert_eq!(
+        result["records"][0]["value"]["entries"][0]["value"]["value"],
+        "1"
+    );
+    assert_eq!(
+        result["records"][1]["value"]["entries"][0]["value"]["value"],
+        "2"
+    );
+}
+
+#[test]
+fn throw_ids_come_from_native_values() {
+    for (source, id) in [
+        ("throw $null", "ScriptHalted"),
+        ("throw", "ScriptHalted"),
+        ("throw 12", "12"),
+        ("throw $false", "False"),
+        ("throw @{}", "System.Collections.Hashtable"),
+        ("throw (1,2)", "1 2"),
+    ] {
+        assert_eq!(
+            native_result(source, &[]).unwrap()["termination"],
+            json!({"kind":"throw","status":1,"id":id})
+        );
+    }
+}
+
+#[test]
+fn failed_bindings_leave_assignment_targets_untouched() {
+    let result=native_result("function F($true){ 1 }; $a=31; $a=F $false; $a; $b=39; $b=Write-Progress Scan -PercentComplete 120; $b; $a=Write-Error fail; $a",&[]).unwrap();
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 6);
+    assert_eq!(records[1]["value"]["value"], "31");
+    assert_eq!(records[3]["value"]["value"], "39");
+    assert_eq!(records[5]["value"]["type"], "Null");
+    let result = native_result("$a=1,2; $a.cOuNt=3; $a.Length=4; $a.x=1; 22", &[]).unwrap();
+    assert_eq!(
+        result["records"][0]["message"],
+        "'cOuNt' is a ReadOnly property."
+    );
+    assert_eq!(
+        result["records"][1]["message"],
+        "'Length' is a ReadOnly property."
+    );
+    assert_eq!(result["records"][2]["id"], "PropertyAssignmentException");
+    assert_eq!(result["records"][3]["value"]["value"], "22");
 }
