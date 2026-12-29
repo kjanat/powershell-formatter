@@ -3,9 +3,7 @@ use super::*;
 impl Call<'_> {
     fn search(
         &self,
-        frame: &Frame<'_>,
-        items: &[Value],
-        query: &Value,
+        items: impl DoubleEndedIterator<Item = bool> + ExactSizeIterator,
         indices: &[Value],
     ) -> Result<Option<usize>, Error> {
         let len = items.len();
@@ -20,7 +18,6 @@ impl Call<'_> {
         };
         let count = indices.get(1).map(|v| self.int(v, "count")).transpose()?;
         let i = start as usize;
-        let found = |v: &Value| equal(frame, v, query);
         if backward {
             if start < 0 {
                 return Err(self.bad_value("startIndex", start, "a non-negative value"));
@@ -45,7 +42,11 @@ impl Call<'_> {
                 return Err(self.bounds("count", "Larger than collection size."));
             }
             let lo = i + 1 - n;
-            Ok(items[lo..i + 1].iter().rposition(found).map(|j| lo + j))
+            Ok(items
+                .skip(lo)
+                .take(n)
+                .rposition(std::convert::identity)
+                .map(|j| lo + j))
         } else {
             if i > len {
                 return Err(self.bounds("startIndex", INSERT));
@@ -54,7 +55,11 @@ impl Call<'_> {
             if n > len - i {
                 return Err(self.bounds("count","Count must be positive and count must refer to a location within the string/array/collection."));
             }
-            Ok(items[i..i + n].iter().position(found).map(|j| i + j))
+            Ok(items
+                .skip(i)
+                .take(n)
+                .position(std::convert::identity)
+                .map(|j| i + j))
         }
     }
 
@@ -171,8 +176,8 @@ impl Call<'_> {
             ("RemoveAt", [i]) => (self.position(i, len, false)?, 1, vec![]),
             ("Clear", []) => (0, len, vec![]),
             ("Contains" | "IndexOf" | "LastIndexOf" | "Remove", [v, indices @ ..]) => {
-                let items = frame.list_items(h).map_err(runtime)?;
-                let i = self.search(frame, &items, v, indices)?;
+                let matches = frame.list_matches(h, v).map_err(runtime)?;
+                let i = self.search(matches, indices)?;
                 if self.method != "Remove" {
                     return Ok(Some(found_value(self.method, i)));
                 }

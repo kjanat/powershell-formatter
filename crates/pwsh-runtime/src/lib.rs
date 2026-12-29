@@ -33,7 +33,7 @@ mod ordinal;
 
 pub use array::Array;
 pub use array::split_array_type;
-pub use collections::same_key;
+pub use collections::Key;
 pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
@@ -54,7 +54,6 @@ pub enum Value {
     /// An assignment whose pipeline emitted no success records.
     AutomationNull,
     StreamingContext(i32),
-    FormatterConverter,
     /// PowerShell's explicit CLR null string marker. Ordinary $null
     /// converts to an empty string when a string parameter is selected.
     NullString,
@@ -89,8 +88,14 @@ pub enum Value {
 }
 
 impl Value {
+    /// Preserve any unpaired surrogates in the original CLR code units.
+    pub fn from_utf16(units: &[u16]) -> Self {
+        ClrString::from_utf16(units).into()
+    }
+
     /// CLR object equality for collections. Strings compare ordinally,
-    /// numeric types remain distinct and heap objects keep their identity.
+    /// numeric types remain distinct and handles compare by identity. Use
+    /// [`Session::equals`] to also compare boxed value types by their fields.
     pub fn clr_equals(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::String(s), Self::Utf16(units)) | (Self::Utf16(units), Self::String(s)) => {
@@ -100,6 +105,62 @@ impl Value {
             (Self::Double(x), Self::Double(y)) if x.is_nan() && y.is_nan() => true,
             (Self::Decimal(x), Self::Decimal(y)) => x.normalized() == y.normalized(),
             _ => self == other,
+        }
+    }
+}
+
+/// A nullable CLR string, including UTF-16 that Rust's `str` cannot represent.
+/// Restrict collection mutations to leaf values because the collector does
+/// not traverse string collections for heap handles.
+#[derive(Clone, Debug)]
+pub enum ClrString {
+    Null,
+    Text(Rc<str>),
+    Utf16(Rc<[u16]>),
+}
+
+impl PartialEq for ClrString {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Utf16(a), Self::Utf16(b)) => a == b,
+            (Self::Text(s), Self::Utf16(units)) | (Self::Utf16(units), Self::Text(s)) => {
+                s.encode_utf16().eq(units.iter().copied())
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ClrString {}
+
+impl ClrString {
+    pub fn from_utf16(units: &[u16]) -> Self {
+        String::from_utf16(units)
+            .map(Self::from)
+            .unwrap_or_else(|_| Self::Utf16(units.into()))
+    }
+}
+
+impl From<&str> for ClrString {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<String> for ClrString {
+    fn from(text: String) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<ClrString> for Value {
+    fn from(s: ClrString) -> Self {
+        match s {
+            ClrString::Null => Self::Null,
+            ClrString::Text(text) => Self::String(text),
+            ClrString::Utf16(units) => Self::Utf16(units),
         }
     }
 }
@@ -195,6 +256,7 @@ pub enum Error {
 /// An immutable view. Only frame methods can install new object edges.
 #[derive(Debug)]
 pub enum Object {
+    FormatterConverter,
     Array(Array),
     Reference(Box<Reference>),
     Enumerator(Box<Enumerator>),
@@ -204,7 +266,7 @@ pub enum Object {
     View(DictionaryView),
     List(Box<List>),
     Entry(Box<(Value, Value)>),
-    StringCollection(Vec<Value>),
+    StringCollection(Vec<ClrString>),
 }
 
 /// A member captures its receiver by value. For an object, this is a traced
@@ -273,10 +335,10 @@ impl Dictionary {
             .map(|(_, value)| value)
     }
 
-    pub fn get_key(&self, key: &Value) -> Option<&Value> {
+    pub fn get_key(&self, key: Key<'_>) -> Option<&Value> {
         self.lookup()
             .iter()
-            .find(|(k, _)| collections::same_key(k, key))
+            .find(|(k, _)| key.matches(k))
             .map(|(_, v)| v)
     }
 }
@@ -305,7 +367,10 @@ pub struct Session {
 
 impl Session {
     pub fn frame(&mut self) -> Frame<'_> {
-        Frame { session: self }
+        Frame {
+            session: self,
+            output_field_separator: None,
+        }
     }
 
     /// Occupied slots, including unreachable objects pending collection.
@@ -405,7 +470,7 @@ impl Session {
                         visit(&mut self.work, v);
                     }
                 }
-                Object::StringCollection(_) => {} // only stores strings
+                Object::FormatterConverter | Object::StringCollection(_) => {} // no heap edges
                 Object::Entry(entry) => {
                     visit(&mut self.work, &entry.0);
                     visit(&mut self.work, &entry.1);
@@ -432,6 +497,9 @@ impl Session {
 /// on early error, cancellation or unwinding.
 pub struct Frame<'a> {
     session: &'a mut Session,
+    /// Active caller's $OFS for conversions of collections to strings.
+    /// None selects the default space. Resolved text holds no heap handles.
+    pub output_field_separator: Option<ClrString>,
 }
 
 impl Drop for Frame<'_> {
@@ -473,53 +541,67 @@ impl Frame<'_> {
 
     pub fn string_collection(&mut self, values: Vec<String>) -> Handle {
         self.allocate(Object::StringCollection(
-            values
-                .into_iter()
-                .map(|s| Value::String(s.into()))
-                .collect(),
+            values.into_iter().map(ClrString::from).collect(),
         ))
     }
 
-    fn strings(&mut self, h: Handle) -> Result<&mut Vec<Value>, Error> {
+    fn edit_strings(
+        &mut self,
+        h: Handle,
+        edit: impl FnOnce(&mut Vec<ClrString>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let slot = self.slot_mut(h)?;
-        match &mut slot.object {
-            Object::StringCollection(items) => {
-                slot.version = slot.version.wrapping_add(1);
-                Ok(items)
+        let Object::StringCollection(items) = &mut slot.object else {
+            return Err(Error::InvalidElementType);
+        };
+        edit(items)?;
+        slot.version = slot.version.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn replace_string(
+        &mut self,
+        h: Handle,
+        index: usize,
+        value: impl Into<ClrString>,
+    ) -> Result<(), Error> {
+        self.edit_strings(h, |items| {
+            let item = items.get_mut(index).ok_or(Error::IndexOutOfBounds)?;
+            *item = value.into();
+            Ok(())
+        })
+    }
+
+    pub fn insert_string(
+        &mut self,
+        h: Handle,
+        index: usize,
+        value: impl Into<ClrString>,
+    ) -> Result<(), Error> {
+        self.edit_strings(h, |items| {
+            if index > items.len() {
+                return Err(Error::IndexOutOfBounds);
             }
-            _ => Err(Error::InvalidElementType),
-        }
-    }
-
-    pub fn replace_string(&mut self, h: Handle, index: usize, value: String) -> Result<(), Error> {
-        *self
-            .strings(h)?
-            .get_mut(index)
-            .ok_or(Error::IndexOutOfBounds)? = Value::String(value.into());
-        Ok(())
-    }
-
-    pub fn insert_string(&mut self, h: Handle, index: usize, value: String) -> Result<(), Error> {
-        let items = self.strings(h)?;
-        if index > items.len() {
-            return Err(Error::IndexOutOfBounds);
-        }
-        items.insert(index, Value::String(value.into()));
-        Ok(())
+            items.insert(index, value.into());
+            Ok(())
+        })
     }
 
     pub fn remove_string(&mut self, h: Handle, index: usize) -> Result<(), Error> {
-        let items = self.strings(h)?;
-        if index >= items.len() {
-            return Err(Error::IndexOutOfBounds);
-        }
-        items.remove(index);
-        Ok(())
+        self.edit_strings(h, |items| {
+            if index >= items.len() {
+                return Err(Error::IndexOutOfBounds);
+            }
+            items.remove(index);
+            Ok(())
+        })
     }
 
     pub fn clear_strings(&mut self, h: Handle) -> Result<(), Error> {
-        self.strings(h)?.clear();
-        Ok(())
+        self.edit_strings(h, |items| {
+            items.clear();
+            Ok(())
+        })
     }
 
     pub fn bind(&mut self, member: BoundMember) -> Result<Handle, Error> {
@@ -541,6 +623,10 @@ impl Frame<'_> {
             self.session.views.insert((dictionary, kind), h);
         }
         Ok(h)
+    }
+
+    pub fn formatter_converter(&mut self) -> Handle {
+        self.allocate(Object::FormatterConverter)
     }
 
     pub fn entry(&mut self, key: Value, value: Value) -> Result<Handle, Error> {
@@ -580,7 +666,7 @@ impl Frame<'_> {
         }
         self.session.validate(&key)?;
         self.session.validate(&value)?;
-        self.mutable_map(map)?.put(key, value)
+        self.put(map, key, value)
     }
 
     pub fn remove(&mut self, map: Handle, key: &str) -> Result<(), Error> {
@@ -589,8 +675,7 @@ impl Frame<'_> {
 
     pub fn remove_key(&mut self, map: Handle, key: &Value) -> Result<(), Error> {
         self.session.validate(key)?;
-        self.mutable_map(map)?.delete(key);
-        Ok(())
+        self.delete(map, key)
     }
 
     pub fn clear(&mut self, map: Handle) -> Result<(), Error> {

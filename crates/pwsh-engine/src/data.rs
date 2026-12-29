@@ -6,6 +6,7 @@ use pwsh_ast::Constant;
 use pwsh_ast::Nested;
 use pwsh_ast::Node;
 use pwsh_ast::Span;
+use pwsh_runtime::ClrString;
 use pwsh_runtime::Decimal;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
@@ -216,6 +217,7 @@ fn float_decimal(number: f64) -> Option<Decimal> {
 }
 
 pub(super) fn scalar_string(value: &Value) -> Option<String> {
+    use crate::members::types;
     Some(match value {
         Value::Null | Value::AutomationNull => String::new(),
         Value::Char(c) => char::from_u32(u32::from(*c))?.to_string(),
@@ -223,10 +225,15 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         Value::Boolean(false) => "False".into(),
         Value::String(s) => s.to_string(),
         Value::Utf16(units) => String::from_utf16(units).ok()?,
-        Value::TypeCode(code) => {
-            crate::members::types::enum_name("TypeCode", i32::from(*code))?.into()
-        }
-        Value::Enum(name, n) => crate::members::types::enum_name(name, *n)?.into(),
+        Value::TypeCode(code) => types::enum_name("TypeCode", i32::from(*code))?.into(),
+        Value::Enum(name, n) => types::enum_name(name, *n)
+            .map(str::to_owned)
+            .or_else(|| types::member_string(value))?,
+        Value::MemberType(_) => types::member_string(value)?,
+        Value::Type(name) => types::type_text(name),
+        Value::DateTime(ticks) => types::date_string(*ticks)?,
+        Value::Comparer(mode) => types::comparer_type(mode).into(),
+        Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Rune(c) => c.to_string(),
         Value::Culture(name) => name.to_string(),
         Value::Decimal(d) => d.to_string(),
@@ -236,45 +243,71 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
     })
 }
 
-fn cast_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
-    join_string(frame, value, span, " ")
+pub(super) fn join_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
+    match bind_string(frame, value, span)? {
+        ClrString::Text(text) => Some(text.to_string()),
+        ClrString::Utf16(units) => String::from_utf16(&units).ok(),
+        ClrString::Null => None,
+    }
 }
 
-pub(super) fn join_string(
-    frame: &mut Frame<'_>,
-    value: &Value,
-    span: Span,
-    separator: &str,
-) -> Option<String> {
-    let Value::Object(h) = value else {
-        return scalar_string(value);
+// String parameters accept every CLR code unit. Only callers requiring
+// Rust text (e.g. diagnostic strings) should use join_string.
+pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<ClrString> {
+    let h = match value {
+        Value::NullString => return Some(ClrString::Null),
+        Value::String(s) => return Some(ClrString::Text(s.clone())),
+        Value::Utf16(s) => return Some(ClrString::Utf16(s.clone())),
+        Value::Char(c @ 0xd800..=0xdfff) => return Some(ClrString::Utf16([*c].into())),
+        Value::Object(h) => *h,
+        _ => return scalar_string(value).map(Into::into),
     };
-    match frame.inspect(*h).ok()? {
-        Object::Dictionary(_) => return crate::members::type_name(frame, value, span).ok(),
-        Object::Member(_) => return members_string(frame, value, span),
+    match frame.inspect(h).ok()? {
+        Object::Dictionary(_) => {
+            return crate::members::type_name(frame, value, span)
+                .ok()
+                .map(Into::into);
+        }
+        Object::Member(_) => return members_string(frame, value, span).map(Into::into),
         _ => {}
     }
     // A cast joins the top-level elements using the output field
     // separator. Nested containers use ToString(), even for self-references.
-    let mut text = String::new();
-    for (i, item) in enumerable(frame, value.clone(), span)
-        .ok()?
-        .iter()
-        .enumerate()
-    {
-        if i != 0 {
-            text.push_str(separator);
+    let mut units = Vec::new();
+    let items = enumerable(frame, value.clone(), span).ok()?;
+    let field_separator = frame.output_field_separator.clone();
+    let separator: std::borrow::Cow<'_, [u16]> = match &field_separator {
+        Some(ClrString::Text(s)) => s.encode_utf16().collect::<Vec<_>>().into(),
+        Some(ClrString::Utf16(s)) => s.as_ref().into(),
+        // An explicit CLR-null separator cannot participate in a join.
+        // PowerShell falls back to the collection's own ToString().
+        Some(ClrString::Null) if !items.is_empty() => {
+            return crate::members::type_name(frame, value, span)
+                .ok()
+                .map(Into::into);
         }
-        let part = match item {
-            Value::Object(h) => match frame.inspect(*h).ok()? {
-                Object::Member(_) => members_string(frame, item, span)?,
-                _ => crate::members::type_name(frame, item, span).ok()?,
-            },
-            _ => scalar_string(item)?,
-        };
-        text.push_str(&part);
+        _ => std::borrow::Cow::Borrowed(&[32]),
+    };
+    for (i, item) in items.iter().enumerate() {
+        if i != 0 {
+            units.extend_from_slice(&separator);
+        }
+        match item {
+            Value::NullString => {}
+            Value::Char(c) => units.push(*c),
+            Value::Utf16(s) => units.extend_from_slice(s),
+            Value::String(s) => units.extend(s.encode_utf16()),
+            Value::Object(h) => {
+                let text = match frame.inspect(*h).ok()? {
+                    Object::Member(_) => members_string(frame, item, span)?,
+                    _ => crate::members::type_name(frame, item, span).ok()?,
+                };
+                units.extend(text.encode_utf16());
+            }
+            _ => units.extend(scalar_string(item)?.encode_utf16()),
+        }
     }
-    Some(text)
+    Some(ClrString::from_utf16(&units))
 }
 
 fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Error> {
@@ -308,7 +341,7 @@ fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Erro
                 }
                 (a.len(), a.first().cloned())
             }
-            Object::StringCollection(a) => (a.len(), a.first().cloned()),
+            Object::StringCollection(a) => (a.len(), a.first().cloned().map(Value::from)),
             Object::List(_)
             | Object::View(pwsh_runtime::DictionaryView {
                 kind: ViewKind::Entries,
@@ -376,6 +409,58 @@ fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Erro
     }
 }
 
+fn decimal_text(frame: &mut Frame<'_>, source: &str, span: Span) -> Result<Value, Error> {
+    // Preserve scale and round once, even when the input has an
+    // exponent. PowerShell's Double detour loses decimal digits.
+    let text = source.trim();
+    let integer_part = text.split(['.', 'e', 'E']).next().unwrap();
+    let ungrouped;
+    let number = if integer_part.contains(',')
+        && !integer_part.trim_start_matches(['+', '-']).starts_with(',')
+    {
+        ungrouped = integer_part.replace(',', "") + &text[integer_part.len()..];
+        &ungrouped
+    } else {
+        text
+    };
+    if let Some(parsed) = pwsh_ast::parse_decimal(number) {
+        return constant(&parsed, span);
+    }
+    // Only radix, unit and suffix forms need the literal fallback.
+    // A plain decimal outside the coefficient range must not be
+    // rounded back into range by floating-point conversion.
+    if (number.is_empty()
+        || number
+            .bytes()
+            .any(|b| !b.is_ascii_digit() && !matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')))
+        && let Some(n) = numeric_string(source)
+        && let Some(value) = scalar(frame, "Decimal", n, span)
+    {
+        return Ok(value);
+    }
+    // Decimal.Parse reports overflow only for a well-formed fixed-point
+    // number. Invalid or overflowing exponents produce a format error.
+    let magnitude = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let detail = if !(whole.is_empty() && fraction.is_empty())
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        "Value was either too large or too small for a Decimal.".to_owned()
+    } else {
+        format!("The input string '{source}' was not in a correct format.")
+    };
+    Err(Error::Invocation {
+        span,
+        id: "InvalidCastFromStringToDecimal",
+        message: format!(
+            r#"Cannot convert value "{source}" to type "System.Decimal". Error: "{detail}""#
+        ),
+    })
+}
+
 fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option<Value> {
     if name == "Object" || value.scalar_type() == Some(name) {
         return Some(value);
@@ -383,39 +468,11 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     if !matches!(name, "Boolean" | "Char" | "String")
         && let Value::String(s) = &value
     {
-        if name == "Decimal" {
-            // Preserve scale and round once, even when the input has an
-            // exponent. PowerShell's Double detour loses decimal digits.
-            let text = s.trim();
-            let integer_part = text.split(['.', 'e', 'E']).next()?;
-            let ungrouped;
-            let number = if integer_part.contains(',')
-                && !integer_part.trim_start_matches(['+', '-']).starts_with(',')
-            {
-                ungrouped = integer_part.replace(',', "") + &text[integer_part.len()..];
-                &ungrouped
-            } else {
-                text
-            };
-            if let Some(parsed) = pwsh_ast::parse_decimal(number) {
-                return decimal(&parsed.value).map(Value::Decimal);
-            }
-            // Only radix, unit and suffix forms need the literal fallback.
-            // A plain decimal outside the coefficient range must not be
-            // rounded back into range by floating-point conversion.
-            if !number.is_empty()
-                && number
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
-            {
-                return None;
-            }
-        }
         let number = numeric_string(s)?;
         return scalar(frame, name, number, span).or_else(|| hex_integer(name, s));
     }
     Some(match name {
-        "String" => Value::String(cast_string(frame, &value, span)?.into()),
+        "String" => bind_string(frame, &value, span)?.into(),
         "Boolean" => Value::Boolean(truthy(frame, &value, span).ok()?),
         "Single" => Value::Single(real(&value)? as f32),
         "Double" => Value::Double(real(&value)?),
@@ -477,7 +534,13 @@ pub(super) fn convert(
                     continue;
                 }
                 let Some((element, rank)) = split_array_type(name) else {
-                    results.push(scalar(frame, name, value, span).ok_or_else(unsupported)?);
+                    results.push(match (name, value) {
+                        ("Decimal", Value::String(s)) => decimal_text(frame, &s, span)?,
+                        ("Decimal", Value::Utf16(s)) => {
+                            decimal_text(frame, &String::from_utf16_lossy(&s), span)?
+                        }
+                        (_, value) => scalar(frame, name, value, span).ok_or_else(unsupported)?,
+                    });
                     continue;
                 };
                 if matches!(value, Value::Null | Value::AutomationNull) {
@@ -765,13 +828,13 @@ pub(super) fn index(
                             .unwrap_or(Value::Null)
                     }
                     Value::Null => return Err(unsupported()),
-                    _ => map.get_key(key).cloned().unwrap_or(Value::Null),
+                    _ => map.get_key(frame.key(key)).cloned().unwrap_or(Value::Null),
                 }),
                 // Unlike a CLR array slice, a collection indexer keeps a null
                 // placeholder for each out-of-range position.
-                Some(Object::StringCollection(items)) => {
-                    Some(position(items.len(), n()?).map_or(Value::Null, |i| items[i].clone()))
-                }
+                Some(Object::StringCollection(items)) => Some(
+                    position(items.len(), n()?).map_or(Value::Null, |i| items[i].clone().into()),
+                ),
                 _ if let Some(chars) = &text => {
                     position(chars.len(), n()?).map(|i| Value::Char(chars[i]))
                 }
@@ -832,7 +895,7 @@ pub(super) fn set_index(
         Object::StringCollection(items) => {
             let index = position(items.len(), subscript(&key).ok_or_else(unsupported)?)
                 .ok_or_else(unsupported)?;
-            let text = cast_string(frame, &value, span).ok_or_else(unsupported)?;
+            let text = bind_string(frame, &value, span).ok_or_else(unsupported)?;
             frame
                 .replace_string(*h, index, text)
                 .map_err(|_| unsupported())

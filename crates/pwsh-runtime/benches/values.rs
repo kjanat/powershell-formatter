@@ -88,3 +88,29 @@ fn traced_session(pairs: usize) {
     assert_eq!(session.live_objects(), 2);
     drop(black_box(returned));
 }
+
+#[divan::bench(args = [1, 64, 1024])]
+fn borrowed_entry_search(bencher: Bencher, count: usize) {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let dictionary = frame.dictionary(pwsh_runtime::Order::Ordered);
+    for i in 0..count {
+        frame
+            .set_key(dictionary, Value::Int32(i as i32), Value::Int32(1))
+            .unwrap();
+    }
+    let entries = frame
+        .view(dictionary, pwsh_runtime::ViewKind::Entries)
+        .unwrap();
+    let query = Value::Object(
+        frame
+            .entry(Value::Int32(count as i32 - 1), Value::Int32(1))
+            .unwrap(),
+    );
+    bencher.bench_local(|| {
+        frame
+            .list_matches(entries, black_box(&query))
+            .unwrap()
+            .position(std::convert::identity)
+    });
+}

@@ -4,37 +4,14 @@ use pwsh_runtime::Output;
 
 // Fixed parameters, optional parameters, and a final ParamArray all participate
 // in overload selection, including the synthesized array accessors.
-fn accepts_count(frame: &Frame<'_>, method: &BoundMember, count: usize) -> bool {
+fn accepts_count(frame: &Frame<'_>, receiver: &Value, method: &Member, count: usize) -> bool {
     if matches!(method.name, "Get" | "Set" | "Address")
-        && let Value::Object(h) = method.receiver
+        && let Value::Object(h) = *receiver
         && let Ok(Object::Array(a)) = frame.inspect(h)
     {
         return count == a.dimensions().len() + usize::from(method.name == "Set");
     }
-    let Some((_, overloads, _)) = receiver_type(frame, &method.receiver)
-        .and_then(|kind| catalog::lookup(kind, &identifier(method.name)))
-    else {
-        return false;
-    };
-    overloads.iter().any(|signature| {
-        let Some((_, parameters)) = signature.split_once('(') else {
-            return false;
-        };
-        let Some((parameters, _)) = parameters.split_once(')') else {
-            return false;
-        };
-        let mut max = 0;
-        for param in parameters.split(", ").filter(|s| !s.is_empty()) {
-            if param.starts_with("Params ") {
-                return count >= max;
-            }
-            if count == max && !param.contains(" = ") {
-                return false;
-            }
-            max += 1;
-        }
-        count <= max
-    })
+    method.arities.iter().any(|range| range.accepts(count))
 }
 
 pub(super) fn count_error(name: &str, count: usize) -> String {
@@ -138,8 +115,7 @@ pub(crate) fn invoke(
                 message: "You cannot call a method on a null-valued expression.".into(),
             });
         }
-        let folded = identifier(name);
-        let Some(method) = resolve(frame, &receiver, &folded) else {
+        let Some(method) = lookup_method(frame, &receiver, name) else {
             return Err(Error::Invocation {
                 span,
                 id: "MethodNotFound",
@@ -149,7 +125,7 @@ pub(crate) fn invoke(
                 ),
             });
         };
-        if !accepts_count(frame, &method, arguments.len()) {
+        if !accepts_count(frame, &receiver, method, arguments.len()) {
             let message = count_error(name, arguments.len());
             if bound && method.kind == MemberKind::ParameterizedProperty {
                 return Err(property_error(
@@ -257,9 +233,21 @@ pub(crate) fn invoke(
                 detail,
             );
         }
+        // The adapter uses reflection for value-type formatting overloads
+        // with an IFormatProvider. The format-only overload is called directly.
+        let id = if !bound {
+            id
+        } else if method.name == "ToString"
+            && (matches!(receiver, Value::DateTime(_)) || receiver.scalar_type().is_some())
+            && matches!(arguments.as_ref(), [_, _] | [Value::Culture(_)])
+        {
+            "DotNetMethodTargetInvocation"
+        } else {
+            "DotNetMethodException"
+        };
         Error::Invocation {
             span,
-            id: if bound { "DotNetMethodException" } else { id },
+            id,
             message: call_error(method.name, argc, &detail),
         }
     };
@@ -341,6 +329,7 @@ pub(crate) fn invoke(
         }
         (name, _)
             if receiver.scalar_type().is_some()
+                || (name == "ToString" && matches!(receiver, Value::DateTime(_)))
                 || matches!(receiver, Value::MemberType(_) | Value::Enum("System.Management.Automation.PSMemberTypes", _)) =>
         {
             return scalars::invoke(frame, &receiver, name, args, span, &exception, bound);
@@ -422,7 +411,7 @@ pub(crate) fn invoke(
                         return Err(exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()));
                     }
                     ("Add", [key, value]) => {
-                        if let Some(first) = map.original_key(key) {
+                        if let Some(first) = map.original_key(frame.key(key)) {
                             let original = diagnostic_text(frame,first,span);
                             let added = diagnostic_text(frame,key,span);
                             frame.prepare_insert(*h).map_err(runtime)?;
@@ -434,7 +423,7 @@ pub(crate) fn invoke(
                         frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
-                    ("Contains" | "ContainsKey", [key]) => Value::Boolean(map.get_key(key).is_some()),
+                    ("Contains" | "ContainsKey", [key]) => Value::Boolean(map.get_key(frame.key(key)).is_some()),
                     ("ContainsValue", [query]) => Value::Boolean(map.entries().any(|(_, v)| auxiliary::equal(frame, v, query))),
                     ("Item" | "get_Item", [Value::String(key)]) => map.get(key).cloned().unwrap_or(Value::Null),
                     ("Item" | "get_Item", [Value::Int32(index)]) if map.order() == Order::Ordered => {
@@ -445,7 +434,7 @@ pub(crate) fn invoke(
                             )
                         })?
                     }
-                    ("Item" | "get_Item", [key]) => map.get_key(key).cloned().unwrap_or(Value::Null),
+                    ("Item" | "get_Item", [key]) => map.get_key(frame.key(key)).cloned().unwrap_or(Value::Null),
                     ("set_Item", [index, value]) => {
                         if let Value::Int32(i) = index
                             && map.order() == Order::Ordered

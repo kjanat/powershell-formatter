@@ -26,6 +26,8 @@ fn main() -> Result<(), pwsh_runtime::Error> {
         unreachable!()
     };
     assert_eq!(map.get("Answer"), Some(&Value::Int32(42)));
+    let key = Value::String("ANSWER".into());
+    assert_eq!(map.get_key(session.key(&key)), Some(&Value::Int32(42)));
     drop(returned);
     session.collect();
     assert_eq!(session.live_objects(), 0);
@@ -51,7 +53,11 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   Rectangular arrays have row-major storage. Jagged arrays hold references
   to child arrays, which can be null or shared. The evaluator converts
   writes to the actual element type before calling `Frame::replace`.
-- Dictionary keys retain their type. Objects use identity. Numeric keys of
+- Dictionary keys retain their type. Use `map.get_key(frame.key(&candidate))`
+  or `session.key` to supply the heap for boxed values. A `DictionaryEntry`
+  compares by its key and value, including exact string case within the pair.
+  `Session::equals` walks nested entries iteratively and detects cycles.
+  Reference objects in either field compare by identity. Numeric keys of
   different types remain distinct. Within one type, decimal trailing zeros
   compare equal and NaNs compare equal. Null keys are invalid.
   String keys use single-character Unicode uppercase
@@ -61,6 +67,8 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   from ASCII `I` and `S`. Unordered dictionaries preserve the original spelling.
   In an ordered dictionary, assigning by key updates the spelling in the
   ordered list. Assigning by integer position keeps it unchanged.
+  Dictionary `CopyTo` reads the original spelling from the lookup table.
+  The keys and values views enumerate the visible list.
   Both forms use linear lookup. Only ordered dictionaries promise insertion order.
 
 ## Ownership and collection
@@ -112,6 +120,11 @@ control string `answer` allocated once (24 bytes).
 | Optional slot |    64 |
 
 Sizes exclude payload buffers and root tokens and depend on compiler and target.
+
+The `borrowed_entry_search` benchmark looks for the last integer key and value
+in an ordered list. Divan reported zero allocations per search at 1, 64 and
+1,024 entries. The iterator borrows the pairs and stops at the first match.
+Comparing nested boxed entries can allocate a worklist and a set of visited pairs.
 
 The two storage benchmarks each build a set of two-array cycles and return a
 reference to the first pair. The temporary arena uses plain indices. Keeping

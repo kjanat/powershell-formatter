@@ -16,14 +16,13 @@ impl Call<'_> {
     pub(super) fn values(&self, frame: &mut Frame<'_>, h: Handle) -> Result<Vec<Value>, Error> {
         match frame.inspect(h).map_err(|e| self.runtime(e))? {
             Object::Array(a) => Ok(a.to_vec()),
-            Object::StringCollection(items) => Ok(items.clone()),
+            Object::StringCollection(items) => Ok(items.iter().cloned().map(Value::from).collect()),
             Object::View(v) if v.kind != ViewKind::Entries => Ok(enumerate_view(frame, *v)),
             Object::View(_) | Object::List(_) => frame.list_boxes(h).map_err(|e| self.runtime(e)),
             Object::Dictionary(map) => {
-                let pairs = map
-                    .entries()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<Vec<_>>();
+                // Snapshot the table before allocating the destination's
+                // independent DictionaryEntry boxes in the same frame.
+                let pairs = map.lookup_entries().cloned().collect::<Vec<_>>();
                 pairs
                     .into_iter()
                     .map(|(k, v)| {
@@ -56,7 +55,8 @@ impl Call<'_> {
             Object::List(_) => Source::List,
             _ => return Err(Error::Unsupported(self.span)),
         };
-        let mut values = self.values(frame, self.h)?;
+        let values = self.values(frame, self.h)?;
+        let mut range = 0..values.len();
         let dictionary = matches!(src, Source::Dictionary | Source::OrderedView);
         let param = if matches!(src, Source::Dictionary | Source::List) {
             "arrayIndex"
@@ -84,11 +84,10 @@ impl Call<'_> {
                 if n < 0 {
                     return Err(self.bad_value("length", n, "a non-negative value"));
                 }
-                let range = i as usize..i as usize + n as usize;
-                values = values
-                    .get(range)
-                    .ok_or_else(|| self.fail("ArgumentException", OFFSET))?
-                    .to_vec();
+                range = i as usize..i as usize + n as usize;
+                if range.end > values.len() {
+                    return Err(self.fail("ArgumentException", OFFSET));
+                }
                 (dst, self.int(index, "arrayIndex")?)
             }
             _ => return Err(Error::Unsupported(self.span)),
@@ -146,7 +145,7 @@ impl Call<'_> {
             return Err(self.bad_value("destinationIndex", index, "greater than or equal to '0'"));
         }
         let offset = index as usize;
-        if offset + values.len() > len && src != Source::OrderedView {
+        if offset + range.len() > len && src != Source::OrderedView {
             let detail = if dictionary {
                 "Destination array is not long enough to copy all the items in the collection. Check array index and length."
             } else {
@@ -169,7 +168,12 @@ impl Call<'_> {
             ));
         }
         // Snapshotting before writes also preserves overlapping CopyTo semantics.
-        for (i, v) in values.into_iter().enumerate() {
+        for (i, v) in values
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .enumerate()
+        {
             if i + offset >= len {
                 return Err(self.fail(
                     "IndexOutOfRangeException",

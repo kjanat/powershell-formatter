@@ -534,7 +534,7 @@ pub(super) fn builtin(
         if matches!(event, Event::Error(_)) {
             return next;
         }
-        scopes.last_mut().unwrap().deferred_event = Some(next);
+        scopes.last_mut().unwrap().deferred_event = next.transpose();
     }
     if stream_action == Action::Stop {
         // Non-error streams emit their record before terminating. Keep

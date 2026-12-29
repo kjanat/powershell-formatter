@@ -169,7 +169,7 @@ impl Call<'_> {
                 if key == &Value::Null {
                     return Err(self.null("key"));
                 }
-                if let Some(actual) = map.original_key(key) {
+                if let Some(actual) = map.original_key(frame.key(key)) {
                     return Err((self.exception)(
                         "ArgumentException",
                         format!(
@@ -202,13 +202,11 @@ impl Call<'_> {
         };
         let len = items.len();
         let text = |f: &mut Frame<'_>, v: &Value| {
-            data::join_string(f, v, self.span, " ")
-                .or_else(|| type_name(f, v, self.span).ok())
-                .ok_or(Error::Unsupported(self.span))
+            data::bind_string(f, v, self.span).ok_or(Error::Unsupported(self.span))
         };
         match (self.method, self.args) {
             ("get_Item" | "Item", [i]) => {
-                return Ok(Some(items[self.position(i, len, false)?].clone()));
+                return Ok(Some(items[self.position(i, len, false)?].clone().into()));
             }
             ("Add", [v]) => {
                 let s = text(frame, v)?;
@@ -227,7 +225,7 @@ impl Call<'_> {
             ("RemoveAt", [i]) => frame.remove_string(h, self.position(i, len, false)?),
             ("Clear", []) => frame.clear_strings(h),
             ("Contains" | "IndexOf" | "Remove", [v]) => {
-                let query = string(text(frame, v)?);
+                let query = text(frame, v)?;
                 let Object::StringCollection(items) =
                     frame.inspect(h).map_err(|e| self.runtime(e))?
                 else {
@@ -271,7 +269,7 @@ impl Call<'_> {
                 self.method,
                 items.position(|(k, x)| {
                     if keys {
-                        pwsh_runtime::same_key(k, v)
+                        frame.key(v).matches(k)
                     } else {
                         equal(frame, x, v)
                     }
@@ -436,7 +434,7 @@ fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
     match (x, y) {
         (Value::Null, _) => Some(-1),
         (_, Value::Null) => Some(1),
-        (Value::String(a), Value::String(b)) => {
+        (Value::String(_) | Value::Utf16(_), Value::String(_) | Value::Utf16(_)) => {
             let mode = match comparer {
                 Some("CurrentCultureIgnoreCase") => 1,
                 Some("InvariantCulture") => 2,
@@ -445,23 +443,7 @@ fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
                 Some("OrdinalIgnoreCase") => 5,
                 _ => 0,
             };
-            if mode >= 4 {
-                let (x, y);
-                let (a, b) = if mode == 5 {
-                    x = identifier(a);
-                    y = identifier(b);
-                    (x.as_str(), y.as_str())
-                } else {
-                    (a.as_ref(), b.as_ref())
-                };
-                for (left, right) in a.encode_utf16().zip(b.encode_utf16()) {
-                    if left != right {
-                        return Some(i32::from(left) - i32::from(right));
-                    }
-                }
-                return Some(a.encode_utf16().count() as i32 - b.encode_utf16().count() as i32);
-            }
-            Some(super::strings::compare_strings(a, b, mode) as i32)
+            super::strings::compare_collection_strings(x, y, mode)
         }
         _ => super::invoke::compare(x, y).map(|v| v as i32),
     }

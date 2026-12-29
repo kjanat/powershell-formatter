@@ -11,7 +11,9 @@ pub(super) fn enumerable(
     if let Value::Object(h) = value {
         match frame.inspect(h) {
             Ok(Object::Array(a)) => return Ok(a.to_vec()),
-            Ok(Object::StringCollection(items)) => return Ok(items.clone()),
+            Ok(Object::StringCollection(items)) => {
+                return Ok(items.iter().cloned().map(Value::from).collect());
+            }
             Ok(Object::List(_) | Object::View(_)) => {
                 let cursor = members::cursors::start(frame, &value, span)?;
                 return drain(frame, cursor, span);
@@ -187,7 +189,7 @@ pub(super) fn eval(
                     });
                 }
                 if let Ok(Object::Dictionary(d)) = frame.inspect(h)
-                    && d.get_key(&key).is_some()
+                    && d.get_key(frame.key(&key)).is_some()
                 {
                     let key = members::diagnostic_text(frame, &key, span);
                     return Err(Error::Invocation {
@@ -258,6 +260,7 @@ pub(super) fn eval(
                 type_constraint,
                 child,
             } => {
+                refresh_separator(scopes, frame, span)?;
                 let Node::TypeConstraint { type_name } = &ast[*type_constraint] else {
                     return Err(unsupported());
                 };
@@ -320,23 +323,16 @@ pub(super) fn eval(
                         identifier(&type_name.full_name).as_str(),
                         "STRING" | "SYSTEM.STRING"
                     ) {
-                        if let Value::Utf16(_) = value {
-                            value
-                        } else if let Value::Char(c @ 0xd800..=0xdfff) = value {
-                            Value::Utf16(vec![c].into())
-                        } else if matches!(value, Value::AutomationNull | Value::NullString) {
+                        if value == Value::AutomationNull {
                             Value::Null
                         } else {
-                            Value::String(
-                                data::join_string(frame, &value, span, &separator(scopes, frame)?)
-                                    .ok_or_else(|| Error::Invocation {
-                                        span,
-                                        id: "InvalidCastFromAnyTypeToString",
-                                        message: "Cannot convert value to type System.String."
-                                            .into(),
-                                    })?
-                                    .into(),
-                            )
+                            data::bind_string(frame, &value, span)
+                                .ok_or_else(|| Error::Invocation {
+                                    span,
+                                    id: "InvalidCastFromAnyTypeToString",
+                                    message: "Cannot convert value to type System.String.".into(),
+                                })?
+                                .into()
                         }
                     } else {
                         data::convert(frame, &type_name.full_name, value, span)?
@@ -384,7 +380,7 @@ pub(super) fn eval(
                             if let Value::Object(h) = receiver
                                 && let Ok(Object::Dictionary(d)) = frame.inspect(h) =>
                         {
-                            d.get_key(&key).cloned().unwrap_or(Value::Null)
+                            d.get_key(frame.key(&key)).cloned().unwrap_or(Value::Null)
                         }
                         Some(key) => members::read(
                             frame,
@@ -403,6 +399,7 @@ pub(super) fn eval(
                 generic_type_arguments: None,
                 ..
             } => {
+                refresh_separator(scopes, frame, span)?;
                 let key = name(ast, *member)?;
                 if *is_static {
                     let Node::TypeExpression { type_name } = &ast[*expression] else {

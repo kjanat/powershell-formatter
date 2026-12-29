@@ -56,28 +56,41 @@ pub(super) fn property(receiver: &Value, key: &str) -> Option<Value> {
 }
 
 pub(super) fn equal(frame: &Frame<'_>, a: &Value, b: &Value) -> bool {
-    if let (Value::Object(a), Value::Object(b)) = (a, b)
-        && let (Ok(Object::Entry(x)), Ok(Object::Entry(y))) = (frame.inspect(*a), frame.inspect(*b))
-    {
-        return x.0.clr_equals(&y.0) && x.1.clr_equals(&y.1);
-    }
-    a.clr_equals(b)
+    frame.equals(a, b)
 }
 
 pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
     let mut hasher = DefaultHasher::new();
     match v {
         Value::Object(h) if let Ok(Object::Entry(pair)) = frame.inspect(*h) => {
-            // Entry equality is field-wise. Normalize numeric values and
-            // hash handles as identities so a self-referential key terminates.
-            for field in [&pair.0, &pair.1] {
-                match field {
-                    Value::Object(k) => k.hash(&mut hasher),
-                    Value::Decimal(d) => d.normalized().hash(&mut hasher),
-                    Value::Single(f) if *f == 0.0 => 0.hash(&mut hasher),
-                    Value::Double(f) if *f == 0.0 => 0.hash(&mut hasher),
-                    _ => data::scalar_string(field).hash(&mut hasher),
+            // ValueType.GetHashCode uses the first non-null field for
+            // DictionaryEntry. Follow nested entries without recursion.
+            let mut field = if pair.0 == Value::Null {
+                &pair.1
+            } else {
+                &pair.0
+            };
+            let mut seen = std::collections::HashSet::new();
+            while let Value::Object(k) = field
+                && let Ok(Object::Entry(nested)) = frame.inspect(*k)
+            {
+                if !seen.insert(*k) {
+                    return 0;
                 }
+                field = if nested.0 == Value::Null {
+                    &nested.1
+                } else {
+                    &nested.0
+                };
+            }
+            match field {
+                Value::Object(k) => k.hash(&mut hasher),
+                Value::Decimal(d) => d.normalized().hash(&mut hasher),
+                Value::Single(f) if *f == 0.0 => 0.hash(&mut hasher),
+                Value::Double(f) if *f == 0.0 => 0.hash(&mut hasher),
+                Value::Utf16(s) => s.as_ref().iter().for_each(|unit| unit.hash(&mut hasher)),
+                Value::String(s) => s.encode_utf16().for_each(|unit| unit.hash(&mut hasher)),
+                _ => data::scalar_string(field).hash(&mut hasher),
             }
         }
         Value::Object(h) => h.hash(&mut hasher),
@@ -100,7 +113,6 @@ pub(super) fn display(
 ) -> Result<Value, Error> {
     Ok(string(match v {
         Value::Type(name) => display_type(name),
-        Value::DateTime(ticks) => scalars::date_text(*ticks, args, span)?,
         Value::Rune(c) => c.to_string(),
         Value::Culture(s) => s.to_string(),
         Value::Enum(..) | Value::TypeCode(_) => {
@@ -146,7 +158,7 @@ pub(super) fn field(
     exception: Exception<'_>,
     bound: bool,
 ) -> Result<Value, Error> {
-    let name = data::join_string(frame, &args[0], span, " ")
+    let name = data::join_string(frame, &args[0], span)
         .unwrap_or(type_name(frame, &args[0], span).unwrap_or_default());
     let target = match method {
         "GetValue" => match &args[1] {

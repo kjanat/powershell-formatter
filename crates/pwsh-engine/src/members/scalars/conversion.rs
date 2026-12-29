@@ -279,12 +279,27 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
     // A provider accepts localized month and weekday names as well as
     // invariant English. Literal connecting words come from its date pattern.
     let invariant = Culture::lookup("", 'N')?;
+    // ISO 8601 date-times are Gregorian even when a provider was supplied.
+    let text = text.trim();
+    let culture = if text.as_bytes().get(4) == Some(&b'-')
+        && matches!(text.as_bytes().get(10), Some(b'T' | b't'))
+    {
+        &invariant
+    } else {
+        culture
+    };
+    let text = text
+        .strip_prefix(culture.era)
+        .or_else(|| text.strip_suffix(culture.era))
+        .unwrap_or(text)
+        .trim();
     let connector = |token: &str| {
-        culture.date[1]
-            .split('\'')
-            .skip(1)
-            .step_by(2)
-            .any(|literal| literal.trim_end_matches('.') == token.trim_end_matches('.'))
+        token == culture.era
+            || culture.date[1]
+                .split('\'')
+                .skip(1)
+                .step_by(2)
+                .any(|literal| literal.trim_end_matches('.') == token.trim_end_matches('.'))
     };
     let mut words = text.split_whitespace().filter(|w| !connector(w)).peekable();
     let leading = *words.peek()?;
@@ -301,68 +316,72 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
             .parse_month(token)
             .or_else(|| invariant.parse_month(token))
     };
-    let (y, month, d, time) = if let Some(month) = month_num(first).or_else(|| month_num(second)) {
-        let a = if month_num(first).is_some() {
-            second
+    // A localized month such as جمادى الآخرة may include a space.
+    let pair = |left: &str, right: &str| {
+        if left.contains(char::is_alphabetic) && right.contains(char::is_alphabetic) {
+            month_num(&format!("{left} {right}"))
         } else {
-            first
-        };
+            None
+        }
+    };
+    let named = if let Some(month) = pair(first, second) {
+        Some((month, words.next()?))
+    } else if let Some(month) = month_num(first) {
+        Some((month, second))
+    } else if let Some(month) = words.peek().and_then(|next| pair(second, next)) {
+        words.next();
+        Some((month, first))
+    } else {
+        month_num(second).map(|month| (month, first))
+    };
+    let clock_text;
+    let (y, month, d, time, trailing_day) = if let Some((month, a)) = named {
         let b = words.next()?;
         let (day, year) = if a.len() == 4 { (b, a) } else { (a, b) };
+        let trailing_day = words.peek().and_then(|token| culture.parse_weekday(token));
+        if trailing_day.is_some() {
+            words.next();
+        }
+        clock_text = words.collect::<Vec<_>>().join(" ");
         (
             year,
             month,
             day.trim_end_matches([',', '.']),
-            words.collect::<Vec<_>>().join(" "),
+            clock_text.as_str(),
+            trailing_day,
         )
     } else {
         let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, ""));
-        let fields: Vec<_> = date.trim_end_matches('.').split(['-', '/', '.']).collect();
-        let [a, b, c] = fields.as_slice() else {
+        let mut fields = date
+            .trim_end_matches('.')
+            .split(['-', '/', '.'])
+            .map(|s| s.trim_matches(['\u{200e}', '\u{200f}']));
+        let (a, b, c) = (fields.next()?, fields.next()?, fields.next()?);
+        if fields.next().is_some() {
             return None;
-        };
-        let (y, m, d) = if a.len() == 4 {
-            (*a, *b, *c)
+        }
+        let order = culture.date[0];
+        let year_first = order.find('y') < order.find('M') && order.find('y') < order.find('d');
+        let (y, m, d) = if a.len() == 4 || year_first {
+            (a, b, c)
         } else if culture.month_first() {
-            (*c, *a, *b)
+            (c, a, b)
         } else {
-            (*c, *b, *a)
+            (c, b, a)
         };
-        (y, m.parse().ok()?, d, time.to_owned())
+        (y, m.parse().ok()?, d, time, None)
     };
     let mut year: i64 = y.parse().ok()?;
     if y.len() <= 2 {
-        year += if year < 50 { 2000 } else { 1900 }
+        let max = culture.two_digit_max;
+        year = max - (max - year).rem_euclid(100);
     }
-    let day: i64 = d.parse().ok()?;
-    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
-        return None;
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let lengths = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if !(1..=lengths[month - 1]).contains(&day) {
-        return None;
-    }
-    let prev = year - 1;
-    let days = prev * 365 + prev / 4 - prev / 100
-        + prev / 400
-        + lengths[..month - 1].iter().sum::<i64>()
-        + day
-        - 1;
-    if weekday.is_some_and(|w| w != ((days + 1) % 7) as usize) {
+    let days = culture.calendar.day_number(year, month, d.parse().ok()?)?;
+    if weekday
+        .into_iter()
+        .chain(trailing_day)
+        .any(|w| w != ((days + 1) % 7) as usize)
+    {
         return None;
     }
     let mut seconds = days * 86400;
@@ -383,7 +402,7 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
             seconds += sign * (i64::from(h) * 3600 + i64::from(m) * 60);
             time = &time[..i];
         }
-        let (clock, ampm) = time.split_once(' ').unwrap_or((time, ""));
+        let (clock, ampm) = time.split_once(char::is_whitespace).unwrap_or((time, ""));
         let (clock, sub) = clock.split_once('.').unwrap_or((clock, ""));
         if !sub.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -404,10 +423,12 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
                 return None;
             }
             h = h % 12
-                + match ampm.to_ascii_uppercase().as_str() {
-                    "AM" => 0,
-                    "PM" => 12,
-                    _ => return None,
+                + if ampm.eq_ignore_ascii_case("AM") || ampm == culture.date[6] {
+                    0
+                } else if ampm.eq_ignore_ascii_case("PM") || ampm == culture.date[7] {
+                    12
+                } else {
+                    return None;
                 };
         }
         if parts.next().is_some() || h >= 24 || m >= 60 || s >= 60 {
@@ -416,5 +437,5 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
         seconds += i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s);
     }
     let ticks = seconds * 10_000_000 + fraction;
-    (0..=3155378975999999999).contains(&ticks).then_some(ticks)
+    DATE_TICKS.contains(&ticks).then_some(ticks)
 }

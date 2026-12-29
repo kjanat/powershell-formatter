@@ -62,11 +62,13 @@ impl Parser<'_> {
                 ],
             );
             snapin_line |= option == Some("-pssnapin");
-            // An argumentless elevation switch must leave a following
-            // parameter available to the binder (docs/powershell-quirks.md).
+            // An argumentless elevation switch leaves a following parameter
+            // or terminator for the loop (docs/powershell-quirks.md).
             if option == Some("-runasadministrator")
                 && !raw.ends_with(':')
-                && input.peek().is_some_and(|t| t.kind == K::Parameter)
+                && input
+                    .peek()
+                    .is_some_and(|t| matches!(t.kind, K::Parameter | K::Semicolon))
             {
                 req.elevation_required = true;
                 continue;

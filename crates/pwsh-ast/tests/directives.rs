@@ -94,6 +94,24 @@ fn requirement_versions_are_normalized_and_module_order_is_preserved() {
 }
 
 #[test]
+fn elevation_switch_leaves_parameters_and_terminators_for_the_binder() {
+    for (separator, version) in [("; ", None), (" ", Some("7.0"))] {
+        let source = format!("#requires -RunAsAdministrator{separator}-Version 7");
+        let result = parse(&source);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let Node::ScriptBlock {
+            requirements: Some(req),
+            ..
+        } = &result.ast[result.ast.root()]
+        else {
+            panic!()
+        };
+        assert!(req.elevation_required);
+        assert_eq!(req.ps_version.as_deref(), version);
+    }
+}
+
+#[test]
 fn invalid_requirements_report_source_byte_spans() {
     for version in ["abc", "-1", "7.", "7.0.0.0.1", "2147483648", "1,2"] {
         let source = format!("# 🌎\n#requires -Version {version}\n1");

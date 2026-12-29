@@ -1,4 +1,6 @@
 use super::*;
+use pwsh_runtime::ClrString;
+use std::borrow::Cow;
 mod culture;
 pub(super) use culture::Culture;
 
@@ -12,11 +14,28 @@ pub(super) fn to_string(
     let (fmt, provider) = match args {
         [] => (None, &Value::Null),
         [p @ (Value::Null | Value::Culture(_))] => (None, p),
+        // A single Char or Boolean prefers the IFormatProvider overload.
+        // With two arguments the first is always the format string.
+        [p @ (Value::Char(_) | Value::Boolean(_))] => {
+            let text = match p {
+                Value::Char(c) => String::from_utf16_lossy(&[*c]),
+                _ => data::scalar_string(p).ok_or_else(missing)?,
+            };
+            let ty = type_name(frame, p, call.span)?;
+            return Err(call.invalid_argument(
+                call.parameter(0, "provider"),
+                &text,
+                "IFormatProvider",
+                &format!(r#"Cannot convert value "{text}" to type "System.IFormatProvider". Error: "Invalid cast from '{ty}' to 'System.IFormatProvider'.""#),
+            ));
+        }
         [f] => (Some(f), &Value::Null),
         [f, p] => (Some(f), p),
         _ => return Err(missing()),
     };
-    let culture = Culture::provider(provider).ok_or_else(missing)?;
+    if !matches!(provider, Value::Culture(_) | Value::Null) {
+        return Err(missing());
+    }
     if let Value::Char(c) = value
         && (0xd800..=0xdfff).contains(c)
         && fmt.is_none()
@@ -31,11 +50,51 @@ pub(super) fn to_string(
             data::scalar_string(value).ok_or(Error::Unsupported(call.span))?,
         ));
     }
-    let text = match fmt {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s) | Value::Culture(s)) => s.to_string(),
-        Some(v) => data::join_string(frame, v, call.span, " ").ok_or_else(missing)?,
+    let format = match fmt {
+        None => ClrString::Null,
+        Some(v) => data::bind_string(frame, v, call.span).ok_or_else(missing)?,
     };
+    if let Value::DateTime(ticks) = value {
+        return date::date_text(*ticks, &format, provider, args.len(), call);
+    }
+    let culture = Culture::provider(provider).ok_or_else(missing)?;
+    // Borrow ordinary formats. In a CLR format string every unpaired unit
+    // before the first NUL forces custom formatting, so it must reach the
+    // tokenizer unchanged. A valid UTF-16 prefix may still be a standard spec.
+    let text =
+        match &format {
+            ClrString::Null => Cow::Borrowed(""),
+            ClrString::Text(s) => Cow::Borrowed(s.as_ref()),
+            ClrString::Utf16(units) => {
+                let prefix = units.split(|&u| u == 0).next().unwrap();
+                match String::from_utf16(prefix) {
+                    Ok(s) => Cow::Owned(s),
+                    Err(_) if member(value).is_some() => return Err((call.exception)(
+                        "FormatException",
+                        r#"Format string can be only "G", "g", "X", "x", "F", "f", "D" or "d"."#
+                            .into(),
+                    )),
+                    Err(_) => {
+                        let special = match value {
+                            Value::Double(n) => Some(*n),
+                            Value::Single(n) => Some(f64::from(*n)),
+                            _ => None,
+                        };
+                        if let Some(n) = special
+                            && !n.is_finite()
+                        {
+                            return Ok(string(if n.is_nan() {
+                                culture.nan()
+                            } else {
+                                culture.infinity(n.is_sign_negative())
+                            }));
+                        }
+                        let mut digits = Digits::new(value, true).ok_or_else(missing)?;
+                        return Ok(digits.custom(prefix.iter().copied(), &culture));
+                    }
+                }
+            }
+        };
     let fmt = text.split('\0').next().unwrap();
     if let Some(bits) = member(value) {
         return Ok(string(match fmt {
@@ -169,7 +228,7 @@ pub(super) fn to_string(
                 )
             }
         }
-        ' ' => return Ok(string(digits.custom(fmt, &culture))),
+        ' ' => return Ok(digits.custom(fmt.encode_utf16(), &culture)),
         _ => return Err(invalid()),
     };
     Ok(string(culture.decorate(body, digits.negative)))

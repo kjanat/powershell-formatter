@@ -1,5 +1,7 @@
 //! Typed operands for overloaded methods. Only adapters owned by the native
 //! engine are constructed here. No host type loading or execution is involved.
+pub(crate) use super::scalars::date_string;
+pub(crate) use super::scalars::member_string;
 use super::*;
 use crate::data;
 
@@ -21,6 +23,71 @@ pub(super) const CODES: &[&str] = &[
 fn short(name: &str) -> String {
     let key = name.to_ascii_lowercase();
     key.strip_prefix("system.").unwrap_or(&key).to_owned()
+}
+
+/// Type accelerators are used when converting a Type to a string and
+/// synthesizing array signatures. Type.ToString() itself keeps the CLR name.
+pub(crate) fn type_text(name: &str) -> String {
+    let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
+    let alias = match base {
+        "System.Boolean" => "bool",
+        "System.Byte" => "byte",
+        "System.SByte" => "sbyte",
+        "System.Int16" => "short",
+        "System.UInt16" => "ushort",
+        "System.Int32" => "int",
+        "System.UInt32" => "uint",
+        "System.Int64" => "long",
+        "System.UInt64" => "ulong",
+        "System.Single" => "float",
+        "System.Double" => "double",
+        "System.Decimal" => "decimal",
+        "System.Char" => "char",
+        "System.String" => "string",
+        "System.DateTime" => "datetime",
+        "System.Array" => "array",
+        "System.Collections.Hashtable" => "hashtable",
+        "System.Collections.Specialized.OrderedDictionary" => "ordered",
+        "System.Globalization.CultureInfo" => "cultureinfo",
+        "System.Management.Automation.Language.NullString" => "NullString",
+        "System.Management.Automation.PSReference" => "ref",
+        // The nonpublic CLR types returned by GetType() require assembly
+        // qualification for PowerShell to resolve them by name.
+        "System.RuntimeType"
+        | "System.OrdinalCaseSensitiveComparer"
+        | "System.OrdinalIgnoreCaseComparer"
+        | "System.CultureAwareComparer" => {
+            return format!("{name}{}", catalog::CORE);
+        }
+        _ => return name.to_owned(),
+    };
+    format!("{alias}{suffix}")
+}
+
+pub(crate) fn comparer_type(mode: &str) -> &'static str {
+    match mode {
+        "Ordinal" => "System.OrdinalCaseSensitiveComparer",
+        "OrdinalIgnoreCase" => "System.OrdinalIgnoreCaseComparer",
+        _ => "System.CultureAwareComparer",
+    }
+}
+
+// CultureInfo uses lowercase languages, title-case script subtags, and
+// uppercase regions. Normalize before storage so equality and hashing agree.
+fn culture(name: &str) -> Value {
+    let mut canonical = name.to_ascii_lowercase();
+    let mut rest = canonical.as_mut_str();
+    while let Some(i) = rest.find('-') {
+        rest = &mut rest[i + 1..];
+        let len = rest.find('-').unwrap_or(rest.len());
+        let part = &mut rest[..len];
+        if part.len() == 4 && part.is_ascii() {
+            part[..1].make_ascii_uppercase();
+        } else {
+            part.make_ascii_uppercase();
+        }
+    }
+    Value::Culture(canonical.into())
 }
 
 fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
@@ -172,9 +239,7 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
 
 pub(crate) fn cast(name: &str, value: &Value, span: Span) -> Option<Result<Value, Error>> {
     let result = match (short(name).as_str(), value) {
-        ("cultureinfo" | "globalization.cultureinfo", Value::String(s)) => {
-            Some(Value::Culture(s.clone()))
-        }
+        ("cultureinfo" | "globalization.cultureinfo", Value::String(s)) => Some(culture(s)),
         ("text.rune", _) => rune(value).map(Value::Rune),
         ("type", Value::String(s)) => return Some(literal(s, span)),
         ("management.automation.actionpreference", _) => {
@@ -221,7 +286,7 @@ pub(crate) fn construct(
         ("cultureinfo" | "globalization.cultureinfo", [Value::String(s)])
             if new || key.eq_ignore_ascii_case("GetCultureInfo") =>
         {
-            Ok(Value::Culture(s.clone()))
+            Ok(culture(s))
         }
         ("text.rune", [v]) if new => rune(v).map(Value::Rune).ok_or_else(missing),
         ("text.rune", [Value::Char(a), Value::Char(b)]) if new => char::decode_utf16([*a, *b])
@@ -234,11 +299,14 @@ pub(crate) fn construct(
             .and_then(|n| i32::try_from(n).ok())
             .map(Value::StreamingContext)
             .ok_or_else(missing),
-        ("runtime.serialization.formatterconverter", []) if new => Ok(Value::FormatterConverter),
-        (
-            "runtime.serialization.serializationinfo",
-            [Value::Type(t), Value::FormatterConverter],
-        ) if new => Ok(Value::Object(frame.serialization_info(t.clone()))),
+        ("runtime.serialization.formatterconverter", []) if new => {
+            Ok(Value::Object(frame.formatter_converter()))
+        }
+        ("runtime.serialization.serializationinfo", [Value::Type(t), Value::Object(h)])
+            if new && matches!(frame.inspect(*h), Ok(Object::FormatterConverter)) =>
+        {
+            Ok(Value::Object(frame.serialization_info(t.clone())))
+        }
         ("ref", [v]) if new => frame
             .reference(v.clone())
             .map(Value::Object)

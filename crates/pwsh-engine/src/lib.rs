@@ -14,6 +14,7 @@ use pwsh_ast::Node;
 use pwsh_ast::NodeId;
 use pwsh_ast::Span;
 use pwsh_ast::parse;
+use pwsh_runtime::ClrString;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
 use pwsh_runtime::Order;
@@ -23,6 +24,7 @@ use pwsh_runtime::Value;
 use pwsh_runtime::ordinal_uppercase;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 #[derive(Debug)]
 pub enum Error {
@@ -97,10 +99,10 @@ struct Scope<'a> {
     remaining: &'a [NodeId],
     function: Option<&'a str>,
     assignment: Option<Assignment<'a>>,
-    deferred_event: Option<Result<Option<Event>, Error>>,
+    deferred_event: Option<Result<Event, Error>>,
     begin: Option<NodeId>,
     process: Option<NodeId>,
-    stages: Vec<Stage>,
+    stages: Stages,
     pending: Option<Pending>,
     caller: Option<usize>,
     shared: Option<usize>,
@@ -114,7 +116,38 @@ struct Scope<'a> {
     functions: HashMap<String, NodeId>,
 }
 
-fn block(ast: &Ast, id: NodeId) -> Result<Scope<'_>, Error> {
+impl Scope<'_> {
+    fn trace(&self, roots: &mut Vec<Value>) {
+        let references = self.references.borrow();
+        roots.extend(references.values().copied().map(Value::Object));
+        for (name, value) in &self.variables {
+            if let Value::Object(h) = value
+                && !references.contains_key(name)
+            {
+                roots.push(Value::Object(*h));
+            }
+        }
+        if let Some(assignment) = &self.assignment {
+            roots.extend_from_slice(&assignment.outputs);
+            for target in &assignment.targets {
+                match target {
+                    Target::Member(v, ..) => roots.push(v.clone()),
+                    Target::Index(v, i, ..) => roots.extend([v.clone(), i.clone()]),
+                    Target::Variable(_) => {}
+                }
+            }
+        }
+        if let Some(pending) = &self.pending {
+            match &pending.stream {
+                Stream::Array(h, _) | Stream::Cursor(h, _) => roots.push(Value::Object(*h)),
+                Stream::Values(rest) => roots.extend_from_slice(rest.as_slice()),
+                Stream::Range(..) | Stream::Done => {}
+            }
+        }
+    }
+}
+
+fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
     let Node::ScriptBlock {
         using_statements,
         attributes,
@@ -151,7 +184,7 @@ fn block(ast: &Ast, id: NodeId) -> Result<Scope<'_>, Error> {
         assignment: None,
         deferred_event: None,
         process: *process_block,
-        stages: Vec::new(),
+        stages,
         pending: None,
         caller: None,
         shared: None,
@@ -315,24 +348,37 @@ fn store(
     value: Value,
 ) -> Result<(), Error> {
     for target in targets.into_iter().rev() {
-        let value = frame
-            .copy_entry(value.clone())
-            .map_err(|_| Error::InvalidArgumentHandle)?;
+        // Variables copy a boxed value type. Object slots retain the box,
+        // even in a chain that also assigns to a variable.
         match target {
             Target::Member(Value::Object(h), key, span)
                 if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
                     && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
             {
                 frame
-                    .set_entry(h, key.eq_ignore_ascii_case("Key"), value)
+                    .set_entry(h, key.eq_ignore_ascii_case("Key"), value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
             }
             Target::Member(Value::Object(h), key, span)
                 if key.eq_ignore_ascii_case("Value")
                     && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
             {
+                // A reference to a live variable still writes that variable.
+                // A standalone reference or one that outlived its scope
+                // instead stores the original object.
+                let value = if matches!(value, Value::Object(v) if matches!(frame.inspect(v), Ok(Object::Entry(_))))
+                    && scopes
+                        .iter()
+                        .any(|scope| scope.references.borrow().values().any(|&cell| cell == h))
+                {
+                    frame
+                        .copy_entry(value.clone())
+                        .map_err(|_| Error::InvalidArgumentHandle)?
+                } else {
+                    value.clone()
+                };
                 frame
-                    .set_reference(h, value.clone())
+                    .set_reference(h, value)
                     .map_err(|_| Error::Unsupported(span))?;
             }
             Target::Member(Value::Object(h), key, span)
@@ -399,10 +445,14 @@ fn store(
                 });
             }
             Target::Index(receiver, keys, span) => {
+                refresh_separator(scopes, frame, span)?;
                 data::set_index(frame, &receiver, keys, value.clone(), span)?
             }
             Target::Variable(target) => {
                 let key = writable(ast, target, false)?;
+                let value = frame
+                    .copy_entry(value.clone())
+                    .map_err(|_| Error::InvalidArgumentHandle)?;
                 if matches!(key.as_str(), "_" | "PSITEM") {
                     let owner = scopes
                         .last()
@@ -410,7 +460,7 @@ fn store(
                         .item_owner
                         .unwrap_or(scopes.len() - 1);
                     set_variable(&mut scopes[owner], frame, "_".into(), value.clone());
-                    set_variable(&mut scopes[owner], frame, "PSITEM".into(), value.clone());
+                    set_variable(&mut scopes[owner], frame, "PSITEM".into(), value);
                 } else if key != "NULL" {
                     let owner = scopes.last().unwrap().shared.unwrap_or(scopes.len() - 1);
                     let value = if owner == 0 {
@@ -432,6 +482,7 @@ fn call<'a>(
     frame: &mut Frame<'_>,
     id: NodeId,
     elements: &[NodeId],
+    stages: Stages,
 ) -> Result<Scope<'a>, Error> {
     if scopes.len() >= 256 {
         return Err(Error::CallDepth(ast.span(id)));
@@ -452,7 +503,7 @@ fn call<'a>(
     else {
         unreachable!()
     };
-    let mut child = block(ast, *body)?;
+    let mut child = block(ast, *body, stages)?;
     child.function = Some(declared);
     let params = match &ast[*body] {
         Node::ScriptBlock {
@@ -548,17 +599,52 @@ fn lookup<'a>(scopes: &'a [Scope<'_>], frame: &'a Frame<'_>, key: &str) -> Optio
     })
 }
 
-fn separator(scopes: &[Scope<'_>], frame: &Frame<'_>) -> Result<String, Error> {
-    match lookup(scopes, frame, "OFS") {
-        None | Some(Value::Null | Value::AutomationNull) => Ok(" ".into()),
-        Some(v) => data::scalar_string(v).ok_or(Error::Unsupported(Span::new(0, 0))),
-    }
+// A bound method can run in a different scope from the one that created
+// it. Read the caller's current $OFS after evaluating arguments, including
+// any [ref] writes, and again when a suspended assignment resumes.
+fn refresh_separator(scopes: &[Scope<'_>], frame: &mut Frame<'_>, span: Span) -> Result<(), Error> {
+    frame.output_field_separator = match lookup(scopes, frame, "OFS") {
+        None | Some(Value::Null | Value::AutomationNull) => None,
+        Some(Value::String(s)) => Some(ClrString::Text(s.clone())),
+        Some(Value::Utf16(s)) => Some(ClrString::Utf16(s.clone())),
+        // PowerShell calls ToString on $OFS itself, even for an array.
+        Some(value) => Some(
+            match members::invoke(frame, value.clone(), "ToString", &[], span)? {
+                Some(Value::String(s)) => ClrString::Text(s),
+                Some(Value::Utf16(s)) => ClrString::Utf16(s),
+                Some(Value::Null) => ClrString::Null,
+                _ => return Err(Error::Unsupported(span)),
+            },
+        ),
+    };
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
-struct Stage {
-    script: Option<NodeId>,
-    owner: usize,
+enum Stage {
+    ForEach { script: NodeId, owner: usize },
+    Assign { owner: usize },
+}
+
+// Each input traverses the same immutable pipeline. A consumer advances
+// its own cursor without copying the remaining stages for every record.
+#[derive(Clone, Default)]
+struct Stages {
+    steps: Rc<[Stage]>,
+    start: usize,
+}
+
+impl Stages {
+    fn split_first(&self) -> Option<(Stage, Self)> {
+        let stage = *self.steps.get(self.start)?;
+        Some((
+            stage,
+            Self {
+                steps: Rc::clone(&self.steps),
+                start: self.start + 1,
+            },
+        ))
+    }
 }
 
 enum Stream {
@@ -603,7 +689,7 @@ impl Stream {
 
 struct Pending {
     stream: Stream,
-    stages: Vec<Stage>,
+    stages: Stages,
 }
 
 fn output(
@@ -611,6 +697,7 @@ fn output(
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
+    direct_input: bool,
 ) -> Result<Stream, Error> {
     // Feed ranges lazily so cancellation never constructs the remainder.
     if let Node::CommandExpression {
@@ -649,7 +736,19 @@ fn output(
             let span = ast.span(id);
             Stream::Cursor(members::cursors::start(frame, &value, span)?, span)
         }
-        Some(value) => Stream::Values(enumerable(frame, value, ast.span(id))?.into_iter()),
+        Some(value) => {
+            // A direct pipeline input keeps the original box. Emitting a
+            // scalar from a function or script block copies its value. The
+            // array and cursor paths above pass through their boxed items.
+            let value = if direct_input {
+                value
+            } else {
+                frame
+                    .copy_entry(value)
+                    .map_err(|_| Error::InvalidArgumentHandle)?
+            };
+            Stream::Values(enumerable(frame, value, ast.span(id))?.into_iter())
+        }
         None => Stream::Done,
     })
 }
@@ -694,8 +793,8 @@ fn pipeline<'a>(
                 {
                     return Err(Error::Unsupported(ast.span(stage)));
                 }
-                stages.push(Stage {
-                    script: Some(*script_block),
+                stages.push(Stage::ForEach {
+                    script: *script_block,
                     owner,
                 });
             }
@@ -703,14 +802,21 @@ fn pipeline<'a>(
         }
         _ => id,
     };
-    if scopes[owner].assignment.is_some() {
-        stages.push(Stage {
-            script: None,
-            owner,
-        });
+    let direct_input = !stages.is_empty();
+    let inherited = &scopes[owner].stages;
+    let stages = if scopes[owner].assignment.is_none() && stages.is_empty() {
+        inherited.clone()
     } else {
-        stages.extend_from_slice(&scopes[owner].stages);
-    }
+        if scopes[owner].assignment.is_some() {
+            stages.push(Stage::Assign { owner });
+        } else {
+            stages.extend_from_slice(&inherited.steps[inherited.start..]);
+        }
+        Stages {
+            steps: stages.into(),
+            start: 0,
+        }
+    };
     if let Node::Command {
         command_elements,
         redirections,
@@ -726,15 +832,14 @@ fn pipeline<'a>(
             .ok_or(Error::Unsupported(ast.span(first)))?;
         let key = identifier(name(ast, *cmd)?);
         if ancestors(scopes).any(|s| s.functions.contains_key(&key)) {
-            let mut child = call(ast, scopes, frame, first, command_elements)?;
+            let mut child = call(ast, scopes, frame, first, command_elements, stages)?;
             child.caller = Some(owner);
-            child.stages = stages;
             scopes.push(child);
             return Ok(None);
         }
         return commands::builtin(ast, scopes, frame, first, &key, args);
     }
-    let stream = output(ast, scopes, frame, first)?;
+    let stream = output(ast, scopes, frame, first, direct_input)?;
     scopes[owner].pending = Some(Pending { stream, stages });
     Ok(None)
 }
@@ -777,8 +882,8 @@ fn step<'a>(
             let error_id = if matches!(value, Value::Null | Value::AutomationNull) {
                 "ScriptHalted".into()
             } else {
-                data::join_string(frame, &value, span, separator(scopes, frame)?.as_str())
-                    .ok_or(Error::Unsupported(span))?
+                refresh_separator(scopes, frame, span)?;
+                data::join_string(frame, &value, span).ok_or(Error::Unsupported(span))?
             };
             return Err(Error::Throw {
                 span,
@@ -821,7 +926,7 @@ pub fn execute(
     ) {
         return Err(Error::Unsupported(ast.span(ast.root())));
     }
-    let mut scopes = vec![block(ast, ast.root())?];
+    let mut scopes = vec![block(ast, ast.root(), Stages::default())?];
     let mut frame = session.frame();
     let mut threshold = 64;
     let mut roots = Vec::new();
@@ -829,40 +934,8 @@ pub fn execute(
     let mut empty_process = input.is_empty();
     while !scopes.is_empty() {
         if frame.live_objects() >= threshold {
-            for s in &scopes {
-                roots.extend(s.references.borrow().values().copied().map(Value::Object));
-                roots.extend(
-                    s.variables
-                        .iter()
-                        .filter(|(k, v)| {
-                            matches!(v, Value::Object(_)) && !s.references.borrow().contains_key(*k)
-                        })
-                        .map(|(_, v)| v.clone()),
-                );
-                if let Some(assignment) = &s.assignment {
-                    roots.extend_from_slice(&assignment.outputs);
-                    for target in &assignment.targets {
-                        match target {
-                            Target::Member(v, ..) => roots.push(v.clone()),
-                            Target::Index(v, i, ..) => roots.extend([v.clone(), i.clone()]),
-                            Target::Variable(_) => {}
-                        }
-                    }
-                }
-                if let Some(Pending {
-                    stream: Stream::Array(h, _) | Stream::Cursor(h, _),
-                    ..
-                }) = &s.pending
-                {
-                    roots.push(Value::Object(*h));
-                }
-                if let Some(Pending {
-                    stream: Stream::Values(rest),
-                    ..
-                }) = &s.pending
-                {
-                    roots.extend_from_slice(rest.as_slice())
-                }
+            for scope in &scopes {
+                scope.trace(&mut roots);
             }
             frame
                 .collect(&roots)
@@ -872,8 +945,7 @@ pub fn execute(
         }
         let top = scopes.len() - 1;
         let scope = &mut scopes[top];
-        if let Some(next) = scope.deferred_event.take()
-            && let Some(event) = next?
+        if let Some(event) = scope.deferred_event.take().transpose()?
             && emit(&frame, event).is_break()
         {
             return Ok(ControlFlow::Break(()));
@@ -881,10 +953,16 @@ pub fn execute(
         if let Some(pending) = scope.pending.as_mut() {
             let value = match pending.stream.next(&mut frame) {
                 Ok(Some(value)) => value,
-                result => {
+                Ok(None) => {
                     scope.pending = None;
-                    if let Err(e) = result
-                        && let Some(event) = commands::runtime_error(&scopes, &frame, e)?
+                    continue;
+                }
+                Err(e) => {
+                    scope.pending = None;
+                    // A failed RHS must never commit a prefix of its output.
+                    // Assignments in callers collecting this scope survive.
+                    scope.assignment = None;
+                    if let Some(event) = commands::runtime_error(&scopes, &frame, e)?
                         && emit(&frame, event).is_break()
                     {
                         return Ok(ControlFlow::Break(()));
@@ -895,9 +973,9 @@ pub fn execute(
             if value == Value::AutomationNull {
                 continue;
             }
-            if let Some((&stage, tail)) = pending.stages.split_first() {
-                let Some(script) = stage.script else {
-                    let sink = scopes[stage.owner]
+            match pending.stages.split_first() {
+                Some((Stage::Assign { owner }, _)) => {
+                    let sink = scopes[owner]
                         .assignment
                         .as_mut()
                         .expect("active assignment");
@@ -905,19 +983,50 @@ pub fn execute(
                         return Err(Error::Unsupported(ast.span(ast.root())));
                     }
                     sink.outputs.push(value);
-                    continue;
-                };
-                let mut consumer = block(ast, script)?;
-                consumer.stages = tail.to_vec();
-                consumer.caller = Some(stage.owner);
-                consumer.shared = Some(scopes[stage.owner].shared.unwrap_or(stage.owner));
-                consumer.variables.insert("_".into(), value.clone());
-                consumer.variables.insert("PSITEM".into(), value);
-                scopes.push(consumer);
-            } else {
-                let record = frame.retain(value).expect("frame output");
-                if emit(&frame, Event::Success(record)).is_break() {
-                    return Ok(ControlFlow::Break(()));
+                }
+                Some((Stage::ForEach { script, owner }, tail)) => {
+                    // ScriptBlock.Invoke accepts only the process or end
+                    // clause. Empty input never invokes the script block.
+                    if let Node::ScriptBlock {
+                        begin_block,
+                        process_block,
+                        end_block,
+                        clean_block,
+                        ..
+                    } = &ast[script]
+                        && (begin_block.is_some()
+                            || clean_block.is_some()
+                            || process_block.is_some() && end_block.is_some())
+                    {
+                        // The producer can be a function or an earlier stage.
+                        // Stop the whole offending pipeline, then resume its caller.
+                        scopes.truncate(owner + 1);
+                        scopes[owner].pending = None;
+                        scopes[owner].assignment = None;
+                        let error = Error::Invocation {
+                            span: ast.span(script),
+                            id: "InvalidOperation,Microsoft.PowerShell.Commands.ForEachObjectCommand",
+                            message: "The script block cannot be invoked because it contains more than one clause. The Invoke() method can only be used on script blocks that contain a single clause.".into(),
+                        };
+                        if let Some(event) = commands::runtime_error(&scopes, &frame, error)?
+                            && emit(&frame, event).is_break()
+                        {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        continue;
+                    }
+                    let mut consumer = block(ast, script, tail)?;
+                    consumer.caller = Some(owner);
+                    consumer.shared = Some(scopes[owner].shared.unwrap_or(owner));
+                    consumer.variables.insert("_".into(), value.clone());
+                    consumer.variables.insert("PSITEM".into(), value);
+                    scopes.push(consumer);
+                }
+                None => {
+                    let record = frame.retain(value).expect("frame output");
+                    if emit(&frame, Event::Success(record)).is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
             }
             continue;

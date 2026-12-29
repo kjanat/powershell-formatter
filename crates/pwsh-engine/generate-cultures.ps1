@@ -20,7 +20,7 @@ foreach ($culture in $cultures) {
 # often have distinct date patterns, and the reverse is also common.
 $rows = [Collections.Generic.List[string]]::new()
 $ids = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
-$counts = @{ S = 0; F = 0; D = 0; M = 0; W = 0 }
+$counts = @{ S = 0; F = 0; D = 0; M = 0; W = 0; Y = 0; L = 0 }
 function Add-Profile([string] $kind, [object[]] $fields) {
 	if ($fields -match '[\t\n\r]') { throw "Invalid field for $name" }
 	$key = $kind + "`t" + ($fields -join "`t")
@@ -30,6 +30,44 @@ function Add-Profile([string] $kind, [object[]] $fields) {
 		$rows.Add($key)
 	}
 	$ids[$key]
+}
+# Store each calendar's exact sequence of year layouts. In particular,
+# neither Persian nor UmAlQura leap years follow the Gregorian cycle.
+$calendars = [Collections.Generic.HashSet[string]]::new()
+function Add-Calendar($calendar) {
+	$kind = $calendar.GetType().Name
+	if (!$calendars.Add($kind)) { return }
+	$first = $calendar.GetYear($calendar.MinSupportedDateTime)
+	$last = $calendar.GetYear($calendar.MaxSupportedDateTime)
+	$start = $calendar.MinSupportedDateTime.Ticks / [TimeSpan]::TicksPerDay
+	$layouts = [Text.StringBuilder]::new()
+	for ($year = $first; $year -le $last; $year++) {
+		$lengths = [int[]]::new(12)
+		$months = $calendar.GetMonthsInYear($year)
+		for ($month = 1; $month -le $months; $month++) {
+			$lengths[$month - 1] = $calendar.GetDaysInMonth($year, $month)
+		}
+		$index = Add-Profile Y $lengths
+		if ($index -gt 255) { throw 'Too many calendar layouts' }
+		[void]$layouts.Append($index.ToString('x2'))
+	}
+	$sequence = Add-Profile L @($layouts.ToString())
+	$rows.Add("K`t$kind`t$first`t$start`t$sequence")
+}
+function Add-DateProfiles($d) {
+	Add-Calendar $d.Calendar
+	Add-Profile D @(
+		$d.ShortDatePattern, $d.LongDatePattern, $d.ShortTimePattern, $d.LongTimePattern,
+		$d.DateSeparator, $d.TimeSeparator, $d.AMDesignator, $d.PMDesignator,
+		$d.MonthDayPattern, $d.YearMonthPattern,
+		$d.Calendar.GetType().Name, $d.Calendar.TwoDigitYearMax, $d.GetEraName(1)
+	)
+	Add-Profile M $d.MonthNames[0..11]
+	Add-Profile M $d.AbbreviatedMonthNames[0..11]
+	Add-Profile M $d.MonthGenitiveNames[0..11]
+	Add-Profile M $d.AbbreviatedMonthGenitiveNames[0..11]
+	Add-Profile W $d.DayNames
+	Add-Profile W $d.AbbreviatedDayNames
 }
 foreach ($name in $names) {
 	$c = [cultureinfo]::GetCultureInfo($name)
@@ -58,26 +96,22 @@ foreach ($name in $names) {
 				$pattern.Replace('1', '#')
 			}
 		}
-		$d.ShortDatePattern, $d.LongDatePattern, $d.ShortTimePattern, $d.LongTimePattern,
-		$d.DateSeparator, $d.TimeSeparator, $d.AMDesignator, $d.PMDesignator,
-		$d.MonthDayPattern, $d.YearMonthPattern
 	)
-	if ($fields.Count -ne 35) { throw "Missing field for $name" }
+	if ($fields.Count -ne 25) { throw "Missing field for $name" }
 	$indices = @(
 		Add-Profile S $fields[0..6]
 		Add-Profile F $fields[7..12]
 		Add-Profile F $fields[13..18]
 		Add-Profile F $fields[19..24]
-		Add-Profile D $fields[25..34]
-		# Months are indexed from January and weekdays from Sunday. Only
-		# Gregorian month indices are consumed by the native DateTime adapter.
-		Add-Profile M $d.MonthNames[0..11]
-		Add-Profile M $d.AbbreviatedMonthNames[0..11]
-		Add-Profile M $d.MonthGenitiveNames[0..11]
-		Add-Profile M $d.AbbreviatedMonthGenitiveNames[0..11]
-		Add-Profile W $d.DayNames
-		Add-Profile W $d.AbbreviatedDayNames
+		Add-DateProfiles $d
 	)
+	# Universal full dates use the provider's Gregorian calendar.
+	if ($d.Calendar -isnot [Globalization.GregorianCalendar]) {
+		$gregorian = $d.Clone()
+		$gregorian.Calendar = [Globalization.GregorianCalendar]::new()
+		$alternate = $indices[0..3] + @(Add-DateProfiles $gregorian)
+		$rows.Add("G`t$name`t" + ($alternate -join "`t"))
+	}
 	$rows.Add("C`t$name`t" + ($indices -join "`t"))
 }
 $path = Join-Path $PSScriptRoot 'src/members/scalars/format/cultures.tsv'

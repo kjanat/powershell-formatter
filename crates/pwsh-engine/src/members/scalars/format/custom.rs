@@ -10,14 +10,20 @@ enum Token {
     Percent,
     PerMille,
     Exponent(char, bool, usize),
-    Literal(char),
+    Literal(u16),
 }
 
-fn parse(pattern: &str) -> Vec<Vec<Token>> {
+fn parse(pattern: impl Iterator<Item = u16> + Clone) -> Vec<Vec<Token>> {
     let mut sections = Vec::new();
     let mut tokens = Vec::new();
-    let mut input = pattern.chars().peekable();
-    while let Some(c) = input.next() {
+    let mut input = pattern.peekable();
+    while let Some(unit) = input.next() {
+        // Only BMP symbols have syntax. Preserve every other code unit,
+        // including both paired and unpaired surrogates, as a literal.
+        let Some(c) = char::from_u32(u32::from(unit)) else {
+            tokens.push(Token::Literal(unit));
+            continue;
+        };
         tokens.push(match c {
             ';' => {
                 sections.push(std::mem::take(&mut tokens));
@@ -28,14 +34,17 @@ fn parse(pattern: &str) -> Vec<Vec<Token>> {
             }
             '"' | '\'' => {
                 for ch in input.by_ref() {
-                    if ch == c {
+                    if ch == unit {
                         break;
                     }
                     tokens.push(Token::Literal(ch));
                 }
                 continue;
             }
-            '\\' => Token::Literal(input.next().unwrap_or('\\')),
+            '\\' => match input.next() {
+                Some(escaped) => Token::Literal(escaped),
+                None => break,
+            },
             '0' | '#' => Token::Digit(c == '0'),
             '.' => Token::Point,
             ',' => Token::Comma,
@@ -43,12 +52,12 @@ fn parse(pattern: &str) -> Vec<Vec<Token>> {
             '‰' => Token::PerMille,
             'E' | 'e' => {
                 let mut tail = input.clone();
-                let plus = tail.peek() == Some(&'+');
-                if matches!(tail.peek(), Some('+' | '-')) {
+                let plus = tail.peek() == Some(&u16::from(b'+'));
+                if plus || tail.peek() == Some(&u16::from(b'-')) {
                     tail.next();
                 }
                 let mut width: usize = 0;
-                while tail.peek() == Some(&'0') {
+                while tail.peek() == Some(&u16::from(b'0')) {
                     width += 1;
                     tail.next();
                 }
@@ -56,10 +65,10 @@ fn parse(pattern: &str) -> Vec<Vec<Token>> {
                     input = tail;
                     Token::Exponent(c, plus, width.min(10))
                 } else {
-                    Token::Literal(c)
+                    Token::Literal(unit)
                 }
             }
-            _ => Token::Literal(c),
+            _ => Token::Literal(unit),
         })
     }
     sections.push(tokens);
@@ -67,7 +76,11 @@ fn parse(pattern: &str) -> Vec<Vec<Token>> {
 }
 
 impl Digits {
-    pub(super) fn custom(&mut self, pattern: &str, culture: &Culture) -> String {
+    pub(super) fn custom(
+        &mut self,
+        pattern: impl Iterator<Item = u16> + Clone,
+        culture: &Culture,
+    ) -> Value {
         let sections = parse(pattern);
         let mut section = if self.digits == b"0" {
             2
@@ -148,7 +161,7 @@ impl Digits {
                 "0".repeat(min.saturating_sub(integer.len())) + integer
             };
             let frac = &frac[..required.max(frac.trim_end_matches('0').len())];
-            let mut out = String::new();
+            let mut out = Vec::new();
             let mut left = whole;
             let mut after = 0;
             let mut point = false;
@@ -160,45 +173,45 @@ impl Digits {
                     while integer.len() - i > needed {
                         let rem = integer.len() - i;
                         if grouped && i != 0 && culture.group_at(rem) {
-                            out.push(culture.group)
+                            out.push(culture.group as u16)
                         }
-                        out.push(integer.as_bytes()[i] as char);
+                        out.push(u16::from(integer.as_bytes()[i]));
                         i += 1;
                     }
                 }
                 match *token {
                     Token::Digit(_) if point => {
                         if let Some(c) = frac.as_bytes().get(after) {
-                            out.push(*c as char)
+                            out.push(u16::from(*c))
                         }
                         after += 1;
                     }
                     Token::Digit(_) => left = left.saturating_sub(1),
                     Token::Point => {
                         if !point && !frac.is_empty() {
-                            out.push(culture.decimal)
+                            out.push(culture.decimal as u16)
                         }
                         point = true
                     }
                     Token::Comma => {}
-                    Token::Percent => out.push_str(culture.percent()),
-                    Token::PerMille => out.push_str(culture.per_mille()),
+                    Token::Percent => out.extend(culture.percent().encode_utf16()),
+                    Token::PerMille => out.extend(culture.per_mille().encode_utf16()),
                     Token::Literal(c) => out.push(c),
                     Token::Exponent(c, plus, width) => {
-                        out.push(c);
+                        out.push(c as u16);
                         if exponent < 0 {
-                            out.push_str(culture.sign(true))
+                            out.extend(culture.sign(true).encode_utf16())
                         } else if plus {
-                            out.push_str(culture.sign(false))
+                            out.extend(culture.sign(false).encode_utf16())
                         }
-                        out.push_str(&format!("{:0width$}", exponent.unsigned_abs()))
+                        out.extend(format!("{:0width$}", exponent.unsigned_abs()).encode_utf16())
                     }
                 }
             }
             if self.negative && section == 0 && !out.is_empty() {
-                out.insert_str(0, culture.sign(true))
+                out.splice(..0, culture.sign(true).encode_utf16());
             }
-            return out;
+            return Value::from_utf16(&out);
         }
     }
 }

@@ -579,3 +579,239 @@ fn comparer_uses_string_or_object_overloads_and_consistent_hashes() {
         ]
     )
 }
+
+#[test]
+fn calendar_profiles_use_provider_years_months_and_eras() {
+    assert_eq!(
+        outputs(
+            r#"
+            $d = '2024-01-02'.ToDateTime($null)
+            $d.ToString('D',[cultureinfo]'th-TH')
+            $d.ToString('U',[cultureinfo]'th-TH')
+            $d.ToString('yyyy-MM-dd MMMM',[cultureinfo]'fa-IR')
+            $d.ToString('yyyy-MM-dd gg',[cultureinfo]'ar-SA')
+            $d.ToString('s',[cultureinfo]'ar-SA')
+            '2567-01-02'.ToDateTime([cultureinfo]'th-TH').ToString('s')
+            '20/06/1445'.ToDateTime([cultureinfo]'ar-SA').ToString('s')
+            '1402/10/12'.ToDateTime([cultureinfo]'fa-IR').ToString('s')
+            '02/01/67'.ToDateTime([cultureinfo]'th-TH').ToString('s')
+            '01/01/73'.ToDateTime([cultureinfo]'th-TH').ToString('s')
+            '2024-01-02T03:04:05'.ToDateTime([cultureinfo]'ar-SA').ToString('s')
+            "#
+        ),
+        [
+            text("วันอังคารที่ 2 มกราคม พ.ศ. 2567"),
+            text("วันอังคารที่ 2 มกราคม ค.ศ. 2024 00:00:00"),
+            text("1402-10-12 دی"),
+            text("1445-06-20 بعد الهجرة"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("1930-01-01T00:00:00"),
+            text("2024-01-02T03:04:05"),
+        ]
+    );
+}
+
+#[test]
+fn calendar_limits_distinguish_dates_and_times() {
+    assert_eq!(
+        events(
+            r#"
+            $p = [cultureinfo]'ar-SA'
+            '1900-04-30'.ToDateTime($null).ToString('yyyy-MM-dd',$p)
+            '2077-11-16'.ToDateTime($null).ToString('yyyy-MM-dd',$p)
+            '1900-04-29'.ToDateTime($null).ToString('yyyy-MM-dd',$p)
+            '2077-11-17'.ToDateTime($null).ToString('HH:mm',$p)
+            '1317-01-01'.ToDateTime($p)
+            '9378-10-13'.ToDateTime([cultureinfo]'fa-IR').ToString('s')
+            '9378-10-14'.ToDateTime([cultureinfo]'fa-IR')
+            "#
+        ),
+        [
+            Ok(text("1318-01-01")),
+            Ok(text("1500-12-30")),
+            Err("ArgumentOutOfRangeException"),
+            Ok(text("00:00")),
+            Err("FormatException"),
+            Ok(text("9999-12-31T00:00:00")),
+            Err("FormatException"),
+        ]
+    );
+}
+
+#[test]
+fn date_percent_escapes_consume_exactly_one_specifier() {
+    assert_eq!(
+        events(
+            r#"
+            $d = '2024-01-02'.ToDateTime($null)
+            $d.ToString('yyyy%')
+            $d.ToString('%%')
+            $d.ToString('%dd%yy')
+            $d.ToString('%M-%d-%y')
+            $d.ToString('yyyy\%')
+            "#
+        ),
+        [
+            Err("FormatException"),
+            Err("FormatException"),
+            Ok(text("222424")),
+            Ok(text("1-2-24")),
+            Ok(text("2024%")),
+        ]
+    );
+}
+
+#[test]
+fn convertible_decimal_preserves_powershell_floating_point_precision() {
+    // PowerShell 7.7.1 retains the binary expansion on both IConvertible paths.
+    assert_eq!(
+        outputs(
+            r#"
+            (1.1).ToDecimal($null).ToString()
+            ([single]1.1).ToDecimal($null).ToString()
+            (1.1).ToType([decimal],$null).ToString()
+            ([single]1.1).ToType([decimal],$null).ToString()
+            "#
+        ),
+        [
+            text("1.1000000000000000888178419700"),
+            text("1.10000002384185791015625"),
+            text("1.1000000000000000888178419700"),
+            text("1.10000002384185791015625"),
+        ]
+    );
+}
+
+#[test]
+fn written_dates_follow_the_providers_calendar() {
+    assert_eq!(
+        outputs(
+            r#"
+            '20 جمادى الآخرة 1445 بعد الهجرة'.ToDateTime([cultureinfo]'ar-SA').ToString('s')
+            '1402 دی 12, سه‌شنبه'.ToDateTime([cultureinfo]'fa-IR').ToString('s')
+            '2 มกราคม พ.ศ. 2567'.ToDateTime([cultureinfo]'th-TH').ToString('s')
+            '02/01/2567 11:24 ก่อนเที่ยง'.ToDateTime([cultureinfo]'th-TH').ToString('s')
+            "#
+        ),
+        [
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T00:00:00"),
+            text("2024-01-02T11:24:00"),
+        ]
+    );
+}
+
+#[test]
+fn format_string_binding_keeps_utf16_literals_in_aggregate_arguments() {
+    assert_eq!(
+        events(
+            r#"
+        $f=[char[]]@(48,0xd800)
+        $s=(123).ToString($f)
+        $s.Length
+        [int]$s[4]
+        (123).ToString.Invoke($f,$null)
+        (123).ToString([char]0xd800)
+        (123).ToString.Invoke([char]88)
+        (123).ToString([char]0xd800,$null)
+        (123).ToString([System.Management.Automation.Language.NullString]::Value)
+        (123).ToString([char]88,$null)
+    "#
+        ),
+        [
+            Ok(Value::Int32(5)),
+            Ok(Value::Int32(0xd800)),
+            Ok(Value::Utf16([49, 50, 51, 32, 0xd800].into())),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Ok(Value::Utf16([0xd800].into())),
+            Ok(text("123")),
+            Ok(text("7B")),
+        ]
+    );
+}
+
+#[test]
+fn date_formats_preserve_utf16_units_and_detect_iso_dates_after_trimming() {
+    assert_eq!(
+        events(
+            r#"
+            $p=[cultureinfo]'ar-SA'
+            $d=' 2024-01-02T03:04:05  '.ToDateTime($p)
+            $d.ToString('s')
+            $d.ToString('😀')
+            $d.ToString('😀'.Substring(0,1))
+            $d.ToString('yyyy😀'.Substring(0,5))
+            $d.ToString.Invoke('😀yyyy')
+            $d.ToString([char]'s',$null)
+            $d.ToString([char]'s')
+            "#
+        ),
+        [
+            Ok(text("2024-01-02T03:04:05")),
+            Ok(text("😀")),
+            Err("FormatException"),
+            Ok(Value::Utf16([50, 48, 50, 52, 0xd83d].into())),
+            Ok(text("😀2024")),
+            Ok(text("2024-01-02T03:04:05")),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+        ]
+    );
+}
+
+#[test]
+fn bound_formatting_errors_follow_the_selected_overload() {
+    assert_eq!(
+        events(
+            r#"
+            $p=[cultureinfo]'ar-SA'
+            $d='1800-01-01'.ToDateTime($null)
+            $d.ToString('Q')
+            $d.ToString.Invoke('Q')
+            $d.ToString.Invoke('Q',$null)
+            $d.ToString.Invoke('d',$p)
+            $d.ToString.Invoke($p)
+            $d.ToString('d',$p)
+            (1).ToString.Invoke('Q')
+            (1).ToString.Invoke('Q',$null)
+            "#
+        ),
+        [
+            Err("FormatException"),
+            Err("DotNetMethodException"),
+            Err("DotNetMethodTargetInvocation"),
+            Err("DotNetMethodTargetInvocation"),
+            Err("DotNetMethodTargetInvocation"),
+            Err("ArgumentOutOfRangeException"),
+            Err("DotNetMethodException"),
+            Err("DotNetMethodTargetInvocation"),
+        ]
+    );
+}
+
+#[test]
+fn host_dates_outside_the_clr_range_cannot_index_weekday_tables() {
+    for ticks in [-1_728_000_000_000, -1, 3_155_378_976_000_000_000, i64::MAX] {
+        let mut session = Session::default();
+        let method = {
+            let mut frame = session.frame();
+            let h = frame
+                .bind(pwsh_runtime::BoundMember {
+                    receiver: Value::DateTime(ticks),
+                    name: "ToString",
+                    kind: pwsh_runtime::MemberKind::Method,
+                })
+                .unwrap();
+            frame.retain(Value::Object(h)).unwrap()
+        };
+        let error = pwsh_engine::invoke_bound(&mut session, &method, &[text("dddd")]).unwrap_err();
+        let (id, message) = error.stream_record().unwrap();
+        assert_eq!(id, "DotNetMethodException");
+        assert!(message.contains("DateTime.MinValue.Ticks"));
+    }
+}

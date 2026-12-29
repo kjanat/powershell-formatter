@@ -534,3 +534,152 @@ fn serialization_preserves_box_aliases_and_fields_added_before_a_collision() {
         ]
     );
 }
+
+#[test]
+fn copied_dictionary_entries_use_field_equality_in_every_key_operation() {
+    assert_eq!(
+        events(
+            r#"
+        $e=@{x=1}.GetEnumerator()
+        $e.MoveNext()
+        $a=$e.Entry
+        $b=$a
+        $h=@{}
+        $h[$a]=42
+        $h[$b]
+        $h.ContainsKey($b)
+        $h.Add($b,99)
+        $h[$b]=43
+        $h.Count
+        $h.get_Item($a)
+        $h.Remove($b)
+        $h.Count
+        $o=[ordered]@{}
+        $o.Insert(0,$a,17)
+        $o.Insert(1,$b,18)
+        $o.Keys.IndexOf($b)
+        $o.set_Item($b,19)
+        $o[$a]
+        $o.Remove($a)
+        $o.Count
+    "#
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(42)),
+            Ok(Value::Boolean(true)),
+            Err("ArgumentException"),
+            Ok(Value::Int32(1)),
+            Ok(Value::Int32(43)),
+            Ok(Value::Int32(0)),
+            Err("ArgumentException"),
+            Ok(Value::Int32(0)),
+            Ok(Value::Int32(19)),
+            Ok(Value::Int32(0))
+        ]
+    );
+}
+
+#[test]
+fn comparer_types_distinguish_ordinal_modes_and_share_culture_implementation() {
+    let text = |s: &str| Ok(Value::String(s.into()));
+    assert_eq!(
+        events(
+            r#"
+        [StringComparer]::Ordinal.GetType().FullName
+        [StringComparer]::OrdinalIgnoreCase.GetType().FullName
+        [StringComparer]::InvariantCulture.GetType().FullName
+        [StringComparer]::CurrentCultureIgnoreCase.GetType().FullName
+    "#
+        ),
+        [
+            text("System.OrdinalCaseSensitiveComparer"),
+            text("System.OrdinalIgnoreCaseComparer"),
+            text("System.CultureAwareComparer"),
+            text("System.CultureAwareComparer")
+        ]
+    );
+}
+
+#[test]
+fn numeric_formats_preserve_utf16_literals_escapes_and_destination_units() {
+    let high = Ok(Value::Char(0xd800));
+    assert_eq!(
+        events(
+            r#"
+        $f=([char]0xd800).ToString()
+        (1).ToString($f)[0]
+        (12).ToString('0\')
+        (12).ToString('0\#')
+        $c=[char[]]::new(4)
+        $n=9
+        (12).TryFormat($c,[ref]$n,[char[]]@(0xd800))
+        $n
+        $c[0]
+        (12).TryFormat($c,[ref]$n,[char[]]@(48,0xd800))
+        $n
+        $c[2]
+        $bytes=[byte[]]::new(4)
+        (12).TryFormat($bytes,[ref]$n,$f)
+    "#
+        ),
+        [
+            high.clone(),
+            Ok(Value::String("12".into())),
+            Ok(Value::String("12#".into())),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(1)),
+            high.clone(),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Int32(3)),
+            high,
+            Err("ArgumentOutOfRangeException")
+        ]
+    );
+}
+
+#[test]
+fn converter_identity_entry_hash_and_utf8_format_errors_follow_the_adapter() {
+    let out = events(
+        r#"
+        $a=[Runtime.Serialization.FormatterConverter]::new()
+        $b=[Runtime.Serialization.FormatterConverter]::new()
+        $d=@{}
+        $d[$a]=3
+        $d.ContainsKey($b)
+        $a.Equals($b)
+        $a.Equals($a)
+        $e=@{x=1}.GetEnumerator()
+        $e.MoveNext()
+        $first=$e.Entry
+        $second=$first
+        $second.set_Value(9)
+        $first.GetHashCode()
+        $second.GetHashCode()
+        $n=11
+        $buf=[byte[]]::new(12)
+        (123).TryFormat($buf,[ref]$n,'0😀')
+        $n
+        $buf[0]
+    "#,
+    );
+    assert_eq!(
+        &out[..4],
+        &[
+            Ok(Value::Boolean(false)),
+            Ok(Value::Boolean(false)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(true))
+        ]
+    );
+    assert!(matches!(out[4], Ok(Value::Int32(_))));
+    assert_eq!(out[4], out[5]);
+    assert_eq!(
+        &out[6..],
+        &[
+            Err("ArgumentOutOfRangeException"),
+            Ok(Value::Int32(11)),
+            Ok(Value::Byte(0))
+        ]
+    );
+}

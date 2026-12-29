@@ -22,29 +22,117 @@ pub(in crate::members::scalars) struct Culture {
     pub group: char,
     symbols: &'static [&'static str; 7],
     style: &'static Style,
+    pub calendar: &'static Calendar,
+    pub two_digit_max: i64,
+    pub era: &'static str,
     pub date: &'static [&'static str; 10],
     months: [&'static [&'static str; 12]; 4],
     weekdays: [&'static [&'static str; 7]; 2],
 }
 
+struct DateProfile {
+    patterns: [&'static str; 10],
+    calendar: &'static str,
+    two_digit_max: i64,
+    era: &'static str,
+}
+
+/// Calendar years are indexed by their starting day since 0001-01-01.
+/// The generated month lengths include any partial final year.
+pub(in crate::members::scalars) struct Calendar {
+    first_year: i64,
+    starts: Vec<i64>,
+    layouts: Vec<u8>,
+}
+
+impl Calendar {
+    fn new(first_year: i64, start: i64, encoded: &str, years: &[[u8; 12]]) -> Self {
+        let mut starts = Vec::with_capacity(encoded.len() / 2 + 1);
+        starts.push(start);
+        let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let layouts = pairs
+            .iter()
+            .map(|pair| {
+                let layout = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+                let days = years[usize::from(layout)]
+                    .iter()
+                    .copied()
+                    .map(i64::from)
+                    .sum::<i64>();
+                starts.push(starts.last().unwrap() + days);
+                layout
+            })
+            .collect();
+        Self {
+            first_year,
+            starts,
+            layouts,
+        }
+    }
+
+    fn months(&self, index: usize) -> Option<&'static [u8; 12]> {
+        TABLE.years.get(usize::from(*self.layouts.get(index)?))
+    }
+
+    pub fn components(&self, days: i64) -> Option<(i64, usize, i64)> {
+        let index = self
+            .starts
+            .partition_point(|&start| start <= days)
+            .checked_sub(1)?;
+        let mut offset = days - self.starts[index];
+        for (month, &length) in self.months(index)?.iter().enumerate() {
+            if offset < i64::from(length) {
+                return Some((self.first_year + index as i64, month + 1, offset + 1));
+            }
+            offset -= i64::from(length);
+        }
+        None
+    }
+
+    pub fn day_number(&self, year: i64, month: usize, day: i64) -> Option<i64> {
+        let index = usize::try_from(year.checked_sub(self.first_year)?).ok()?;
+        let (previous, current) = self
+            .months(index)?
+            .split_at_checked(month.checked_sub(1)?)?;
+        if !(1..=i64::from(*current.first()?)).contains(&day) {
+            return None;
+        }
+        let offset = previous.iter().copied().map(i64::from).sum::<i64>();
+        Some(self.starts[index] + offset + day - 1)
+    }
+
+    pub fn range_error(&self, ticks: i64) -> String {
+        let date = |days| {
+            let (y, m, d) = TABLE.calendars["GregorianCalendar"]
+                .components(days)
+                .unwrap();
+            format!("{m:02}/{d:02}/{y:04}")
+        };
+        let min = date(self.starts[0]);
+        let max = date(self.starts.last().unwrap() - 1);
+        format!(
+            "Specified time is not supported in this calendar. It should be between {min} 00:00:00 (Gregorian date) and {max} 23:59:59 (Gregorian date), inclusive. (Parameter 'time')\nActual value was {ticks}."
+        )
+    }
+}
+
+#[derive(Default)]
 struct Catalog {
+    years: Vec<[u8; 12]>,
+    calendars: BTreeMap<&'static str, Calendar>,
+    gregorian: BTreeMap<&'static str, [usize; 11]>,
     symbols: Vec<[&'static str; 7]>,
     styles: Vec<Style>,
-    dates: Vec<[&'static str; 10]>,
+    dates: Vec<DateProfile>,
     months: Vec<[&'static str; 12]>,
     weekdays: Vec<[&'static str; 7]>,
     names: BTreeMap<&'static str, [usize; 11]>,
 }
 
 static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
-    let mut tab = Catalog {
-        symbols: vec![],
-        styles: vec![],
-        dates: vec![],
-        months: vec![],
-        weekdays: vec![],
-        names: BTreeMap::new(),
-    };
+    let mut tab = Catalog::default();
+    let mut sequences = Vec::new();
     for line in include_str!("cultures.tsv").lines() {
         let mut fields = line.split('\t');
         let mut next = || fields.next().unwrap();
@@ -65,12 +153,35 @@ static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
                     negative: next(),
                 })
             }
-            "D" => tab.dates.push(std::array::from_fn(|_| next())),
+            "Y" => tab
+                .years
+                .push(std::array::from_fn(|_| next().parse().unwrap())),
+            "L" => sequences.push(next()),
+            "K" => {
+                let name = next();
+                let first = next().parse().unwrap();
+                let start = next().parse().unwrap();
+                let index: usize = next().parse().unwrap();
+                tab.calendars.insert(
+                    name,
+                    Calendar::new(first, start, sequences[index], &tab.years),
+                );
+            }
+            "D" => tab.dates.push(DateProfile {
+                patterns: std::array::from_fn(|_| next()),
+                calendar: next(),
+                two_digit_max: next().parse().unwrap(),
+                era: next(),
+            }),
             "M" => tab.months.push(std::array::from_fn(|_| next())),
             "W" => tab.weekdays.push(std::array::from_fn(|_| next())),
-            "C" => {
-                tab.names
-                    .insert(next(), std::array::from_fn(|_| next().parse().unwrap()));
+            kind @ ("C" | "G") => {
+                let names = if kind == "G" {
+                    &mut tab.gregorian
+                } else {
+                    &mut tab.names
+                };
+                names.insert(next(), std::array::from_fn(|_| next().parse().unwrap()));
             }
             _ => unreachable!("unknown generated culture row"),
         }
@@ -91,7 +202,15 @@ impl Culture {
         )
     }
     pub fn lookup(name: &str, kind: char) -> Option<Self> {
-        let row = TABLE.names.get(name.to_ascii_lowercase().as_str())?;
+        let name = name.to_ascii_lowercase();
+        let row = match kind {
+            'U' => TABLE
+                .gregorian
+                .get(name.as_str())
+                .or_else(|| TABLE.names.get(name.as_str())),
+            _ => TABLE.names.get(name.as_str()),
+        }?;
+        let date = &TABLE.dates[row[4]];
         let style = &TABLE.styles[row[match kind {
             'C' => 2,
             'P' => 3,
@@ -102,7 +221,10 @@ impl Culture {
             group: style.group,
             style,
             symbols: &TABLE.symbols[row[0]],
-            date: &TABLE.dates[row[4]],
+            date: &date.patterns,
+            era: date.era,
+            two_digit_max: date.two_digit_max,
+            calendar: &TABLE.calendars[date.calendar],
             months: std::array::from_fn(|i| &TABLE.months[row[5 + i]]),
             weekdays: std::array::from_fn(|i| &TABLE.weekdays[row[9 + i]]),
         })

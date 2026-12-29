@@ -379,6 +379,32 @@ fn string_casts_join_only_the_outer_collection() {
 }
 
 #[test]
+fn malformed_decimal_exponents_fail_without_discarding_later_output() {
+    let mut session = Session::default();
+    let mut records = Vec::new();
+    let source = r#"
+        [decimal]'1e-9999999999x'
+        [decimal]'79228162514264337593543950336'
+        [decimal]'1e-9999999999'
+    "#;
+    let result = pwsh_engine::run_with_streams(&mut session, source, |event| {
+        records.push(
+            event
+                .map(|v| v.value().clone())
+                .map_err(|e| e.stream_record().unwrap()),
+        );
+        Continue(())
+    });
+    assert_eq!(result.unwrap(), Continue(()));
+    let id = "InvalidCastFromStringToDecimal";
+    assert_eq!(records, [
+        Err((id, r#"Cannot convert value "1e-9999999999x" to type "System.Decimal". Error: "The input string '1e-9999999999x' was not in a correct format.""#.into())),
+        Err((id, r#"Cannot convert value "79228162514264337593543950336" to type "System.Decimal". Error: "Value was either too large or too small for a Decimal.""#.into())),
+        Ok(Value::Decimal(Decimal::new([0; 3], false, 28).unwrap()))
+    ]);
+}
+
+#[test]
 fn decimal_text_keeps_its_precision_and_scale() {
     let result = scalars(
         "[decimal]'1.1'; [decimal]'1.1000'; [decimal]'1.1E-2'; [decimal]'1.23456789012345678901234567895'; [decimal]'1,234.50'; [decimal]'1.5kb'; [decimal]1.1; [decimal]'  -0.00300  '; [decimal]'79228162514264337593543950335'",

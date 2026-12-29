@@ -57,6 +57,45 @@ fn pipeline_items_are_live_and_automatic_variables_are_local() {
 }
 
 #[test]
+fn foreach_invokes_a_single_process_or_end_clause_only_when_input_arrives() {
+    let mut session = Session::default();
+    let mut events = Vec::new();
+    let source = r#"
+        $x=77
+        $x=1..2 | % { $_ } | % { begin {11} process {$_} end {22} }
+        $x
+        1 | % { begin {11} }
+        1 | % { clean {11} }
+        1 | % { process {$_} end {} }
+        @() | % { begin {} process {} }
+        1..2 | ForEach-Object { process { $_ } } | % { end { $_ * 3 } }
+    "#;
+    let result = execute(&mut session, source, &[], |_, e| {
+        events.push(match e {
+            Event::Success(v) => Ok(v.value().clone()),
+            Event::Error(e) => Err(e.stream_record().unwrap().0),
+            other => panic!("{other:?}"),
+        });
+        Continue(())
+    });
+    assert_eq!(result.unwrap(), Continue(()));
+    let invalid = "InvalidOperation,Microsoft.PowerShell.Commands.ForEachObjectCommand";
+    assert_eq!(
+        events,
+        [
+            Err(invalid),
+            Ok(Value::Int32(77)),
+            Err(invalid),
+            Err(invalid),
+            Err(invalid),
+            Ok(Value::Int32(3)),
+            Ok(Value::Int32(6))
+        ]
+    );
+    assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
 fn host_input_is_ordered_and_visible_at_end() {
     assert_eq!(
         outputs(

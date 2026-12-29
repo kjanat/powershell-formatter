@@ -2,6 +2,7 @@
 //! Delay conversion back to a Rust string until a method returns a string.
 mod comparison;
 mod split;
+pub(super) use comparison::compare_collection_strings;
 pub(crate) use comparison::compare_strings;
 
 use super::invoke::conversion_error;
@@ -161,15 +162,23 @@ impl Call<'_> {
         }
     }
 
+    fn null_argument(&self, parameter: &str) -> Error {
+        (self.exception)(
+            "ArgumentNullException",
+            format!("Value cannot be null. (Parameter '{parameter}')"),
+        )
+    }
+
     fn string_arg(&self, frame: &mut Frame<'_>, index: usize) -> Result<Vec<u16>> {
         Ok(match &self.args[index] {
             Value::Rune(c) => c.encode_utf16(&mut [0; 2]).to_vec(),
             Value::Char(c) => vec![*c],
             Value::Utf16(v) => v.to_vec(),
-            v => data::join_string(frame, v, self.span, " ")
-                .ok_or_else(|| self.no_overload())?
-                .encode_utf16()
-                .collect(),
+            v => match data::bind_string(frame, v, self.span) {
+                Some(pwsh_runtime::ClrString::Text(s)) => s.encode_utf16().collect(),
+                Some(pwsh_runtime::ClrString::Utf16(units)) => units.to_vec(),
+                _ => return Err(self.no_overload()),
+            },
         })
     }
 
@@ -186,6 +195,17 @@ impl Call<'_> {
         ty: &str,
         detail: &str,
     ) -> Error {
+        if *v == Value::NullString {
+            let param = self.parameter(index, parameter);
+            let method = self.method;
+            return Error::Invocation {
+                span: self.span,
+                id: "MethodArgumentConversionInvalidCastArgument",
+                message: format!(
+                    r#"Cannot convert argument "{param}", with value: "", for "{method}" to type "{ty}": "Cannot convert the "" value of type "System.Management.Automation.Language.NullString" to type "{ty}".""#
+                ),
+            };
+        }
         let Some(text) = data::scalar_string(v) else {
             return self.no_overload();
         };
@@ -539,6 +559,9 @@ impl Call<'_> {
             }
             "Insert" => {
                 let index = self.int(0, "startIndex")? as u32;
+                if self.args[1] == Value::NullString {
+                    return Err(self.null_argument("value"));
+                }
                 let addition = self.string_arg(frame, 1)?;
                 self.at_most(index.into(), len, "startIndex")?;
                 let pos = index as usize;
@@ -637,7 +660,5 @@ fn from_units(units: &[u16], span: Span) -> Result<Value> {
     if units.len() > i32::MAX as usize {
         return Err(Error::Unsupported(span));
     }
-    Ok(String::from_utf16(units)
-        .map(string)
-        .unwrap_or_else(|_| Value::Utf16(units.into())))
+    Ok(Value::from_utf16(units))
 }

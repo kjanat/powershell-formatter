@@ -165,7 +165,7 @@ fn dictionary_copies_box_independent_entries_and_typed_keys() {
     assert_eq!(
         values(
             r#"
-        $d=[ordered]@{A=1;B=2}
+        $d=[ordered]@{A=1}
         $o=0,0
         $d.CopyTo($o,0)
         $e=$o[0]
@@ -174,6 +174,7 @@ fn dictionary_copies_box_independent_entries_and_typed_keys() {
         $e.set_Value(9)
         $e.ToString()
         $d.A
+        $d.Add('B',2)
         $names=[string[]]('x','y')
         $d.Keys.CopyTo($names,0)
         $names
@@ -194,6 +195,44 @@ fn dictionary_copies_box_independent_entries_and_typed_keys() {
             text("P")
         ]
     );
+}
+
+#[test]
+fn ordered_copy_uses_the_lookup_table_while_views_enumerate_the_list() {
+    let (out, errors) = events(
+        r#"
+        $d=[ordered]@{A=1}
+        $d.set_Item('a',2)
+        $o=[object[]]::new(1)
+        $d.CopyTo($o,0)
+        $o[0].ToString()
+        $d.Keys.CopyTo($o,0)
+        $o[0]
+        $d.Keys.SyncRoot.Item(0).set_Value(99)
+        $d.Values.CopyTo($o,0)
+        $o[0]
+        $d.AsReadOnly().CopyTo.Invoke($o,0)
+        $o[0].ToString()
+        $d.Keys.SyncRoot.Clear()
+        $d.Count
+        $o[0]=0
+        $d.CopyTo($o,0)
+        $o[0].ToString()
+        $d.CopyTo([object[]]::new(0),0)
+    "#,
+    );
+    assert_eq!(
+        out,
+        [
+            text("[A, 2]"),
+            text("a"),
+            Value::Int32(99),
+            text("[A, 2]"),
+            Value::Int32(0),
+            text("[A, 2]")
+        ]
+    );
+    assert_eq!(errors, ["ArgumentException"]);
 }
 
 #[test]
@@ -453,6 +492,59 @@ fn direct_entry_access_mutates_the_box_but_assignment_copies_it() {
 }
 
 #[test]
+fn boxed_entries_are_copied_for_variables_but_retained_in_object_slots() {
+    let result = values(
+        r#"
+        $a=([ordered]@{x=1}).Keys.SyncRoot.Item(0)
+        $h=@{}
+        $h.x=$b=$a
+        $h['y']=$a
+        $arr=0,0
+        $arr[0]=$a
+        $c=$a
+        $c.Value=$a
+        $r=[ref]$b
+        $r.Value=$a
+        $s=[ref]0
+        $s.Value=$a
+        function New-Binding { $n=0; [ref]$n }
+        $escaped=New-Binding
+        $escaped.Value=$a
+        $a.set_Value(9)
+        $h.x.Value
+        $h.y.Value
+        $arr[0].Value
+        $c.Value.Value
+        $b.Value
+        $s.Value.Value
+        $escaped.Value.Value
+    "#,
+    );
+    assert_eq!(result, [9, 9, 9, 9, 1, 9, 9].map(Value::Int32));
+}
+
+#[test]
+fn foreach_retains_input_boxes_but_emitted_scalars_are_copied() {
+    let result = values(
+        r#"
+        $d=[ordered]@{x=1}
+        $l=$d.Keys.SyncRoot
+        $l.Item(0) | % { $_.set_Value(7); $PSItem.Value }
+        1 | % { $l.Item(0) } | % { $_.set_Value(8) }
+        $d[0]
+        1 | % { $l } | % { $_.set_Value(9) }
+        $d[0]
+        $h=@{}
+        $h.a=1 | % { $l.Item(0) }
+        $l | % { process { $_.set_Value(10) } }
+        $h.a.Value
+        $d[0]
+    "#,
+    );
+    assert_eq!(result, [7, 7, 9, 9, 10].map(Value::Int32));
+}
+
+#[test]
 fn array_list_shallow_copies_and_reorders_retain_the_boxed_entry() {
     assert_eq!(
         values(
@@ -637,6 +729,25 @@ fn ordered_cursors_observe_box_mutation_and_cast_only_on_access() {
         ]
     );
     assert_eq!(errors, ["InvalidCastException", "NullReferenceException"]);
+}
+
+#[test]
+fn enumeration_failure_cancels_only_the_assignment_running_the_failed_pipeline() {
+    let (out, errors) = events(
+        r#"
+        $h=@{a=3}
+        $x=77
+        $x=$h.Values | % { $h.a=5; $_ }
+        $x
+        $x=$h.Values | % { $_ }
+        $x
+        function Emit { $h.Values | % { $h.a=7; $_ }; 22 }
+        $x=Emit
+        $x
+    "#,
+    );
+    assert_eq!(out, [77, 5, 5, 22].map(Value::Int32));
+    assert_eq!(errors, ["BadEnumeration", "BadEnumeration"]);
 }
 
 #[test]

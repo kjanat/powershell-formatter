@@ -86,7 +86,6 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Culture(_) => Receiver::Culture,
         Value::Comparer(_) => Receiver::Comparer,
         Value::StreamingContext(_) => Receiver::Context,
-        Value::FormatterConverter => Receiver::Converter,
         Value::NullString => Receiver::NullString,
         // Both enums expose the same CLR enum adapter and overload metadata.
         Value::Enum("StringComparison" | crate::commands::ACTION_TYPE, _) => Receiver::Comparison,
@@ -118,6 +117,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
             Object::Array(_) => Receiver::Array,
             Object::List(_) => Receiver::Entries,
             Object::Reference(_) => Receiver::Reference,
+            Object::FormatterConverter => Receiver::Converter,
             Object::SerializationInfo(_) => Receiver::Serialization,
             Object::Enumerator(e) => match e.kind {
                 CursorKind::Array => Receiver::ArrayCursor,
@@ -145,22 +145,64 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
     })
 }
 
+enum Arity {
+    Exact(usize),
+    Between(usize, usize),
+    AtLeast(usize),
+}
+
+impl Arity {
+    fn accepts(&self, count: usize) -> bool {
+        match *self {
+            Self::Exact(n) => count == n,
+            Self::Between(min, max) => (min..=max).contains(&count),
+            Self::AtLeast(min) => count >= min,
+        }
+    }
+}
+
+/// Static adapter metadata shared by all receivers of a given type.
+/// Only a captured member needs to clone and retain the receiver.
+struct Member {
+    name: &'static str,
+    kind: MemberKind,
+    arities: &'static [Arity],
+    signatures: &'static [&'static str],
+    full_type: &'static str,
+}
+
+// Catalog names are bounded and ASCII. Fold user input with the same
+// ordinal mapping as identifiers, without allocating a String per call.
+fn lookup_method(frame: &Frame<'_>, receiver: &Value, name: &str) -> Option<&'static Member> {
+    let mut buffer = [0; catalog::MAX_NAME];
+    let mut len = 0;
+    for c in name.chars().map(pwsh_runtime::ordinal_uppercase) {
+        if !c.is_ascii() {
+            return None;
+        }
+        *buffer.get_mut(len)? = c as u8;
+        len += 1;
+    }
+    catalog::lookup(
+        receiver_type(frame, receiver)?,
+        std::str::from_utf8(&buffer[..len]).ok()?,
+    )
+}
+
 fn resolve(frame: &Frame<'_>, receiver: &Value, key: &str) -> Option<BoundMember> {
-    let (name, _, _) = catalog::lookup(receiver_type(frame, receiver)?, key)?;
+    let method = catalog::lookup(receiver_type(frame, receiver)?, key)?;
     Some(BoundMember {
         receiver: receiver.clone(),
-        name,
-        kind: match name {
-            "Item" | "Chars" => MemberKind::ParameterizedProperty,
-            _ => MemberKind::Method,
-        },
+        name: method.name,
+        kind: method.kind,
     })
 }
 
 fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<String>, Error> {
-    let (_, definitions, _) = receiver_type(frame, &m.receiver)
-        .and_then(|kind| catalog::lookup(kind, &identifier(m.name)))
-        .ok_or(Error::Unsupported(span))?;
+    let Member {
+        signatures: definitions,
+        ..
+    } = lookup_method(frame, &m.receiver, m.name).ok_or(Error::Unsupported(span))?;
     // CLR arrays synthesize Get, Set and Address for the element type and
     // rank. Other methods are inherited unchanged from Array and IList.
     if let Value::Object(h) = m.receiver
@@ -168,26 +210,7 @@ fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<Stri
         && matches!(m.name, "Get" | "Set" | "Address")
     {
         let element = a.element_type();
-        let base = element.split('[').next().unwrap();
-        let alias = match base {
-            "Object" => "System.Object",
-            "Boolean" => "bool",
-            "Byte" => "byte",
-            "SByte" => "sbyte",
-            "Int16" => "short",
-            "UInt16" => "ushort",
-            "Int32" => "int",
-            "UInt32" => "uint",
-            "Int64" => "long",
-            "UInt64" => "ulong",
-            "Single" => "float",
-            "Double" => "double",
-            "Decimal" => "decimal",
-            "Char" => "char",
-            "String" => "string",
-            _ => return Err(Error::Unsupported(span)),
-        };
-        let ty = format!("{alias}{}", &element[base.len()..]);
+        let ty = types::type_text(&format!("System.{element}"));
         let indices = vec!["int "; a.dimensions().len()].join(", ");
         let signature = match m.name {
             "Get" => format!("{ty} Get({indices})"),
@@ -293,6 +316,7 @@ fn property(
     }
     if let Value::Object(h) = receiver {
         match frame.inspect(*h).map_err(|_| unsupported())? {
+            Object::FormatterConverter => {}
             Object::Dictionary(map) => {
                 if let Some(value) = map.get(key) {
                     return Ok(Some(value.clone()));
@@ -481,7 +505,7 @@ pub(super) fn read(
         }
         let items = match frame.inspect(h) {
             Ok(Object::Array(a)) => a.to_vec(),
-            Ok(Object::StringCollection(items)) => items.clone(),
+            Ok(Object::StringCollection(items)) => items.iter().cloned().map(Value::from).collect(),
             Ok(Object::View(_) | Object::List(_)) => {
                 crate::expressions::enumerable(frame, value.clone(), span)?
             }
@@ -501,8 +525,10 @@ pub(super) fn read(
 // Diagnostics must be valid Rust strings. Only replace unpaired UTF-16
 // units when rendering the message, never in the stored or compared key.
 pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> String {
-    if let Value::Utf16(units) = key {
-        return String::from_utf16_lossy(units);
+    match key {
+        Value::Utf16(units) => return String::from_utf16_lossy(units),
+        Value::Type(name) => return display_type(name),
+        _ => {}
     }
     crate::data::scalar_string(key)
         .or_else(|| type_name(frame, key, span).ok())
@@ -532,6 +558,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 .as_deref()
                 .unwrap_or("System.Management.Automation.PSReference")
                 .into(),
+            Object::FormatterConverter=>"System.Runtime.Serialization.FormatterConverter".into(),
             Object::SerializationInfo(_) => "System.Runtime.Serialization.SerializationInfo".into(),
             Object::Enumerator(e) => cursors::type_name(e.kind),
             Object::Entry(_) => "System.Collections.DictionaryEntry".into(),
@@ -558,8 +585,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::Rune(_) => "System.Text.Rune".into(),
         Value::Culture(_) => "System.Globalization.CultureInfo".into(),
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
-        Value::FormatterConverter => "System.Runtime.Serialization.FormatterConverter".into(),
-        Value::Comparer(n) => format!("System.{n}Comparer"),
+        Value::Comparer(name) => types::comparer_type(name).into(),
         Value::Enum("NormalizationForm", _) => "System.Text.NormalizationForm".into(),
         Value::Enum(name, _) if name.starts_with("System.") => name.to_string(),
         Value::Enum(name, _) => format!("System.{name}"),
@@ -599,9 +625,9 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
         );
         return Ok(expand_type(&full));
     }
-    let (_, _, full) = receiver_type(frame, &m.receiver)
-        .and_then(|kind| catalog::lookup(kind, &identifier(m.name)))
-        .ok_or(Error::Unsupported(span))?;
+    let Member {
+        full_type: full, ..
+    } = lookup_method(frame, &m.receiver, m.name).ok_or(Error::Unsupported(span))?;
     Ok(expand_type(full))
 }
 

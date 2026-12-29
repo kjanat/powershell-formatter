@@ -20,6 +20,36 @@ pub(crate) fn compare_strings(left: &str, right: &str, comparison: i32) -> Order
     )
 }
 
+// Structural array comparisons expose the actual difference between
+// the first unequal ordinal code units, even for malformed UTF-16.
+pub(crate) fn compare_collection_strings(
+    left: &Value,
+    right: &Value,
+    comparison: i32,
+) -> Option<i32> {
+    use std::borrow::Cow;
+    fn units(value: &Value) -> Option<Cow<'_, [u16]>> {
+        match value {
+            Value::String(s) => Some(Cow::Owned(s.encode_utf16().collect())),
+            Value::Utf16(s) => Some(Cow::Borrowed(s)),
+            _ => None,
+        }
+    }
+    fn ordinal(left: &[u16], right: &[u16]) -> i32 {
+        left.iter()
+            .zip(right)
+            .find_map(|(&a, &b)| (a != b).then(|| i32::from(a) - i32::from(b)))
+            .unwrap_or_else(|| left.len() as i32 - right.len() as i32)
+    }
+    let left = units(left)?;
+    let right = units(right)?;
+    Some(match Mode::new(comparison, None) {
+        Mode::Ordinal => ordinal(&left, &right),
+        Mode::Folded => ordinal(&fold(&left), &fold(&right)),
+        mode => mode.compare(&left, &right) as i32,
+    })
+}
+
 enum Mode {
     Ordinal,
     Folded,
@@ -69,12 +99,34 @@ impl Mode {
             Self::Culture(c) => c.compare_utf16(left, right).then_with(|| {
                 // CompareOptions.IgnoreCase retains kana and width distinctions
                 // which secondary-strength Unicode collation alone erases.
-                fn distinctions(units: &[u16]) -> impl Iterator<Item = (usize, u8)> + '_ {
-                    units.iter().enumerate().filter_map(|(i, &c)| match c {
-                        0x3000 | 0xff01..=0xff60 | 0xffe0..=0xffe6 => Some((i, 1)),
-                        0xff61..=0xffdc | 0xffe8..=0xffee => Some((i, 2)),
-                        0x30a1..=0x30fa | 0x30fd..=0x30ff => Some((i, 3)),
-                        _ => None,
+                // Count positions after canonical decomposition. Original
+                // UTF-16 offsets are used only for the match range.
+                fn distinctions(units: &[u16]) -> impl Iterator<Item = (usize, u16)> + '_ {
+                    let mut position = 0;
+                    char::decode_utf16(units.iter().copied()).filter_map(move |code| {
+                        let at = position;
+                        let c = match code {
+                            Ok(c) => c,
+                            Err(e) => {
+                                // ICU treats malformed sequences as U+FFFD.
+                                position += 1;
+                                return Some((at, e.unpaired_surrogate()));
+                            }
+                        };
+                        position += if c.is_ascii() {
+                            1
+                        } else {
+                            std::iter::once(c).nfd().count()
+                        };
+                        match u32::from(c) {
+                            // A literal replacement character sorts after
+                            // the unpaired units folded onto it by ICU.
+                            0xfffd => Some((at, 0xfffd)),
+                            0x3000 | 0xff01..=0xff60 | 0xffe0..=0xffe6 => Some((at, 1)),
+                            0xff61..=0xffdc | 0xffe8..=0xffee => Some((at, 2)),
+                            0x30a1..=0x30fa | 0x30fd..=0x30ff => Some((at, 3)),
+                            _ => None,
+                        }
                     })
                 }
                 distinctions(left).cmp(distinctions(right))
@@ -214,7 +266,7 @@ impl Call<'_> {
         match self.method {
             "CompareTo" => {
                 return Ok(Value::Int32(match &self.args[0] {
-                    Value::Null => 1,
+                    Value::Null | Value::NullString => 1,
                     Value::String(_) | Value::Utf16(_) => {
                         Mode::new(0, None).compare(text, &self.string_arg(frame, 0)?) as i32
                     }
@@ -258,16 +310,10 @@ impl Call<'_> {
         // Parameter conversion precedes the method's null check.
         let query = |frame: &mut Frame<'_>| {
             if self.args[0] == Value::NullString && !any {
-                Err((self.exception)(
-                    "ArgumentNullException",
-                    "Value cannot be null. (Parameter 'value')".into(),
-                ))
+                Err(self.null_argument("value"))
             } else if any {
                 if self.args[0] == Value::Null {
-                    return Err((self.exception)(
-                        "ArgumentNullException",
-                        "Value cannot be null. (Parameter 'anyOf')".into(),
-                    ));
+                    return Err(self.null_argument("anyOf"));
                 }
                 self.char_array(frame, 0, "anyOf")
             } else if character && !matches!(self.args[0], Value::Rune(_)) {
@@ -364,29 +410,48 @@ impl Call<'_> {
     }
 
     fn replace(&self, frame: &mut Frame<'_>, text: &[u16]) -> Result<Value> {
+        fn char_overload(old: &Value, new: &Value) -> bool {
+            match (old, new) {
+                (Value::Char(_) | Value::Null | Value::Boolean(_), _)
+                | (Value::NullString, Value::Char(_)) => true,
+                (
+                    Value::String(_)
+                    | Value::Utf16(_)
+                    | Value::NullString
+                    | Value::Rune(_)
+                    | Value::Object(_),
+                    _,
+                )
+                | (_, Value::String(_) | Value::Utf16(_) | Value::NullString | Value::Object(_)) => {
+                    false
+                }
+                _ => true,
+            }
+        }
+
+        let mode = self.mode(frame, 2, 4)?;
         let (old, new) = match self.args {
             [Value::Rune(a), Value::Rune(b)] => (
                 a.encode_utf16(&mut [0; 2]).to_vec(),
                 b.encode_utf16(&mut [0; 2]).to_vec(),
             ),
-            [a, b]
-                if matches!(a, Value::Char(_) | Value::Null | Value::Boolean(_))
-                    || !(matches!(
-                        a,
-                        Value::String(_) | Value::Utf16(_) | Value::Rune(_) | Value::Object(_)
-                    ) || matches!(
-                        b,
-                        Value::String(_) | Value::Utf16(_) | Value::Object(_)
-                    )) =>
-            {
-                (
-                    vec![self.unit(a, 0, "oldChar")?],
-                    vec![self.unit(b, 1, "newChar")?],
-                )
+            [a, b] if char_overload(a, b) => (
+                vec![self.unit(a, 0, "oldChar")?],
+                vec![self.unit(b, 1, "newChar")?],
+            ),
+            _ => {
+                if self.args[0] == Value::NullString {
+                    return Err(self.null_argument("oldValue"));
+                }
+                let old = self.string_arg(frame, 0)?;
+                let new = if self.args[1] == Value::NullString {
+                    Vec::new()
+                } else {
+                    self.string_arg(frame, 1)?
+                };
+                (old, new)
             }
-            _ => (self.string_arg(frame, 0)?, self.string_arg(frame, 1)?),
         };
-        let mode = self.mode(frame, 2, 4)?;
         if old.is_empty() {
             return Err((self.exception)(
                 "ArgumentException",

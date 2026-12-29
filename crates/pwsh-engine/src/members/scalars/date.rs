@@ -1,81 +1,70 @@
 use super::*;
-use std::fmt::Write;
+use pwsh_runtime::ClrString;
+use std::borrow::Cow;
 
-fn components(days: i64) -> (i64, usize, i64) {
-    // Split Gregorian cycles at their final leap day.
-    let centuries = days % 146097;
-    let century = (centuries / 36524).min(3);
-    let years = centuries - century * 36524;
-    let quad = years / 1461;
-    let year = (years % 1461 / 365).min(3);
-    let mut offset = years % 1461 - year * 365;
-    let year = days / 146097 * 400 + century * 100 + quad * 4 + year + 1;
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    for (i, length) in [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if offset < length {
-            return (year, i + 1, offset + 1);
-        }
-        offset -= length;
-    }
-    unreachable!()
-}
-
-pub(in crate::members) fn date_text(
+pub(super) fn date_text(
     ticks: i64,
-    args: &[Value],
-    span: Span,
-) -> Result<String, Error> {
-    let error = |detail: &str| Error::Invocation {
-        span,
-        id: "FormatException",
-        message: format!(
-            r#"Exception calling "ToString" with "{}" argument(s): "{detail}""#,
-            args.len()
-        ),
+    fmt: &ClrString,
+    provider: &Value,
+    argc: usize,
+    call: &Call<'_>,
+) -> Result<Value, Error> {
+    // Hosts can construct a DateTime receiver directly. Reject impossible
+    // dates before using the day of the week as a table index.
+    if !DATE_TICKS.contains(&ticks) {
+        return Err((call.exception)(
+            "ArgumentOutOfRangeException",
+            "Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks. (Parameter 'ticks')".into(),
+        ));
+    }
+    let error = || {
+        (call.exception)(
+            "FormatException",
+            "Input string was not in a correct format.".into(),
+        )
     };
-    let (fmt, culture) = match args {
-        [] | [Value::Null] | [Value::Null, Value::Null] => ("", "en-US"),
-        [Value::String(s)] | [Value::String(s), Value::Null] => (s.as_ref(), "en-US"),
-        [Value::Culture(c)] | [Value::Null, Value::Culture(c)] => ("", c.as_ref()),
-        [Value::String(s), Value::Culture(c)] => (s.as_ref(), c.as_ref()),
-        _ => {
-            return Err(Error::Invocation {
-                span,
-                id: "MethodCountCouldNotFindBest",
-                message: invoke::count_error("ToString", args.len()),
-            });
-        }
+    let culture = match provider {
+        Value::Null => "en-US",
+        Value::Culture(c) => c.as_ref(),
+        _ => return Err(call.count_error(argc)),
+    };
+    // Only a single UTF-16 code unit denotes a standard format specifier.
+    // Custom patterns may include supplementary or unpaired units verbatim.
+    let units: Cow<'_, [u16]> = match fmt {
+        ClrString::Null => Cow::Borrowed(&[]),
+        ClrString::Text(s) => Cow::Owned(s.encode_utf16().collect()),
+        ClrString::Utf16(s) => Cow::Borrowed(s),
+    };
+    let spec = match units.as_ref() {
+        [] => Some('G'),
+        [unit] => Some(char::from_u32(u32::from(*unit)).ok_or_else(error)?),
+        _ => None,
     };
     let seconds = ticks / 10_000_000;
     let days = seconds / 86400;
-    let (year, month, day) = components(days);
     let hour = seconds / 3600 % 24;
     let min = seconds / 60 % 60;
     let sec = seconds % 60;
     let frac = format!("{:07}", ticks % 10_000_000);
     let weekday = ((days + 1) % 7) as usize;
-    let culture = if matches!(fmt, "o" | "O" | "r" | "R" | "s" | "u") {
+    let culture = if matches!(spec, Some('o' | 'O' | 'r' | 'R' | 's' | 'u')) {
         ""
     } else {
         culture
     };
-    let profile = format::Culture::lookup(culture, 'N').ok_or(Error::Unsupported(span))?;
+    let kind = if spec == Some('U') { 'U' } else { 'N' };
+    let profile = format::Culture::lookup(culture, kind).ok_or(Error::Unsupported(call.span))?;
+    // Only calendar-dependent fields can fail for dates outside this
+    // calendar's supported range. Weekdays and clocks still render.
+    let date = profile.calendar.components(days);
+    let components = || {
+        date.ok_or_else(|| {
+            (call.exception)(
+                "ArgumentOutOfRangeException",
+                profile.calendar.range_error(ticks),
+            )
+        })
+    };
     let [
         short,
         long,
@@ -88,45 +77,47 @@ pub(in crate::members) fn date_text(
         md,
         ym,
     ] = *profile.date;
-    let pattern = match fmt {
-        "" | "G" => format!("{short} {long_time}"),
-        "g" => format!("{short} {short_time}"),
-        "F" | "U" => format!("{long} {long_time}"),
-        "f" => format!("{long} {short_time}"),
-        "d" => short.into(),
-        "D" => long.into(),
-        "t" => short_time.into(),
-        "T" => long_time.into(),
-        "M" | "m" => md.into(),
-        "Y" | "y" => ym.into(),
-        "o" | "O" => "yyyy-MM-dd'T'HH:mm:ss.fffffffK".into(),
-        "r" | "R" => "ddd, dd MMM yyyy HH:mm:ss 'GMT'".into(),
-        "s" => "yyyy-MM-dd'T'HH:mm:ss".into(),
-        "u" => "yyyy-MM-dd HH:mm:ss'Z'".into(),
-        _ if fmt.chars().count() == 1 => {
-            return Err(error("Input string was not in a correct format."));
-        }
-        _ => fmt.to_owned(),
+    let pattern = if let Some(spec) = spec {
+        let pattern: Cow<'_, str> = match spec {
+            'G' => format!("{short} {long_time}").into(),
+            'g' => format!("{short} {short_time}").into(),
+            'F' | 'U' => format!("{long} {long_time}").into(),
+            'f' => format!("{long} {short_time}").into(),
+            'd' => short.into(),
+            'D' => long.into(),
+            't' => short_time.into(),
+            'T' => long_time.into(),
+            'M' | 'm' => md.into(),
+            'Y' | 'y' => ym.into(),
+            'o' | 'O' => "yyyy-MM-dd'T'HH:mm:ss.fffffffK".into(),
+            'r' | 'R' => "ddd, dd MMM yyyy HH:mm:ss 'GMT'".into(),
+            's' => "yyyy-MM-dd'T'HH:mm:ss".into(),
+            'u' => "yyyy-MM-dd HH:mm:ss'Z'".into(),
+            _ => return Err(error()),
+        };
+        Cow::Owned(pattern.encode_utf16().collect())
+    } else {
+        units
     };
     // A numeric day in the format selects the genitive month name.
     // Weekday tokens ddd and dddd do not.
     let mut genitive = false;
-    let mut scan = pattern.chars().peekable();
+    let mut scan = pattern.iter().copied().peekable();
     while let Some(c) = scan.next() {
-        match c {
-            '\'' | '"' => {
+        match char::from_u32(u32::from(c)) {
+            Some('\'' | '"') => {
                 for next in scan.by_ref() {
                     if next == c {
                         break;
                     }
                 }
             }
-            '\\' => {
+            Some('\\') => {
                 scan.next();
             }
-            'd' => {
+            Some('d') => {
                 let mut count = 1;
-                while scan.peek() == Some(&'d') {
+                while scan.peek() == Some(&c) {
                     count += 1;
                     scan.next();
                 }
@@ -138,24 +129,42 @@ pub(in crate::members) fn date_text(
             _ => {}
         }
     }
-    let mut stream = pattern.chars().peekable();
-    let mut out = String::new();
-    while let Some(c) = stream.next() {
+    let mut stream = pattern.iter().copied().peekable();
+    let mut out = Vec::with_capacity(pattern.len());
+    while let Some(unit) = stream.next() {
+        let single = unit == u16::from(b'%');
+        let unit = if single {
+            stream
+                .next()
+                .filter(|&u| u != u16::from(b'%'))
+                .ok_or_else(error)?
+        } else {
+            unit
+        };
+        let Some(c) = char::from_u32(u32::from(unit)) else {
+            out.push(unit);
+            continue;
+        };
         match c {
             '\'' | '"' => {
+                let unmatched = || {
+                    (call.exception)(
+                        "FormatException",
+                        format!("Cannot find a matching quote character for the character '{c}'."),
+                    )
+                };
+                if single {
+                    return Err(unmatched());
+                }
                 loop {
                     let Some(ch) = stream.next() else {
-                        return Err(error("Input string was not in a correct format."));
+                        return Err(unmatched());
                     };
-                    if ch == c {
+                    if ch == unit {
                         break;
                     }
-                    if ch == '\\' {
-                        out.push(
-                            stream.next().ok_or_else(|| {
-                                error("Input string was not in a correct format.")
-                            })?,
-                        )
+                    if ch == u16::from(b'\\') {
+                        out.push(stream.next().ok_or_else(error)?)
                     } else {
                         out.push(ch)
                     }
@@ -163,79 +172,89 @@ pub(in crate::members) fn date_text(
                 continue;
             }
             '\\' => {
-                out.push(
-                    stream
-                        .next()
-                        .ok_or_else(|| error("Input string was not in a correct format."))?,
-                );
+                if single {
+                    return Err(error());
+                }
+                out.push(stream.next().ok_or_else(error)?);
                 continue;
             }
-            '%' => continue,
             ':' => {
-                out.push_str(time_sep);
+                out.extend(time_sep.encode_utf16());
                 continue;
             }
             '/' => {
-                out.push_str(separator);
+                out.extend(separator.encode_utf16());
                 continue;
             }
             _ => {}
         }
         let mut n: usize = 1;
-        while stream.peek() == Some(&c) {
+        while !single && stream.peek() == Some(&unit) {
             stream.next();
             n += 1;
         }
         match c {
             'y' => {
+                let (year, _, _) = components()?;
                 let digits = if n <= 2 { year % 100 } else { year }.to_string();
-                out.extend(std::iter::repeat_n('0', n.saturating_sub(digits.len())));
-                out.push_str(&digits);
+                out.extend(std::iter::repeat_n(
+                    u16::from(b'0'),
+                    n.saturating_sub(digits.len()),
+                ));
+                out.extend(digits.encode_utf16());
             }
-            'M' if n >= 3 => out.push_str(profile.month(month, n == 3, genitive)),
-            'd' if n >= 3 => out.push_str(profile.weekday(weekday, n == 3)),
+            'M' if n >= 3 => out.extend(
+                profile
+                    .month(components()?.1, n == 3, genitive)
+                    .encode_utf16(),
+            ),
+            'd' if n >= 3 => out.extend(profile.weekday(weekday, n == 3).encode_utf16()),
             'H' | 'h' | 'm' | 's' | 'd' | 'M' => {
                 let field = match c {
                     'H' => hour,
                     'h' => (hour + 11) % 12 + 1,
                     'm' => min,
                     's' => sec,
-                    'd' => day,
-                    _ => month as i64,
+                    'd' => components()?.2,
+                    _ => components()?.1 as i64,
                 };
-                write!(out, "{:0width$}", field, width = n.min(2)).unwrap()
+                out.extend(format!("{field:0width$}", width = n.min(2)).encode_utf16())
             }
             't' => {
                 let meridian = if hour < 12 { am } else { pm };
                 if n == 1 {
-                    out.extend(meridian.chars().take(1))
+                    out.extend(meridian.encode_utf16().take(1))
                 } else {
-                    out.push_str(meridian)
+                    out.extend(meridian.encode_utf16())
                 }
             }
             'f' | 'F' => {
-                let raw = frac
-                    .get(..n)
-                    .ok_or_else(|| error("Input string was not in a correct format."))?;
+                let raw = frac.get(..n).ok_or_else(error)?;
                 let text = if c == 'F' {
                     raw.trim_end_matches('0')
                 } else {
                     raw
                 };
-                if text.is_empty() && out.ends_with('.') {
+                if text.is_empty() && out.last() == Some(&u16::from(b'.')) {
                     out.pop();
                 }
-                out.push_str(text)
+                out.extend(text.encode_utf16())
             }
             'K' => {}
-            'g' => out.push_str("AD"),
-            'z' => out.push_str(match n {
-                1 => "+0",
-                2 => "+00",
-                _ => "+00:00",
-            }),
-            _ => out.extend(std::iter::repeat_n(c, n)),
+            'g' => {
+                components()?;
+                out.extend(profile.era.encode_utf16())
+            }
+            'z' => out.extend(
+                match n {
+                    1 => "+0",
+                    2 => "+00",
+                    _ => "+00:00",
+                }
+                .encode_utf16(),
+            ),
+            _ => out.extend(std::iter::repeat_n(unit, n)),
         }
     }
-    Ok(out)
+    Ok(Value::from_utf16(&out))
 }

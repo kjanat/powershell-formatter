@@ -134,7 +134,7 @@ pub(super) fn invoke(
         let mut format_args = vec![];
         if let Some(fmt) = args.get(2) {
             match fmt {
-                Value::String(_) => format_args.push(fmt.clone()),
+                Value::String(_) | Value::Utf16(_) => format_args.push(fmt.clone()),
                 Value::Object(handle)
                     if let Ok(Object::Array(a)) = frame.inspect(*handle)
                         && a.has_type("Char[]") =>
@@ -149,7 +149,7 @@ pub(super) fn invoke(
                             }
                         })
                         .collect::<Vec<_>>();
-                    format_args.push(string(String::from_utf16(&chars).map_err(|_| missing())?))
+                    format_args.push(Value::from_utf16(&chars))
                 }
                 _ if chars_only => {
                     return Err(span_error(
@@ -200,10 +200,22 @@ pub(super) fn invoke(
                 e
             }
         })?;
+        // The CLR byte formatter encodes custom literal code units
+        // independently. Even a paired surrogate is invalid in that path.
+        let invalid_unit = || {
+            exception(
+                "ArgumentOutOfRangeException",
+                "Specified argument was out of the range of valid values. (Parameter 'ch')".into(),
+            )
+        };
         match result {
+            Some(Value::String(s)) if bytes && s.chars().any(|c| c.len_utf16() == 2) => {
+                return Err(invalid_unit());
+            }
             Some(Value::String(s)) if bytes => s.bytes().map(Value::Byte).collect(),
             Some(Value::String(s)) => s.encode_utf16().map(Value::Char).collect(),
             Some(Value::Utf16(s)) if !bytes => s.iter().copied().map(Value::Char).collect(),
+            Some(Value::Utf16(_)) => return Err(invalid_unit()),
             _ => return Err(missing()),
         }
     } else {

@@ -207,10 +207,10 @@ fn keys_preserve_type_and_keep_objects_alive() {
         panic!()
     };
     assert_eq!(map.get("1"), None);
-    assert_eq!(map.get_key(&Value::Int64(1)), None);
-    assert_eq!(map.get_key(&Value::Int32(1)), Some(&Value::Int32(3)));
+    assert_eq!(map.get_key(f.key(&Value::Int64(1))), None);
+    assert_eq!(map.get_key(f.key(&Value::Int32(1))), Some(&Value::Int32(3)));
     assert_eq!(
-        map.get_key(&Value::Decimal(Decimal::new([1, 0, 0], false, 0).unwrap())),
+        map.get_key(f.key(&Value::Decimal(Decimal::new([1, 0, 0], false, 0).unwrap()))),
         Some(&Value::Int32(4))
     );
     f.remove_key(d, &Value::Object(key)).unwrap();
@@ -248,7 +248,7 @@ fn detached_list_and_read_only_wrappers_share_state_but_not_identity() {
         panic!()
     };
     assert_eq!(
-        d.original_key(&Value::String("a".into())),
+        d.original_key(frame.key(&Value::String("a".into()))),
         Some(&Value::String("A".into()))
     );
     assert_eq!(d.entries().next().unwrap().0, &Value::String("a".into()));
@@ -390,11 +390,15 @@ fn utf16_keys_fold_scalars_and_preserve_unpaired_units() {
     // Deseret capital and small LONG I between two isolated surrogates.
     let upper = utf16(&[0xdc00, 0xd801, 0xdc00, 0xd800]);
     let lower = utf16(&[0xdc00, 0xd801, 0xdc28, 0xd800]);
-    assert!(same_key(&upper, &lower));
-    assert!(!upper.clr_equals(&lower));
-    assert!(!same_key(&upper, &utf16(&[0xdc00, 0xd801, 0xdc28, 0xd801])));
-    assert!(!same_key(&upper, &Value::String("�𐐨�".into())));
     let mut session = Session::default();
+    assert!(session.key(&upper).matches(&lower));
+    assert!(!upper.clr_equals(&lower));
+    assert!(
+        !session
+            .key(&upper)
+            .matches(&utf16(&[0xdc00, 0xd801, 0xdc28, 0xd801]))
+    );
+    assert!(!session.key(&upper).matches(&Value::String("�𐐨�".into())));
     let mut frame = session.frame();
     for order in [Order::Ordered, Order::Unordered] {
         let h = frame.dictionary(order);
@@ -405,10 +409,10 @@ fn utf16_keys_fold_scalars_and_preserve_unpaired_units() {
             panic!()
         };
         assert_eq!(d.entries().len(), 2);
-        assert_eq!(d.get_key(&upper), Some(&Value::Int32(2)));
+        assert_eq!(d.get_key(frame.key(&upper)), Some(&Value::Int32(2)));
         assert_eq!(d.get("a"), Some(&Value::Int32(3)));
         assert_eq!(
-            d.get_key(&Value::String("a".into())),
+            d.get_key(frame.key(&Value::String("a".into()))),
             Some(&Value::Int32(3))
         );
         frame.remove_key(h, &lower).unwrap();
@@ -418,4 +422,77 @@ fn utf16_keys_fold_scalars_and_preserve_unpaired_units() {
         };
         assert_eq!(d.entries().len(), 0);
     }
+}
+
+#[test]
+fn dictionary_entry_key_equality_is_iterative_and_keeps_reference_identity() {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let x = frame.array(vec![Value::Int32(1)]).unwrap();
+    let y = frame.array(vec![Value::Int32(1)]).unwrap();
+    let boxed = |frame: &mut Frame<'_>, v| {
+        Value::Object(frame.entry(Value::String("x".into()), v).unwrap())
+    };
+    let mut a = boxed(&mut frame, Value::Object(x));
+    let mut b = boxed(&mut frame, Value::Object(x));
+    let other = boxed(&mut frame, Value::Object(y));
+    assert!(!frame.equals(&a, &other));
+    for _ in 0..8192 {
+        a = boxed(&mut frame, a);
+        b = boxed(&mut frame, b);
+    }
+    for order in [Order::Unordered, Order::Ordered] {
+        let d = frame.dictionary(order);
+        frame.set_key(d, a.clone(), Value::Int32(42)).unwrap();
+        frame.set_key(d, b.clone(), Value::Int32(43)).unwrap();
+        let Object::Dictionary(map) = frame.inspect(d).unwrap() else {
+            panic!()
+        };
+        assert_eq!(map.entries().len(), 1);
+        assert_eq!(map.get_key(frame.key(&a)), Some(&Value::Int32(43)));
+        frame.remove_key(d, &b).unwrap();
+        let Object::Dictionary(map) = frame.inspect(d).unwrap() else {
+            panic!()
+        };
+        assert_eq!(map.entries().len(), 0);
+    }
+    let cycle = |frame: &mut Frame<'_>| {
+        let h = frame.entry(Value::Int32(1), Value::Null).unwrap();
+        frame.set_entry(h, false, Value::Object(h)).unwrap();
+        Value::Object(h)
+    };
+    let a = cycle(&mut frame);
+    let b = cycle(&mut frame);
+    assert!(frame.equals(&a, &b));
+    drop(frame);
+    assert_eq!(session.live_objects(), 0);
+}
+
+#[test]
+fn searching_an_ordered_range_does_not_allocate_entry_boxes() {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let d = frame.dictionary(Order::Ordered);
+    for n in 0..256 {
+        frame.set_key(d, Value::Int32(n), Value::Int32(n)).unwrap();
+    }
+    let entries = frame.view(d, ViewKind::Entries).unwrap();
+    let window = frame.list_range(entries, 10, 200).unwrap();
+    let query = Value::Object(frame.entry(Value::Int32(12), Value::Int32(12)).unwrap());
+    let before = frame.live_objects();
+    assert_eq!(
+        frame
+            .list_matches(window, &query)
+            .unwrap()
+            .position(std::convert::identity),
+        Some(2)
+    );
+    assert_eq!(
+        frame
+            .list_matches(entries, &query)
+            .unwrap()
+            .rposition(std::convert::identity),
+        Some(12)
+    );
+    assert_eq!(frame.live_objects(), before);
 }

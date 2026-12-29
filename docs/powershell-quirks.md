@@ -86,6 +86,13 @@ if necessary. An existing floating-point value still converts from its
 binary representation. The [native regression](../crates/pwsh-engine/tests/data.rs)
 checks both paths. This example earns no execution matrix credit.
 
+PowerShell 7.7.1 on .NET 11.0.1 also preserves the binary expansion when
+calling `ToDecimal($null)` on an existing floating-point number.
+`(1.1).ToDecimal($null).ToString()` returns `1.1000000000000000888178419700`.
+`([single]1.1).ToDecimal($null).ToString()` returns `1.10000002384185791015625`.
+[Method tests](../crates/pwsh-engine/tests/scalar_methods.rs) exercise direct
+and bound calls separately from the string conversion above.
+
 ## 5. Reflected methods and buffer arguments
 
 On Linux, PowerShell 7.7.1 advertises the `IBinaryInteger` overloads for

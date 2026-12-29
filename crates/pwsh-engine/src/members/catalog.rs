@@ -2,232 +2,233 @@
 //! Array Get, Set and Address signatures are specialized at lookup time.
 use super::Receiver;
 use super::Receiver::*;
+pub(super) const MAX_NAME: usize = 31;
 pub(super) const CORE: &str =
     ", System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
 pub(super) const AUTOMATION: &str = ", System.Management.Automation, Version=7.7.0.500, Culture=neutral, PublicKeyToken=31bf3856ad364e35";
 
 #[rustfmt::skip]
-pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<&'static super::Member> {
     Some(match (receiver, key) {
-        (Entries, "ADD") => ("Add", &[
+        (Entries, "ADD") => &super::Member { name: "Add", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int Add(System.Object value)",
             "int IList.Add(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]"),
-        (Array | OrderedView, "ADD") => ("Add", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]" },
+        (Array | OrderedView, "ADD") => &super::Member { name: "Add", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int IList.Add(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "ADD") => ("Add", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "ADD") => &super::Member { name: "Add", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void Add(System.Object key, System.Object value)",
             "void IDictionary.Add(System.Object key, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (StringCollection, "ADD") => ("Add", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (StringCollection, "ADD") => &super::Member { name: "Add", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void Add(string item)",
             "void ICollection[string].Add(string item)",
             "int IList.Add(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Entries, "ADDRANGE") => ("AddRange", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Entries, "ADDRANGE") => &super::Member { name: "AddRange", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void AddRange(System.Collections.ICollection c)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array, "ADDRESS") => ("Address", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array, "ADDRESS") => &super::Member { name: "Address", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object&, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e Address(int )",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.PSReference`1[[System.Object@C]]@P]]@C]]@P]]"),
-        (Ordered, "ASREADONLY") => ("AsReadOnly", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.PSReference`1[[System.Object@C]]@P]]@C]]@P]]" },
+        (Ordered, "ASREADONLY") => &super::Member { name: "AsReadOnly", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "ordered AsReadOnly()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.Specialized.OrderedDictionary, System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a]]@C]]@P]]"),
-        (Entries, "BINARYSEARCH") => ("BinarySearch", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.Specialized.OrderedDictionary, System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a]]@C]]@P]]" },
+        (Entries, "BINARYSEARCH") => &super::Member { name: "BinarySearch", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(4), super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int BinarySearch(int index, int count, System.Object value, System.Collections.IComparer comparer)",
             "int BinarySearch(System.Object value)",
             "int BinarySearch(System.Object value, System.Collections.IComparer comparer)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Int32@C],[System.Int32@C],[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`3[[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (String, "CHARS") => ("Chars", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Int32@C],[System.Int32@C],[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`3[[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (String, "CHARS") => &super::Member { name: "Chars", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "char Chars(int index) {get;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (StringCollection, "CLEAR") => ("Clear", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (StringCollection, "CLEAR") => &super::Member { name: "Clear", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Clear()",
             "void ICollection[string].Clear()",
             "void IList.Clear()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (Hashtable | Ordered, "CLEAR") => ("Clear", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (Hashtable | Ordered, "CLEAR") => &super::Member { name: "Clear", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Clear()",
             "void IDictionary.Clear()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "CLEAR") => ("Clear", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "CLEAR") => &super::Member { name: "Clear", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Clear()",
             "void IList.Clear()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array | OrderedView, "CLEAR") => ("Clear", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array | OrderedView, "CLEAR") => &super::Member { name: "Clear", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void IList.Clear()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String | Hashtable | Array | Entries | CharCursor | ArrayCursor | HashCursor | ListCursor | RangeCursor, "CLONE") => ("Clone", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String | Hashtable | Array | Entries | CharCursor | ArrayCursor | HashCursor | ListCursor | RangeCursor, "CLONE") => &super::Member { name: "Clone", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object Clone()",
             "System.Object ICloneable.Clone()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (Boolean, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (Boolean, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object obj)",
             "int CompareTo(bool value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[bool].CompareTo(bool other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Boolean@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Boolean@C],[System.Int32@C]]@C]]@P]]"),
-        (SByte, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Boolean@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Boolean@C],[System.Int32@C]]@C]]@P]]" },
+        (SByte, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object obj)",
             "int CompareTo(sbyte value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[sbyte].CompareTo(sbyte other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.SByte@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.SByte@C],[System.Int32@C]]@C]]@P]]"),
-        (MemberType, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.SByte@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.SByte@C],[System.Int32@C]]@C]]@P]]" },
+        (MemberType, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object target)",
             "int IComparable.CompareTo(System.Object obj)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]"),
-        (Byte, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]" },
+        (Byte, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(byte value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[byte].CompareTo(byte other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Byte@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Byte@C],[System.Int32@C]]@C]]@P]]"),
-        (Char, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Byte@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Byte@C],[System.Int32@C]]@C]]@P]]" },
+        (Char, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(char value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[char].CompareTo(char other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Char@C],[System.Int32@C]]@C]]@P]]"),
-        (Decimal, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Char@C],[System.Int32@C]]@C]]@P]]" },
+        (Decimal, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(decimal value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[decimal].CompareTo(decimal other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Decimal@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Decimal@C],[System.Int32@C]]@C]]@P]]"),
-        (Double, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Decimal@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Decimal@C],[System.Int32@C]]@C]]@P]]" },
+        (Double, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(double value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[double].CompareTo(double other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Double@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Double@C],[System.Int32@C]]@C]]@P]]"),
-        (Single, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Double@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Double@C],[System.Int32@C]]@C]]@P]]" },
+        (Single, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(float value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[float].CompareTo(float other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Single@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Single@C],[System.Int32@C]]@C]]@P]]"),
-        (Int32, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Single@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Single@C],[System.Int32@C]]@C]]@P]]" },
+        (Int32, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(int value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[int].CompareTo(int other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]"),
-        (Int64, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]" },
+        (Int64, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(long value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[long].CompareTo(long other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int64@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int64@C],[System.Int32@C]]@C]]@P]]"),
-        (Int16, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int64@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int64@C],[System.Int32@C]]@C]]@P]]" },
+        (Int16, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(short value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[short].CompareTo(short other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int16@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int16@C],[System.Int32@C]]@C]]@P]]"),
-        (String, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int16@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.Int16@C],[System.Int32@C]]@C]]@P]]" },
+        (String, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(string strB)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[string].CompareTo(string other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C]]@P]]"),
-        (UInt32, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C]]@P]]" },
+        (UInt32, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(uint value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[uint].CompareTo(uint other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt32@C],[System.Int32@C]]@C]]@P]]"),
-        (UInt64, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt32@C],[System.Int32@C]]@C]]@P]]" },
+        (UInt64, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(ulong value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[ulong].CompareTo(ulong other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt64@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt64@C],[System.Int32@C]]@C]]@P]]"),
-        (UInt16, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt64@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt64@C],[System.Int32@C]]@C]]@P]]" },
+        (UInt16, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int CompareTo(System.Object value)",
             "int CompareTo(ushort value)",
             "int IComparable.CompareTo(System.Object obj)",
             "int IComparable[ushort].CompareTo(ushort other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt16@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt16@C],[System.Int32@C]]@C]]@P]]"),
-        (Array, "COMPARETO") => ("CompareTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt16@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`2[[System.UInt16@C],[System.Int32@C]]@C]]@P]]" },
+        (Array, "COMPARETO") => &super::Member { name: "CompareTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "int IStructuralComparable.CompareTo(System.Object other, System.Collections.IComparer comparer)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C]]@P]]"),
-        (Entries, "CONTAINS") => ("Contains", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Object@C],[System.Collections.IComparer@C],[System.Int32@C]]@C]]@P]]" },
+        (Entries, "CONTAINS") => &super::Member { name: "Contains", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Contains(System.Object item)",
             "bool IList.Contains(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "CONTAINS") => ("Contains", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "CONTAINS") => &super::Member { name: "Contains", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Contains(System.Object key)",
             "bool IDictionary.Contains(System.Object key)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (StringCollection, "CONTAINS") => ("Contains", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (StringCollection, "CONTAINS") => &super::Member { name: "Contains", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Contains(string item)",
             "bool ICollection[string].Contains(string item)",
             "bool IList.Contains(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (String, "CONTAINS") => ("Contains", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (String, "CONTAINS") => &super::Member { name: "Contains", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "bool Contains(string value)",
             "bool Contains(string value, System.StringComparison comparisonType)",
             "bool Contains(char value)",
             "bool Contains(char value, System.StringComparison comparisonType)",
             "bool Contains(System.Text.Rune value)",
             "bool Contains(System.Text.Rune value, System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]@P]]"),
-        (Array | OrderedView, "CONTAINS") => ("Contains", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]@P]]" },
+        (Array | OrderedView, "CONTAINS") => &super::Member { name: "Contains", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool IList.Contains(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable, "CONTAINSKEY") => ("ContainsKey", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable, "CONTAINSKEY") => &super::Member { name: "ContainsKey", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool ContainsKey(System.Object key)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable, "CONTAINSVALUE") => ("ContainsValue", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable, "CONTAINSVALUE") => &super::Member { name: "ContainsValue", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool ContainsValue(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (Method | Property, "COPY") => ("Copy", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (Method | Property, "COPY") => &super::Member { name: "Copy", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Management.Automation.PSMemberInfo Copy()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSMemberInfo@P]]@C]]@P]]"),
-        (Entries, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSMemberInfo@P]]@C]]@P]]" },
+        (Entries, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(4)], signatures: &[
             "void CopyTo(array array)",
             "void CopyTo(array array, int arrayIndex)",
             "void CopyTo(int index, array array, int arrayIndex, int count)",
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Array@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Int32@C],[System.Array@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Hashtable | View, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Array@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Int32@C],[System.Array@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Hashtable | View, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void CopyTo(array array, int arrayIndex)",
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void CopyTo(array array, int index)",
             "void CopyTo(array array, long index)",
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (Ordered, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (Ordered, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void CopyTo(array array, int index)",
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(4), super::Arity::Exact(1)], signatures: &[
             "void CopyTo(int sourceIndex, char[] destination, int destinationIndex, int count)",
             "void CopyTo(System.Span[char] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Int32@C],[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (StringCollection, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Int32@C],[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (StringCollection, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void CopyTo(string[] array, int index)",
             "void ICollection[string].CopyTo(string[] array, int arrayIndex)",
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (OrderedView, "COPYTO") => ("CopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (OrderedView, "COPYTO") => &super::Member { name: "CopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void ICollection.CopyTo(array array, int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entry, "DECONSTRUCT") => ("Deconstruct", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Array@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entry, "DECONSTRUCT") => &super::Member { name: "Deconstruct", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void Deconstruct([ref] System.Object key, [ref] System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (CharCursor | StringCursor, "DISPOSE") => ("Dispose", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.PSOutParameter`1[[System.Object@C]]@P],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (CharCursor | StringCursor, "DISPOSE") => &super::Member { name: "Dispose", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Dispose()",
             "void IDisposable.Dispose()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (RuneCursor, "DISPOSE") => ("Dispose", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (RuneCursor, "DISPOSE") => &super::Member { name: "Dispose", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void IDisposable.Dispose()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "ENDSWITH") => ("EndsWith", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "ENDSWITH") => &super::Member { name: "EndsWith", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "bool EndsWith(string value)",
             "bool EndsWith(string value, System.StringComparison comparisonType)",
             "bool EndsWith(string value, bool ignoreCase, cultureinfo culture)",
@@ -235,307 +236,307 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "bool EndsWith(char value, System.StringComparison comparisonType)",
             "bool EndsWith(System.Text.Rune value)",
             "bool EndsWith(System.Text.Rune value, System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`4[[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (String, "ENUMERATERUNES") => ("EnumerateRunes", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`4[[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (String, "ENUMERATERUNES") => &super::Member { name: "EnumerateRunes", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Text.StringRuneEnumerator EnumerateRunes()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | Comparison | Options | Normalization | Context | Converter | NullString, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C]]@P]]" },
+        (Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | Comparison | Options | Normalization | Context | Converter | NullString, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (Rune, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (Rune, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(System.Text.Rune other)",
             "bool Equals(System.Text.Rune other, System.StringComparison comparisonType)",
             "bool IEquatable[Rune].Equals(System.Text.Rune other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C]]@P]]"),
-        (Boolean, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C]]@P]]" },
+        (Boolean, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(bool obj)",
             "bool IEquatable[bool].Equals(bool other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Boolean@C],[System.Boolean@C]]@C],[System.Func`2[[System.Boolean@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Byte, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Boolean@C],[System.Boolean@C]]@C],[System.Func`2[[System.Boolean@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Byte, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(byte obj)",
             "bool IEquatable[byte].Equals(byte other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte@C],[System.Boolean@C]]@C],[System.Func`2[[System.Byte@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Char, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte@C],[System.Boolean@C]]@C],[System.Func`2[[System.Byte@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Char, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(char obj)",
             "bool Equals(char other, System.StringComparison comparisonType)",
             "bool IEquatable[char].Equals(char other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C]]@P]]"),
-        (Double, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Char@C],[System.Boolean@C]]@C]]@P]]" },
+        (Double, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(double obj)",
             "bool IEquatable[double].Equals(double other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Double@C],[System.Boolean@C]]@C],[System.Func`2[[System.Double@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Single, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Double@C],[System.Boolean@C]]@C],[System.Func`2[[System.Double@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Single, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(float obj)",
             "bool IEquatable[float].Equals(float other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Single@C],[System.Boolean@C]]@C],[System.Func`2[[System.Single@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Int32, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Single@C],[System.Boolean@C]]@C],[System.Func`2[[System.Single@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Int32, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(int obj)",
             "bool IEquatable[int].Equals(int other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int32@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Int64, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int32@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Int64, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(long obj)",
             "bool IEquatable[long].Equals(long other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int64@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int64@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (SByte, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int64@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int64@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (SByte, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(sbyte obj)",
             "bool IEquatable[sbyte].Equals(sbyte other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.SByte@C],[System.Boolean@C]]@C],[System.Func`2[[System.SByte@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Int16, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.SByte@C],[System.Boolean@C]]@C],[System.Func`2[[System.SByte@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Int16, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(short obj)",
             "bool IEquatable[short].Equals(short other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int16@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int16@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (String, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int16@C],[System.Boolean@C]]@C],[System.Func`2[[System.Int16@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (String, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(string value)",
             "bool Equals(string value, System.StringComparison comparisonType)",
             "bool IEquatable[string].Equals(string other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.String@C],[System.Boolean@C]]@C]]@P]]"),
-        (Type, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.String@C],[System.Boolean@C]]@C]]@P]]" },
+        (Type, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(type o)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Type@C],[System.Boolean@C]]@C]]@P]]"),
-        (UInt32, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`2[[System.Type@C],[System.Boolean@C]]@C]]@P]]" },
+        (UInt32, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(uint obj)",
             "bool IEquatable[uint].Equals(uint other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt32@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt32@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (UInt64, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt32@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt32@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (UInt64, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(ulong obj)",
             "bool IEquatable[ulong].Equals(ulong other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt64@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt64@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (UInt16, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt64@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt64@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (UInt16, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool Equals(ushort obj)",
             "bool IEquatable[ushort].Equals(ushort other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt16@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt16@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Array, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.UInt16@C],[System.Boolean@C]]@C],[System.Func`2[[System.UInt16@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Array, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "bool Equals(System.Object obj)",
             "bool IStructuralEquatable.Equals(System.Object other, System.Collections.IEqualityComparer comparer)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Collections.IEqualityComparer@C],[System.Boolean@C]]@C]]@P]]"),
-        (Culture, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Collections.IEqualityComparer@C],[System.Boolean@C]]@C]]@P]]" },
+        (Culture, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]"),
-        (DateTime, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C]]@P]]" },
+        (DateTime, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object value)",
             "bool Equals(datetime value)",
             "bool IEquatable[datetime].Equals(datetime other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C],[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Decimal, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C],[System.Func`2[[System.DateTime@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Decimal, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Equals(System.Object value)",
             "bool Equals(decimal value)",
             "bool IEquatable[decimal].Equals(decimal other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C],[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (Comparer, "EQUALS") => ("Equals", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C],[System.Func`2[[System.Decimal@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (Comparer, "EQUALS") => &super::Member { name: "Equals", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2), super::Arity::Exact(1)], signatures: &[
             "bool Equals(string x, string y)",
             "bool Equals(System.Object obj)",
             "bool Equals(System.Object x, System.Object y)",
             "bool IEqualityComparer.Equals(System.Object x, System.Object y)",
             "bool IEqualityComparer[string].Equals(string x, string y)",
             "bool IAlternateEqualityComparer[ReadOnlySpan[char],string].Equals(System.ReadOnlySpan[char] alternate, string other)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C],[System.Boolean@C]]@C]]@P]]@P]]@P]]"),
-        (Array, "GET") => ("Get", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Boolean@C]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C],[System.Boolean@C]]@C]]@P]]@P]]@P]]" },
+        (Array, "GET") => &super::Member { name: "Get", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object Get(int )",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]"),
-        (Serialization, "GETBOOLEAN") => ("GetBoolean", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]" },
+        (Serialization, "GETBOOLEAN") => &super::Member { name: "GetBoolean", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool GetBoolean(string name)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Boolean@C]]@C]]@P]]"),
-        (Byte, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Boolean@C]]@C]]@P]]" },
+        (Byte, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[byte].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Char, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Char, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[char].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int32, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int32, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[int].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int64, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int64, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[long].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (SByte, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (SByte, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[sbyte].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int16, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int16, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[short].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt32, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt32, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[uint].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt64, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt64, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[ulong].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt16, "GETBYTECOUNT") => ("GetByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt16, "GETBYTECOUNT") => &super::Member { name: "GetByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[ushort].GetByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (String, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (String, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.CharEnumerator GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
             "System.Collections.Generic.IEnumerator[char] IEnumerable[char].GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.CharEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.Char@C]]@C]]@C]]@P]]@P]]"),
-        (StringCollection, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.CharEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.Char@C]]@C]]@C]]@P]]@P]]" },
+        (StringCollection, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.Generic.IEnumerator[string] GetEnumerator()",
             "System.Collections.Generic.IEnumerator[string] IEnumerable[string].GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.String@C]]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.String@C]]@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]"),
-        (Hashtable, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.String@C]]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.String@C]]@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]" },
+        (Hashtable, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.IDictionaryEnumerator GetEnumerator()",
             "System.Collections.IDictionaryEnumerator IDictionary.GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]"),
-        (Ordered, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]" },
+        (Ordered, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.IDictionaryEnumerator GetEnumerator()",
             "System.Collections.IDictionaryEnumerator IOrderedDictionary.GetEnumerator()",
             "System.Collections.IDictionaryEnumerator IDictionary.GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]"),
-        (Entries, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IDictionaryEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]" },
+        (Entries, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(2)], signatures: &[
             "System.Collections.IEnumerator GetEnumerator()",
             "System.Collections.IEnumerator GetEnumerator(int index, int count)",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]"),
-        (Array | View, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]" },
+        (Array | View, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.IEnumerator GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]"),
-        (OrderedView, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.IEnumerator@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]" },
+        (OrderedView, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]"),
-        (RuneCursor, "GETENUMERATOR") => ("GetEnumerator", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]" },
+        (RuneCursor, "GETENUMERATOR") => &super::Member { name: "GetEnumerator", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Text.StringRuneEnumerator GetEnumerator()",
             "System.Collections.Generic.IEnumerator[System.Text.Rune] IEnumerable[Rune].GetEnumerator()",
             "System.Collections.IEnumerator IEnumerable.GetEnumerator()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.Text.Rune@C]]@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]"),
-        (Decimal, "GETEXPONENTBYTECOUNT") => ("GetExponentByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.StringRuneEnumerator@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.Generic.IEnumerator`1[[System.Text.Rune@C]]@C]]@C],[System.Func`1[[System.Collections.IEnumerator@C]]@C]]@P]]@P]]" },
+        (Decimal, "GETEXPONENTBYTECOUNT") => &super::Member { name: "GetExponentByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[decimal].GetExponentByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Double, "GETEXPONENTBYTECOUNT") => ("GetExponentByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Double, "GETEXPONENTBYTECOUNT") => &super::Member { name: "GetExponentByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[double].GetExponentByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Single, "GETEXPONENTBYTECOUNT") => ("GetExponentByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Single, "GETEXPONENTBYTECOUNT") => &super::Member { name: "GetExponentByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[float].GetExponentByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Decimal, "GETEXPONENTSHORTESTBITLENGTH") => ("GetExponentShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Decimal, "GETEXPONENTSHORTESTBITLENGTH") => &super::Member { name: "GetExponentShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[decimal].GetExponentShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Double, "GETEXPONENTSHORTESTBITLENGTH") => ("GetExponentShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Double, "GETEXPONENTSHORTESTBITLENGTH") => &super::Member { name: "GetExponentShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[double].GetExponentShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Single, "GETEXPONENTSHORTESTBITLENGTH") => ("GetExponentShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Single, "GETEXPONENTSHORTESTBITLENGTH") => &super::Member { name: "GetExponentShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[float].GetExponentShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | DateTime | Rune | Culture | Comparison | Options | Normalization | Context | Converter | NullString, "GETHASHCODE") => ("GetHashCode", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | Hashtable | Ordered | Entry | Entries | View | OrderedView | StringCollection | Method | Property | MemberType | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | TypeCode | DateTime | Rune | Culture | Comparison | Options | Normalization | Context | Converter | NullString, "GETHASHCODE") => &super::Member { name: "GetHashCode", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int GetHashCode()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (String, "GETHASHCODE") => ("GetHashCode", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (String, "GETHASHCODE") => &super::Member { name: "GetHashCode", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "int GetHashCode()",
             "int GetHashCode(System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.StringComparison@C],[System.Int32@C]]@C]]@P]]"),
-        (Array, "GETHASHCODE") => ("GetHashCode", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.StringComparison@C],[System.Int32@C]]@C]]@P]]" },
+        (Array, "GETHASHCODE") => &super::Member { name: "GetHashCode", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "int GetHashCode()",
             "int IStructuralEquatable.GetHashCode(System.Collections.IEqualityComparer comparer)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Collections.IEqualityComparer@C],[System.Int32@C]]@C]]@P]]"),
-        (Comparer, "GETHASHCODE") => ("GetHashCode", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Collections.IEqualityComparer@C],[System.Int32@C]]@C]]@P]]" },
+        (Comparer, "GETHASHCODE") => &super::Member { name: "GetHashCode", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(0)], signatures: &[
             "int GetHashCode(string obj)",
             "int GetHashCode()",
             "int GetHashCode(System.Object obj)",
             "int IEqualityComparer.GetHashCode(System.Object obj)",
             "int IEqualityComparer[string].GetHashCode(string obj)",
             "int IAlternateEqualityComparer[ReadOnlySpan[char],string].GetHashCode(System.ReadOnlySpan[char] alternate)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.Int32@C]]@C]]@P]]@P]]@P]]"),
-        (Serialization, "GETINT32") => ("GetInt32", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.Int32@C]]@C]]@P]]@P]]@P]]" },
+        (Serialization, "GETINT32") => &super::Member { name: "GetInt32", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int GetInt32(string name)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Int32@C]]@C]]@P]]"),
-        (Array, "GETLENGTH") => ("GetLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Int32@C]]@C]]@P]]" },
+        (Array, "GETLENGTH") => &super::Member { name: "GetLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int GetLength(int dimension)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]"),
-        (Array, "GETLONGLENGTH") => ("GetLongLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]" },
+        (Array, "GETLONGLENGTH") => &super::Member { name: "GetLongLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "long GetLongLength(int dimension)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int64@C]]@C]]@P]]"),
-        (Array, "GETLOWERBOUND") => ("GetLowerBound", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int64@C]]@C]]@P]]" },
+        (Array, "GETLOWERBOUND") => &super::Member { name: "GetLowerBound", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int GetLowerBound(int dimension)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "GETOBJECTDATA") => ("GetObjectData", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "GETOBJECTDATA") => &super::Member { name: "GetObjectData", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void GetObjectData(System.Runtime.Serialization.SerializationInfo info, System.Runtime.Serialization.StreamingContext context)",
             "void ISerializable.GetObjectData(System.Runtime.Serialization.SerializationInfo info, System.Runtime.Serialization.StreamingContext context)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Decimal, "GETOBJECTDATA") => ("GetObjectData", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Decimal, "GETOBJECTDATA") => &super::Member { name: "GetObjectData", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void ISerializable.GetObjectData(System.Runtime.Serialization.SerializationInfo info, System.Runtime.Serialization.StreamingContext context)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "GETPINNABLEREFERENCE") => ("GetPinnableReference", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Runtime.Serialization.SerializationInfo@C],[System.Runtime.Serialization.StreamingContext@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "GETPINNABLEREFERENCE") => &super::Member { name: "GetPinnableReference", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Char&, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e GetPinnableReference()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSReference`1[[System.Char@C]]@P]]@C]]@P]]"),
-        (Entries, "GETRANGE") => ("GetRange", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSReference`1[[System.Char@C]]@P]]@C]]@P]]" },
+        (Entries, "GETRANGE") => &super::Member { name: "GetRange", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "System.Collections.ArrayList GetRange(int index, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Collections.ArrayList@C]]@C]]@P]]"),
-        (Byte, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Collections.ArrayList@C]]@C]]@P]]" },
+        (Byte, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[byte].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Char, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Char, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[char].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int32, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int32, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[int].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int64, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int64, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[long].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (SByte, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (SByte, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[sbyte].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Int16, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Int16, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[short].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt32, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt32, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[uint].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt64, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt64, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[ulong].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (UInt16, "GETSHORTESTBITLENGTH") => ("GetShortestBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (UInt16, "GETSHORTESTBITLENGTH") => &super::Member { name: "GetShortestBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IBinaryInteger[ushort].GetShortestBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Decimal, "GETSIGNIFICANDBITLENGTH") => ("GetSignificandBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Decimal, "GETSIGNIFICANDBITLENGTH") => &super::Member { name: "GetSignificandBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[decimal].GetSignificandBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Double, "GETSIGNIFICANDBITLENGTH") => ("GetSignificandBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Double, "GETSIGNIFICANDBITLENGTH") => &super::Member { name: "GetSignificandBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[double].GetSignificandBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Single, "GETSIGNIFICANDBITLENGTH") => ("GetSignificandBitLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Single, "GETSIGNIFICANDBITLENGTH") => &super::Member { name: "GetSignificandBitLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[float].GetSignificandBitLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Decimal, "GETSIGNIFICANDBYTECOUNT") => ("GetSignificandByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Decimal, "GETSIGNIFICANDBYTECOUNT") => &super::Member { name: "GetSignificandByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[decimal].GetSignificandByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Double, "GETSIGNIFICANDBYTECOUNT") => ("GetSignificandByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Double, "GETSIGNIFICANDBYTECOUNT") => &super::Member { name: "GetSignificandByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[double].GetSignificandByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Single, "GETSIGNIFICANDBYTECOUNT") => ("GetSignificandByteCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Single, "GETSIGNIFICANDBYTECOUNT") => &super::Member { name: "GetSignificandByteCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int IFloatingPoint[float].GetSignificandByteCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Serialization, "GETSINGLE") => ("GetSingle", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Serialization, "GETSINGLE") => &super::Member { name: "GetSingle", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "float GetSingle(string name)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Single@C]]@C]]@P]]"),
-        (_, "GETTYPE") => ("GetType", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.String@C],[System.Single@C]]@C]]@P]]" },
+        (_, "GETTYPE") => &super::Member { name: "GetType", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "type GetType()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "GETTYPECODE") => ("GetTypeCode", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "GETTYPECODE") => &super::Member { name: "GetTypeCode", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.TypeCode GetTypeCode()",
             "System.TypeCode IConvertible.GetTypeCode()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.TypeCode@C]]@C],[System.Func`1[[System.TypeCode@C]]@C]]@P]]"),
-        (Array, "GETUPPERBOUND") => ("GetUpperBound", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.TypeCode@C]]@C],[System.Func`1[[System.TypeCode@C]]@C]]@P]]" },
+        (Array, "GETUPPERBOUND") => &super::Member { name: "GetUpperBound", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int GetUpperBound(int dimension)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]"),
-        (Array, "GETVALUE") => ("GetValue", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Int32@C]]@C]]@P]]" },
+        (Array, "GETVALUE") => &super::Member { name: "GetValue", kind: super::MemberKind::Method, arities: &[super::Arity::AtLeast(0), super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "System.Object GetValue(Params int[] indices)",
             "System.Object GetValue(int index)",
             "System.Object GetValue(int index1, int index2)",
@@ -544,192 +545,192 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "System.Object GetValue(long index1, long index2)",
             "System.Object GetValue(long index1, long index2, long index3)",
             "System.Object GetValue(Params long[] indices)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`2[[System.Int32[]@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`4[[System.Int32@C],[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int64@C],[System.Object@C]]@C],[System.Func`3[[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`4[[System.Int64@C],[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`2[[System.Int64[]@C],[System.Object@C]]@C]]@P]]"),
-        (Serialization, "GETVALUE") => ("GetValue", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`2[[System.Int32[]@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`4[[System.Int32@C],[System.Int32@C],[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int64@C],[System.Object@C]]@C],[System.Func`3[[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`4[[System.Int64@C],[System.Int64@C],[System.Int64@C],[System.Object@C]]@C],[System.Func`2[[System.Int64[]@C],[System.Object@C]]@C]]@P]]" },
+        (Serialization, "GETVALUE") => &super::Member { name: "GetValue", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "System.Object GetValue(string name, type type)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.String@C],[System.Type@C],[System.Object@C]]@C]]@P]]"),
-        (Entries, "GET_CAPACITY") => ("get_Capacity", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.String@C],[System.Type@C],[System.Object@C]]@C]]@P]]" },
+        (Entries, "GET_CAPACITY") => &super::Member { name: "get_Capacity", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_Capacity()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (String, "GET_CHARS") => ("get_Chars", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (String, "GET_CHARS") => &super::Member { name: "get_Chars", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "char get_Chars(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Char@C]]@C]]@P]]"),
-        (Array | OrderedView, "GET_COUNT") => ("get_Count", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Char@C]]@C]]@P]]" },
+        (Array | OrderedView, "GET_COUNT") => &super::Member { name: "get_Count", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int ICollection.get_Count()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Entries | View, "GET_COUNT") => ("get_Count", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Hashtable | Ordered | Entries | View, "GET_COUNT") => &super::Member { name: "get_Count", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_Count()",
             "int ICollection.get_Count()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (StringCollection, "GET_COUNT") => ("get_Count", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (StringCollection, "GET_COUNT") => &super::Member { name: "get_Count", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_Count()",
             "int ICollection[string].get_Count()",
             "int ICollection.get_Count()",
             "int IReadOnlyCollection[string].get_Count()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "GET_CURRENT") => ("get_Current", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C],[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "GET_CURRENT") => &super::Member { name: "get_Current", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_Current()",
             "System.Object IEnumerator.get_Current()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (RuneCursor, "GET_CURRENT") => ("get_Current", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (RuneCursor, "GET_CURRENT") => &super::Member { name: "get_Current", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Text.Rune get_Current()",
             "System.Text.Rune IEnumerator[Rune].get_Current()",
             "System.Object IEnumerator.get_Current()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]"),
-        (CharCursor, "GET_CURRENT") => ("get_Current", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Text.Rune@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]" },
+        (CharCursor, "GET_CURRENT") => &super::Member { name: "get_Current", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "char get_Current()",
             "System.Object IEnumerator.get_Current()",
             "char IEnumerator[char].get_Current()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Char@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Char@C]]@C]]@P]]@P]]"),
-        (StringCursor, "GET_CURRENT") => ("get_Current", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Char@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Char@C]]@C]]@P]]@P]]" },
+        (StringCursor, "GET_CURRENT") => &super::Member { name: "get_Current", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string get_Current()",
             "string IEnumerator[string].get_Current()",
             "System.Object IEnumerator.get_Current()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]"),
-        (HashCursor | OrderedCursor, "GET_ENTRY") => ("get_Entry", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]@P]]" },
+        (HashCursor | OrderedCursor, "GET_ENTRY") => &super::Member { name: "get_Entry", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.DictionaryEntry get_Entry()",
             "System.Collections.DictionaryEntry IDictionaryEnumerator.get_Entry()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.DictionaryEntry@C]]@C],[System.Func`1[[System.Collections.DictionaryEntry@C]]@C]]@P]]"),
-        (Ordered, "GET_ISFIXEDSIZE") => ("get_IsFixedSize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.DictionaryEntry@C]]@C],[System.Func`1[[System.Collections.DictionaryEntry@C]]@C]]@P]]" },
+        (Ordered, "GET_ISFIXEDSIZE") => &super::Member { name: "get_IsFixedSize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool IDictionary.get_IsFixedSize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (OrderedView | StringCollection, "GET_ISFIXEDSIZE") => ("get_IsFixedSize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (OrderedView | StringCollection, "GET_ISFIXEDSIZE") => &super::Member { name: "get_IsFixedSize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool IList.get_IsFixedSize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable, "GET_ISFIXEDSIZE") => ("get_IsFixedSize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable, "GET_ISFIXEDSIZE") => &super::Member { name: "get_IsFixedSize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsFixedSize()",
             "bool IDictionary.get_IsFixedSize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Array | Entries, "GET_ISFIXEDSIZE") => ("get_IsFixedSize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Array | Entries, "GET_ISFIXEDSIZE") => &super::Member { name: "get_IsFixedSize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsFixedSize()",
             "bool IList.get_IsFixedSize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Property, "GET_ISGETTABLE") => ("get_IsGettable", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Property, "GET_ISGETTABLE") => &super::Member { name: "get_IsGettable", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsGettable()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Method | Property, "GET_ISINSTANCE") => ("get_IsInstance", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Method | Property, "GET_ISINSTANCE") => &super::Member { name: "get_IsInstance", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsInstance()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (StringCollection, "GET_ISREADONLY") => ("get_IsReadOnly", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (StringCollection, "GET_ISREADONLY") => &super::Member { name: "get_IsReadOnly", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool ICollection[string].get_IsReadOnly()",
             "bool IList.get_IsReadOnly()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (OrderedView, "GET_ISREADONLY") => ("get_IsReadOnly", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (OrderedView, "GET_ISREADONLY") => &super::Member { name: "get_IsReadOnly", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool IList.get_IsReadOnly()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "GET_ISREADONLY") => ("get_IsReadOnly", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "GET_ISREADONLY") => &super::Member { name: "get_IsReadOnly", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsReadOnly()",
             "bool IDictionary.get_IsReadOnly()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Array | Entries, "GET_ISREADONLY") => ("get_IsReadOnly", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Array | Entries, "GET_ISREADONLY") => &super::Member { name: "get_IsReadOnly", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsReadOnly()",
             "bool IList.get_IsReadOnly()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Property, "GET_ISSETTABLE") => ("get_IsSettable", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Property, "GET_ISSETTABLE") => &super::Member { name: "get_IsSettable", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsSettable()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Ordered | OrderedView | StringCollection, "GET_ISSYNCHRONIZED") => ("get_IsSynchronized", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Ordered | OrderedView | StringCollection, "GET_ISSYNCHRONIZED") => &super::Member { name: "get_IsSynchronized", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool ICollection.get_IsSynchronized()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Hashtable | Array | Entries | View, "GET_ISSYNCHRONIZED") => ("get_IsSynchronized", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Hashtable | Array | Entries | View, "GET_ISSYNCHRONIZED") => &super::Member { name: "get_IsSynchronized", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool get_IsSynchronized()",
             "bool ICollection.get_IsSynchronized()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (Array | OrderedView, "GET_ITEM") => ("get_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (Array | OrderedView, "GET_ITEM") => &super::Member { name: "get_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object IList.get_Item(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]"),
-        (Hashtable, "GET_ITEM") => ("get_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]" },
+        (Hashtable, "GET_ITEM") => &super::Member { name: "get_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object get_Item(System.Object key)",
             "System.Object IDictionary.get_Item(System.Object key)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C]]@P]]"),
-        (Entries, "GET_ITEM") => ("get_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C]]@P]]" },
+        (Entries, "GET_ITEM") => &super::Member { name: "get_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object get_Item(int index)",
             "System.Object IList.get_Item(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]"),
-        (Ordered, "GET_ITEM") => ("get_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C]]@P]]" },
+        (Ordered, "GET_ITEM") => &super::Member { name: "get_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object get_Item(int index)",
             "System.Object get_Item(System.Object key)",
             "System.Object IOrderedDictionary.get_Item(int index)",
             "System.Object IDictionary.get_Item(System.Object key)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C]]@P]]"),
-        (StringCollection, "GET_ITEM") => ("get_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Object@C],[System.Object@C]]@C]]@P]]" },
+        (StringCollection, "GET_ITEM") => &super::Member { name: "get_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "string get_Item(int index)",
             "string IList[string].get_Item(int index)",
             "System.Object IList.get_Item(int index)",
             "string IReadOnlyList[string].get_Item(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C]]@P]]"),
-        (Entry, "GET_KEY") => ("get_Key", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.Object@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C]]@P]]" },
+        (Entry, "GET_KEY") => &super::Member { name: "get_Key", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_Key()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (HashCursor | OrderedCursor, "GET_KEY") => ("get_Key", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (HashCursor | OrderedCursor, "GET_KEY") => &super::Member { name: "get_Key", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_Key()",
             "System.Object IDictionaryEnumerator.get_Key()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "GET_KEYS") => ("get_Keys", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "GET_KEYS") => &super::Member { name: "get_Keys", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.ICollection get_Keys()",
             "System.Collections.ICollection IDictionary.get_Keys()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.ICollection@C]]@C],[System.Func`1[[System.Collections.ICollection@C]]@C]]@P]]"),
-        (String | Array, "GET_LENGTH") => ("get_Length", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.ICollection@C]]@C],[System.Func`1[[System.Collections.ICollection@C]]@C]]@P]]" },
+        (String | Array, "GET_LENGTH") => &super::Member { name: "get_Length", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_Length()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Array, "GET_LONGLENGTH") => ("get_LongLength", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Array, "GET_LONGLENGTH") => &super::Member { name: "get_LongLength", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "long get_LongLength()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int64@C]]@C]]@P]]"),
-        (Serialization, "GET_MEMBERCOUNT") => ("get_MemberCount", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int64@C]]@C]]@P]]" },
+        (Serialization, "GET_MEMBERCOUNT") => &super::Member { name: "get_MemberCount", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_MemberCount()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Method | Property, "GET_MEMBERTYPE") => ("get_MemberType", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Method | Property, "GET_MEMBERTYPE") => &super::Member { name: "get_MemberType", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Management.Automation.PSMemberTypes get_MemberType()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSMemberTypes@P]]@C]]@P]]"),
-        (Method | Property, "GET_NAME") => ("get_Name", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSMemberTypes@P]]@C]]@P]]" },
+        (Method | Property, "GET_NAME") => &super::Member { name: "get_Name", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string get_Name()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (Serialization, "GET_OBJECTTYPE") => ("get_ObjectType", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (Serialization, "GET_OBJECTTYPE") => &super::Member { name: "get_ObjectType", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "type get_ObjectType()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]"),
-        (Method | Property, "GET_OVERLOADDEFINITIONS") => ("get_OverloadDefinitions", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Type@C]]@C]]@P]]" },
+        (Method | Property, "GET_OVERLOADDEFINITIONS") => &super::Member { name: "get_OverloadDefinitions", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.ObjectModel.Collection[string] get_OverloadDefinitions()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.ObjectModel.Collection`1[[System.String@C]]@C]]@C]]@P]]"),
-        (Array, "GET_RANK") => ("get_Rank", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Collections.ObjectModel.Collection`1[[System.String@C]]@C]]@C]]@P]]" },
+        (Array, "GET_RANK") => &super::Member { name: "get_Rank", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "int get_Rank()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]"),
-        (Decimal, "GET_SCALE") => ("get_Scale", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Int32@C]]@C]]@P]]" },
+        (Decimal, "GET_SCALE") => &super::Member { name: "get_Scale", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "byte get_Scale()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Byte@C]]@C]]@P]]"),
-        (Ordered | OrderedView | StringCollection, "GET_SYNCROOT") => ("get_SyncRoot", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Byte@C]]@C]]@P]]" },
+        (Ordered | OrderedView | StringCollection, "GET_SYNCROOT") => &super::Member { name: "get_SyncRoot", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object ICollection.get_SyncRoot()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (Hashtable | Array | Entries | View, "GET_SYNCROOT") => ("get_SyncRoot", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (Hashtable | Array | Entries | View, "GET_SYNCROOT") => &super::Member { name: "get_SyncRoot", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_SyncRoot()",
             "System.Object ICollection.get_SyncRoot()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (Method | Property, "GET_TYPENAMEOFVALUE") => ("get_TypeNameOfValue", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (Method | Property, "GET_TYPENAMEOFVALUE") => &super::Member { name: "get_TypeNameOfValue", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string get_TypeNameOfValue()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (Entry | Method | Property | Reference, "GET_VALUE") => ("get_Value", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (Entry | Method | Property | Reference, "GET_VALUE") => &super::Member { name: "get_Value", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_Value()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (HashCursor | OrderedCursor, "GET_VALUE") => ("get_Value", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (HashCursor | OrderedCursor, "GET_VALUE") => &super::Member { name: "get_Value", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Object get_Value()",
             "System.Object IDictionaryEnumerator.get_Value()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]"),
-        (Hashtable | Ordered, "GET_VALUES") => ("get_Values", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object@C]]@C],[System.Func`1[[System.Object@C]]@C]]@P]]" },
+        (Hashtable | Ordered, "GET_VALUES") => &super::Member { name: "get_Values", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "System.Collections.ICollection get_Values()",
             "System.Collections.ICollection IDictionary.get_Values()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.ICollection@C]]@C],[System.Func`1[[System.Collections.ICollection@C]]@C]]@P]]"),
-        (MemberType, "HASFLAG") => ("HasFlag", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Collections.ICollection@C]]@C],[System.Func`1[[System.Collections.ICollection@C]]@C]]@P]]" },
+        (MemberType, "HASFLAG") => &super::Member { name: "HasFlag", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool HasFlag(System.Enum flag)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Enum@C],[System.Boolean@C]]@C]]@P]]"),
-        (Array | OrderedView, "INDEXOF") => ("IndexOf", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Enum@C],[System.Boolean@C]]@C]]@P]]" },
+        (Array | OrderedView, "INDEXOF") => &super::Member { name: "IndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int IList.IndexOf(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]"),
-        (Entries, "INDEXOF") => ("IndexOf", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]" },
+        (Entries, "INDEXOF") => &super::Member { name: "IndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "int IndexOf(System.Object value)",
             "int IndexOf(System.Object value, int startIndex)",
             "int IndexOf(System.Object value, int startIndex, int count)",
             "int IList.IndexOf(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`3[[System.Object@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]"),
-        (String, "INDEXOF") => ("IndexOf", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Func`3[[System.Object@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]" },
+        (String, "INDEXOF") => &super::Member { name: "IndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3), super::Arity::Exact(4)], signatures: &[
             "int IndexOf(char value)",
             "int IndexOf(char value, int startIndex)",
             "int IndexOf(char value, System.StringComparison comparisonType)",
@@ -748,74 +749,74 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "int IndexOf(System.Text.Rune value, System.StringComparison comparisonType)",
             "int IndexOf(System.Text.Rune value, int startIndex, System.StringComparison comparisonType)",
             "int IndexOf(System.Text.Rune value, int startIndex, int count, System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`16[[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.String@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Int32@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C]]@P]]@P]]@P]]"),
-        (StringCollection, "INDEXOF") => ("IndexOf", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`16[[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.String@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Int32@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C]]@P]]@P]]@P]]" },
+        (StringCollection, "INDEXOF") => &super::Member { name: "IndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int IndexOf(string item)",
             "int IList[string].IndexOf(string item)",
             "int IList.IndexOf(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (String, "INDEXOFANY") => ("IndexOfAny", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`2[[System.Object@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (String, "INDEXOFANY") => &super::Member { name: "IndexOfAny", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "int IndexOfAny(char[] anyOf)",
             "int IndexOfAny(char[] anyOf, int startIndex)",
             "int IndexOfAny(char[] anyOf, int startIndex, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Array, "INITIALIZE") => ("Initialize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Array, "INITIALIZE") => &super::Member { name: "Initialize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Initialize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "INSERT") => ("Insert", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "INSERT") => &super::Member { name: "Insert", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "string Insert(int startIndex, string value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.String@C],[System.String@C]]@C]]@P]]"),
-        (Array | OrderedView, "INSERT") => ("Insert", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.String@C],[System.String@C]]@C]]@P]]" },
+        (Array | OrderedView, "INSERT") => &super::Member { name: "Insert", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void IList.Insert(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Ordered, "INSERT") => ("Insert", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Ordered, "INSERT") => &super::Member { name: "Insert", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(3)], signatures: &[
             "void Insert(int index, System.Object key, System.Object value)",
             "void IOrderedDictionary.Insert(int index, System.Object key, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Int32@C],[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Int32@C],[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "INSERT") => ("Insert", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Int32@C],[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Int32@C],[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "INSERT") => &super::Member { name: "Insert", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void Insert(int index, System.Object value)",
             "void IList.Insert(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (StringCollection, "INSERT") => ("Insert", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (StringCollection, "INSERT") => &super::Member { name: "Insert", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void Insert(int index, string item)",
             "void IList[string].Insert(int index, string item)",
             "void IList.Insert(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (Entries, "INSERTRANGE") => ("InsertRange", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (Entries, "INSERTRANGE") => &super::Member { name: "InsertRange", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void InsertRange(int index, System.Collections.ICollection c)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Method | Property, "INVOKE") => ("Invoke", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Method | Property, "INVOKE") => &super::Member { name: "Invoke", kind: super::MemberKind::Method, arities: &[super::Arity::AtLeast(0)], signatures: &[
             "System.Object Invoke(Params System.Object[] arguments)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object[]@C],[System.Object@C]]@C]]@P]]"),
-        (Property, "INVOKESET") => ("InvokeSet", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object[]@C],[System.Object@C]]@C]]@P]]" },
+        (Property, "INVOKESET") => &super::Member { name: "InvokeSet", kind: super::MemberKind::Method, arities: &[super::Arity::AtLeast(1)], signatures: &[
             "void InvokeSet(System.Object valueToSet, Params System.Object[] arguments)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Object@C],[System.Object[]@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "ISNORMALIZED") => ("IsNormalized", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Object@C],[System.Object[]@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "ISNORMALIZED") => &super::Member { name: "IsNormalized", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "bool IsNormalized()",
             "bool IsNormalized(System.Text.NormalizationForm normalizationForm)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`2[[System.Text.NormalizationForm@C],[System.Boolean@C]]@C]]@P]]"),
-        (Array | OrderedView, "ITEM") => ("Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`2[[System.Text.NormalizationForm@C],[System.Boolean@C]]@C]]@P]]" },
+        (Array | OrderedView, "ITEM") => &super::Member { name: "Item", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object IList.Item(int index) {get;set;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (Hashtable, "ITEM") => ("Item", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (Hashtable, "ITEM") => &super::Member { name: "Item", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object Item(System.Object key) {get;set;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (Entries, "ITEM") => ("Item", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (Entries, "ITEM") => &super::Member { name: "Item", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object Item(int index) {get;set;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (Ordered, "ITEM") => ("Item", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (Ordered, "ITEM") => &super::Member { name: "Item", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "System.Object Item(int index) {get;set;}",
             "System.Object Item(System.Object key) {get;set;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (StringCollection, "ITEM") => ("Item", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (StringCollection, "ITEM") => &super::Member { name: "Item", kind: super::MemberKind::ParameterizedProperty, arities: &[super::Arity::Exact(1)], signatures: &[
             "string Item(int index) {get;set;}",
-        ], "System.Management.Automation.PSParameterizedProperty"),
-        (Entries, "LASTINDEXOF") => ("LastIndexOf", &[
+        ], full_type: "System.Management.Automation.PSParameterizedProperty" },
+        (Entries, "LASTINDEXOF") => &super::Member { name: "LastIndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "int LastIndexOf(System.Object value)",
             "int LastIndexOf(System.Object value, int startIndex)",
             "int LastIndexOf(System.Object value, int startIndex, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (String, "LASTINDEXOF") => ("LastIndexOf", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (String, "LASTINDEXOF") => &super::Member { name: "LastIndexOf", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3), super::Arity::Exact(4)], signatures: &[
             "int LastIndexOf(char value)",
             "int LastIndexOf(char value, int startIndex)",
             "int LastIndexOf(char value, int startIndex, int count)",
@@ -834,103 +835,103 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "int LastIndexOf(System.Text.Rune value, System.StringComparison comparisonType)",
             "int LastIndexOf(System.Text.Rune value, int startIndex, System.StringComparison comparisonType)",
             "int LastIndexOf(System.Text.Rune value, int startIndex, int count, System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`16[[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.String@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Int32@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C]]@P]]@P]]@P]]"),
-        (String, "LASTINDEXOFANY") => ("LastIndexOfAny", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`16[[System.Func`2[[System.Char@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Char@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.String@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`4[[System.String@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.String@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Int32@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C],[System.Func`5[[System.Text.Rune@C],[System.Int32@C],[System.Int32@C],[System.StringComparison@C],[System.Int32@C]]@C]]@P]]@P]]@P]]" },
+        (String, "LASTINDEXOFANY") => &super::Member { name: "LastIndexOfAny", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "int LastIndexOfAny(char[] anyOf)",
             "int LastIndexOfAny(char[] anyOf, int startIndex)",
             "int LastIndexOfAny(char[] anyOf, int startIndex, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor, "MOVENEXT") => ("MoveNext", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.Int32@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor, "MOVENEXT") => &super::Member { name: "MoveNext", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "bool MoveNext()",
             "bool IEnumerator.MoveNext()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]"),
-        (String, "NORMALIZE") => ("Normalize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Boolean@C]]@C],[System.Func`1[[System.Boolean@C]]@C]]@P]]" },
+        (String, "NORMALIZE") => &super::Member { name: "Normalize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "string Normalize()",
             "string Normalize(System.Text.NormalizationForm normalizationForm)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Text.NormalizationForm@C],[System.String@C]]@C]]@P]]"),
-        (Decimal | Ordered, "ONDESERIALIZATION") => ("OnDeserialization", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Text.NormalizationForm@C],[System.String@C]]@C]]@P]]" },
+        (Decimal | Ordered, "ONDESERIALIZATION") => &super::Member { name: "OnDeserialization", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void IDeserializationCallback.OnDeserialization(System.Object sender)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Hashtable, "ONDESERIALIZATION") => ("OnDeserialization", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Hashtable, "ONDESERIALIZATION") => &super::Member { name: "OnDeserialization", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void OnDeserialization(System.Object sender)",
             "void IDeserializationCallback.OnDeserialization(System.Object sender)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "PADLEFT") => ("PadLeft", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "PADLEFT") => &super::Member { name: "PadLeft", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string PadLeft(int totalWidth)",
             "string PadLeft(int totalWidth, char paddingChar)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Char@C],[System.String@C]]@C]]@P]]"),
-        (String, "PADRIGHT") => ("PadRight", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Char@C],[System.String@C]]@C]]@P]]" },
+        (String, "PADRIGHT") => &super::Member { name: "PadRight", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string PadRight(int totalWidth)",
             "string PadRight(int totalWidth, char paddingChar)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Char@C],[System.String@C]]@C]]@P]]"),
-        (StringCollection, "REMOVE") => ("Remove", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Char@C],[System.String@C]]@C]]@P]]" },
+        (StringCollection, "REMOVE") => &super::Member { name: "Remove", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool Remove(string item)",
             "bool ICollection[string].Remove(string item)",
             "void IList.Remove(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (String, "REMOVE") => ("Remove", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (String, "REMOVE") => &super::Member { name: "Remove", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2), super::Arity::Exact(1)], signatures: &[
             "string Remove(int startIndex, int count)",
             "string Remove(int startIndex)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C]]@P]]"),
-        (Array | OrderedView, "REMOVE") => ("Remove", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.String@C]]@C],[System.Func`2[[System.Int32@C],[System.String@C]]@C]]@P]]" },
+        (Array | OrderedView, "REMOVE") => &super::Member { name: "Remove", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void IList.Remove(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Hashtable | Ordered, "REMOVE") => ("Remove", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Hashtable | Ordered, "REMOVE") => &super::Member { name: "Remove", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void Remove(System.Object key)",
             "void IDictionary.Remove(System.Object key)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "REMOVE") => ("Remove", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "REMOVE") => &super::Member { name: "Remove", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void Remove(System.Object obj)",
             "void IList.Remove(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array | OrderedView, "REMOVEAT") => ("RemoveAt", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array | OrderedView, "REMOVEAT") => &super::Member { name: "RemoveAt", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void IList.RemoveAt(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "REMOVEAT") => ("RemoveAt", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "REMOVEAT") => &super::Member { name: "RemoveAt", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void RemoveAt(int index)",
             "void IList.RemoveAt(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (StringCollection, "REMOVEAT") => ("RemoveAt", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (StringCollection, "REMOVEAT") => &super::Member { name: "RemoveAt", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void RemoveAt(int index)",
             "void IList[string].RemoveAt(int index)",
             "void IList.RemoveAt(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (Ordered, "REMOVEAT") => ("RemoveAt", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (Ordered, "REMOVEAT") => &super::Member { name: "RemoveAt", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void RemoveAt(int index)",
             "void IOrderedDictionary.RemoveAt(int index)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "REMOVERANGE") => ("RemoveRange", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "REMOVERANGE") => &super::Member { name: "RemoveRange", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void RemoveRange(int index, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "REPLACE") => ("Replace", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "REPLACE") => &super::Member { name: "Replace", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(4), super::Arity::Exact(3), super::Arity::Exact(2)], signatures: &[
             "string Replace(string oldValue, string newValue, bool ignoreCase, cultureinfo culture)",
             "string Replace(string oldValue, string newValue, System.StringComparison comparisonType)",
             "string Replace(char oldChar, char newChar)",
             "string Replace(string oldValue, string newValue)",
             "string Replace(System.Text.Rune oldRune, System.Text.Rune newRune)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`5[[System.String@C],[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.String@C]]@C],[System.Func`4[[System.String@C],[System.String@C],[System.StringComparison@C],[System.String@C]]@C],[System.Func`3[[System.Char@C],[System.Char@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.String@C],[System.String@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Text.Rune@C],[System.String@C]]@C]]@P]]@P]]"),
-        (String, "REPLACELINEENDINGS") => ("ReplaceLineEndings", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`5[[System.String@C],[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.String@C]]@C],[System.Func`4[[System.String@C],[System.String@C],[System.StringComparison@C],[System.String@C]]@C],[System.Func`3[[System.Char@C],[System.Char@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.String@C],[System.String@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.Text.Rune@C],[System.String@C]]@C]]@P]]@P]]" },
+        (String, "REPLACELINEENDINGS") => &super::Member { name: "ReplaceLineEndings", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "string ReplaceLineEndings()",
             "string ReplaceLineEndings(string replacementText)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C]]@P]]"),
-        (RuneCursor | StringCursor, "RESET") => ("Reset", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C]]@P]]" },
+        (RuneCursor | StringCursor, "RESET") => &super::Member { name: "Reset", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void IEnumerator.Reset()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (CharCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "RESET") => ("Reset", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (CharCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor, "RESET") => &super::Member { name: "Reset", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void Reset()",
             "void IEnumerator.Reset()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "REVERSE") => ("Reverse", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "REVERSE") => &super::Member { name: "Reverse", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(2)], signatures: &[
             "void Reverse()",
             "void Reverse(int index, int count)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array, "SET") => ("Set", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array, "SET") => &super::Member { name: "Set", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void Set(int , System.Object )",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "SETRANGE") => ("SetRange", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "SETRANGE") => &super::Member { name: "SetRange", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void SetRange(int index, System.Collections.ICollection c)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array, "SETVALUE") => ("SetValue", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Collections.ICollection@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array, "SETVALUE") => &super::Member { name: "SetValue", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2), super::Arity::Exact(3), super::Arity::Exact(4), super::Arity::AtLeast(1)], signatures: &[
             "void SetValue(System.Object value, int index)",
             "void SetValue(System.Object value, int index1, int index2)",
             "void SetValue(System.Object value, int index1, int index2, int index3)",
@@ -939,44 +940,44 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "void SetValue(System.Object value, long index1, long index2)",
             "void SetValue(System.Object value, long index1, long index2, long index3)",
             "void SetValue(System.Object value, Params long[] indices)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`3[[System.Object@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int32[]@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Object@C],[System.Int64@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Object@C],[System.Int64@C],[System.Int64@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int64[]@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "SET_CAPACITY") => ("set_Capacity", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`3[[System.Object@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Object@C],[System.Int32@C],[System.Int32@C],[System.Int32@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int32[]@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Object@C],[System.Int64@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`5[[System.Object@C],[System.Int64@C],[System.Int64@C],[System.Int64@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Int64[]@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "SET_CAPACITY") => &super::Member { name: "set_Capacity", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void set_Capacity(int value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Array | OrderedView, "SET_ITEM") => ("set_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Int32@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Array | OrderedView, "SET_ITEM") => &super::Member { name: "set_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void IList.set_Item(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Hashtable, "SET_ITEM") => ("set_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Hashtable, "SET_ITEM") => &super::Member { name: "set_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void set_Item(System.Object key, System.Object value)",
             "void IDictionary.set_Item(System.Object key, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "SET_ITEM") => ("set_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "SET_ITEM") => &super::Member { name: "set_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void set_Item(int index, System.Object value)",
             "void IList.set_Item(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Ordered, "SET_ITEM") => ("set_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Ordered, "SET_ITEM") => &super::Member { name: "set_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void set_Item(int index, System.Object value)",
             "void set_Item(System.Object key, System.Object value)",
             "void IOrderedDictionary.set_Item(int index, System.Object value)",
             "void IDictionary.set_Item(System.Object key, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (StringCollection, "SET_ITEM") => ("set_Item", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Object@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (StringCollection, "SET_ITEM") => &super::Member { name: "set_Item", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "void set_Item(int index, string value)",
             "void IList[string].set_Item(int index, string value)",
             "void IList.set_Item(int index, System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (Entry, "SET_KEY") => ("set_Key", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Int32@C],[System.String@C],[System.Management.Automation.VOID@P]]@C],[System.Func`3[[System.Int32@C],[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (Entry, "SET_KEY") => &super::Member { name: "set_Key", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void set_Key(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entry | Method | Property | Reference, "SET_VALUE") => ("set_Value", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entry | Method | Property | Reference, "SET_VALUE") => &super::Member { name: "set_Value", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "void set_Value(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (Entries, "SORT") => ("Sort", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Object@C],[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (Entries, "SORT") => &super::Member { name: "Sort", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::Exact(3)], signatures: &[
             "void Sort()",
             "void Sort(System.Collections.IComparer comparer)",
             "void Sort(int index, int count, System.Collections.IComparer comparer)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Collections.IComparer@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Int32@C],[System.Int32@C],[System.Collections.IComparer@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]"),
-        (String, "SPLIT") => ("Split", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Management.Automation.VOID@P]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Collections.IComparer@C],[System.Management.Automation.VOID@P]]@C],[System.Func`4[[System.Int32@C],[System.Int32@C],[System.Collections.IComparer@C],[System.Management.Automation.VOID@P]]@C]]@P]]@P]]" },
+        (String, "SPLIT") => &super::Member { name: "Split", kind: super::MemberKind::Method, arities: &[super::Arity::Between(1, 2), super::Arity::Between(2, 3), super::Arity::AtLeast(0), super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "string[] Split(char separator, System.StringSplitOptions options = System.StringSplitOptions.None)",
             "string[] Split(char separator, int count, System.StringSplitOptions options = System.StringSplitOptions.None)",
             "string[] Split(System.Text.Rune separator, System.StringSplitOptions options = System.StringSplitOptions.None)",
@@ -990,8 +991,8 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "string[] Split(string separator, int count, System.StringSplitOptions options = System.StringSplitOptions.None)",
             "string[] Split(string[] separator, System.StringSplitOptions options)",
             "string[] Split(string[] separator, int count, System.StringSplitOptions options)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`3[[System.Char@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`2[[System.Char[]@C],[System.String[]@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String[]@C]]@C],[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.Char[]@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`3[[System.String@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.String@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.String[]@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C]]@P]]@P]]@P]]@P]]"),
-        (String, "STARTSWITH") => ("StartsWith", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`8[[System.Func`3[[System.Char@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Char@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Text.Rune@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`2[[System.Char[]@C],[System.String[]@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String[]@C]]@C],[System.Func`3[[System.Char[]@C],[System.Int32@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`3[[System.Char[]@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.Char[]@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`3[[System.String@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`4[[System.String@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String[]@C],[System.StringSplitOptions@C],[System.String[]@C]]@C],[System.Func`4[[System.String[]@C],[System.Int32@C],[System.StringSplitOptions@C],[System.String[]@C]]@C]]@P]]@P]]@P]]@P]]" },
+        (String, "STARTSWITH") => &super::Member { name: "StartsWith", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2), super::Arity::Exact(3)], signatures: &[
             "bool StartsWith(string value)",
             "bool StartsWith(string value, System.StringComparison comparisonType)",
             "bool StartsWith(string value, bool ignoreCase, cultureinfo culture)",
@@ -999,414 +1000,414 @@ pub(super) fn lookup(receiver: Receiver, key: &str) -> Option<(&'static str, &'s
             "bool StartsWith(char value, System.StringComparison comparisonType)",
             "bool StartsWith(System.Text.Rune value)",
             "bool StartsWith(System.Text.Rune value, System.StringComparison comparisonType)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`4[[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]"),
-        (String, "SUBSTRING") => ("Substring", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.String@C],[System.Boolean@C]]@C],[System.Func`3[[System.String@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`4[[System.String@C],[System.Boolean@C],[System.Globalization.CultureInfo@C],[System.Boolean@C]]@C],[System.Management.Automation.MethodGroup`4[[System.Func`2[[System.Char@C],[System.Boolean@C]]@C],[System.Func`3[[System.Char@C],[System.StringComparison@C],[System.Boolean@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.Boolean@C]]@C],[System.Func`3[[System.Text.Rune@C],[System.StringComparison@C],[System.Boolean@C]]@C]]@P]]@P]]" },
+        (String, "SUBSTRING") => &super::Member { name: "Substring", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string Substring(int startIndex)",
             "string Substring(int startIndex, int length)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.String@C]]@C]]@P]]"),
-        (Entries, "TOARRAY") => ("ToArray", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Int32@C],[System.String@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.String@C]]@C]]@P]]" },
+        (Entries, "TOARRAY") => &super::Member { name: "ToArray", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "System.Object[] ToArray()",
             "array ToArray(type type)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object[]@C]]@C],[System.Func`2[[System.Type@C],[System.Array@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOBOOLEAN") => ("ToBoolean", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Object[]@C]]@C],[System.Func`2[[System.Type@C],[System.Array@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOBOOLEAN") => &super::Member { name: "ToBoolean", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool IConvertible.ToBoolean(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOBYTE") => ("ToByte", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOBYTE") => &super::Member { name: "ToByte", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "byte IConvertible.ToByte(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Byte@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOCHAR") => ("ToChar", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Byte@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOCHAR") => &super::Member { name: "ToChar", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "char IConvertible.ToChar(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Char@C]]@C]]@P]]"),
-        (String, "TOCHARARRAY") => ("ToCharArray", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Char@C]]@C]]@P]]" },
+        (String, "TOCHARARRAY") => &super::Member { name: "ToCharArray", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(2)], signatures: &[
             "char[] ToCharArray()",
             "char[] ToCharArray(int startIndex, int length)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Char[]@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Char[]@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODATETIME") => ("ToDateTime", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.Char[]@C]]@C],[System.Func`3[[System.Int32@C],[System.Int32@C],[System.Char[]@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODATETIME") => &super::Member { name: "ToDateTime", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "datetime IConvertible.ToDateTime(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.DateTime@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODECIMAL") => ("ToDecimal", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.DateTime@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODECIMAL") => &super::Member { name: "ToDecimal", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "decimal IConvertible.ToDecimal(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Decimal@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODOUBLE") => ("ToDouble", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Decimal@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TODOUBLE") => &super::Member { name: "ToDouble", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "double IConvertible.ToDouble(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Double@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT16") => ("ToInt16", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Double@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT16") => &super::Member { name: "ToInt16", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "short IConvertible.ToInt16(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int16@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT32") => ("ToInt32", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int16@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT32") => &super::Member { name: "ToInt32", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "int IConvertible.ToInt32(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int32@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT64") => ("ToInt64", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int32@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOINT64") => &super::Member { name: "ToInt64", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "long IConvertible.ToInt64(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int64@C]]@C]]@P]]"),
-        (String, "TOLOWER") => ("ToLower", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Int64@C]]@C]]@P]]" },
+        (String, "TOLOWER") => &super::Member { name: "ToLower", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "string ToLower()",
             "string ToLower(cultureinfo culture)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Globalization.CultureInfo@C],[System.String@C]]@C]]@P]]"),
-        (String, "TOLOWERINVARIANT") => ("ToLowerInvariant", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Globalization.CultureInfo@C],[System.String@C]]@C]]@P]]" },
+        (String, "TOLOWERINVARIANT") => &super::Member { name: "ToLowerInvariant", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string ToLowerInvariant()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (String, "TOLOWERORDINAL") => ("ToLowerOrdinal", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (String, "TOLOWERORDINAL") => &super::Member { name: "ToLowerOrdinal", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string ToLowerOrdinal()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSBYTE") => ("ToSByte", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSBYTE") => &super::Member { name: "ToSByte", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "sbyte IConvertible.ToSByte(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.SByte@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSINGLE") => ("ToSingle", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.SByte@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOSINGLE") => &super::Member { name: "ToSingle", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "float IConvertible.ToSingle(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Single@C]]@C]]@P]]"),
-        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | Culture | Comparer | Context | NullString, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.Single@C]]@C]]@P]]" },
+        (Hashtable | Ordered | Array | Entry | Entries | View | OrderedView | Type | StringCollection | Method | Property | CharCursor | RuneCursor | ArrayCursor | HashCursor | OrderedCursor | ListCursor | RangeCursor | StringCursor | Reference | Serialization | Culture | Comparer | Context | NullString, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string ToString()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (Rune, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (Rune, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(2)], signatures: &[
             "string ToString()",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]"),
-        (String | Boolean, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]" },
+        (String | Boolean, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "string ToString()",
             "string ToString(System.IFormatProvider provider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]"),
-        (Char, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]" },
+        (Char, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string ToString()",
             "string ToString(System.IFormatProvider provider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]"),
-        (Int16 | UInt16 | UInt32 | Int64 | UInt64 | Single, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]" },
+        (Int16 | UInt16 | UInt32 | Int64 | UInt64 | Single, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string ToString()",
             "string ToString(System.IFormatProvider provider)",
             "string ToString(string format)",
             "string ToString(string format, System.IFormatProvider provider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]"),
-        (Byte | SByte | Int32 | Double, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]" },
+        (Byte | SByte | Int32 | Double, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string ToString()",
             "string ToString(string format)",
             "string ToString(System.IFormatProvider provider)",
             "string ToString(string format, System.IFormatProvider provider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]"),
-        (Decimal | MemberType | TypeCode | DateTime | Comparison | Options | Normalization, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]" },
+        (Decimal | MemberType | TypeCode | DateTime | Comparison | Options | Normalization, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "string ToString()",
             "string ToString(string format)",
             "string ToString(System.IFormatProvider provider)",
             "string ToString(string format, System.IFormatProvider provider)",
             "string IFormattable.ToString(string format, System.IFormatProvider formatProvider)",
             "string IConvertible.ToString(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]"),
-        (Converter, "TOSTRING") => ("ToString", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.String@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.String@C],[System.IFormatProvider@C],[System.String@C]]@C],[System.Func`2[[System.IFormatProvider@C],[System.String@C]]@C]]@P]]@P]]@P]]" },
+        (Converter, "TOSTRING") => &super::Member { name: "ToString", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(0)], signatures: &[
             "string ToString(System.Object value)",
             "string ToString()",
             "string IFormatterConverter.ToString(System.Object value)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Object@C],[System.String@C]]@C]]@P]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOTYPE") => ("ToType", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Object@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Object@C],[System.String@C]]@C]]@P]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOTYPE") => &super::Member { name: "ToType", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "System.Object IConvertible.ToType(type conversionType, System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Type@C],[System.IFormatProvider@C],[System.Object@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT16") => ("ToUInt16", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Type@C],[System.IFormatProvider@C],[System.Object@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT16") => &super::Member { name: "ToUInt16", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "ushort IConvertible.ToUInt16(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt16@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT32") => ("ToUInt32", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt16@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT32") => &super::Member { name: "ToUInt32", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "uint IConvertible.ToUInt32(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt32@C]]@C]]@P]]"),
-        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT64") => ("ToUInt64", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt32@C]]@C]]@P]]" },
+        (String | Boolean | Char | Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal | MemberType, "TOUINT64") => &super::Member { name: "ToUInt64", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "ulong IConvertible.ToUInt64(System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt64@C]]@C]]@P]]"),
-        (String, "TOUPPER") => ("ToUpper", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.IFormatProvider@C],[System.UInt64@C]]@C]]@P]]" },
+        (String, "TOUPPER") => &super::Member { name: "ToUpper", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1)], signatures: &[
             "string ToUpper()",
             "string ToUpper(cultureinfo culture)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Globalization.CultureInfo@C],[System.String@C]]@C]]@P]]"),
-        (String, "TOUPPERINVARIANT") => ("ToUpperInvariant", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Globalization.CultureInfo@C],[System.String@C]]@C]]@P]]" },
+        (String, "TOUPPERINVARIANT") => &super::Member { name: "ToUpperInvariant", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string ToUpperInvariant()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (String, "TOUPPERORDINAL") => ("ToUpperOrdinal", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (String, "TOUPPERORDINAL") => &super::Member { name: "ToUpperOrdinal", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "string ToUpperOrdinal()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]"),
-        (String, "TRIM") => ("Trim", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.String@C]]@C]]@P]]" },
+        (String, "TRIM") => &super::Member { name: "Trim", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::AtLeast(0)], signatures: &[
             "string Trim()",
             "string Trim(char trimChar)",
             "string Trim(System.Text.Rune trimRune)",
             "string Trim(Params char[] trimChars)",
             "string Trim(System.ReadOnlySpan[char] trimChars)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]"),
-        (String, "TRIMEND") => ("TrimEnd", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]" },
+        (String, "TRIMEND") => &super::Member { name: "TrimEnd", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::AtLeast(0)], signatures: &[
             "string TrimEnd()",
             "string TrimEnd(char trimChar)",
             "string TrimEnd(System.Text.Rune trimRune)",
             "string TrimEnd(Params char[] trimChars)",
             "string TrimEnd(System.ReadOnlySpan[char] trimChars)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]"),
-        (String, "TRIMSTART") => ("TrimStart", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]" },
+        (String, "TRIMSTART") => &super::Member { name: "TrimStart", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0), super::Arity::Exact(1), super::Arity::AtLeast(0)], signatures: &[
             "string TrimStart()",
             "string TrimStart(char trimChar)",
             "string TrimStart(System.Text.Rune trimRune)",
             "string TrimStart(Params char[] trimChars)",
             "string TrimStart(System.ReadOnlySpan[char] trimChars)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]"),
-        (Entries, "TRIMTOSIZE") => ("TrimToSize", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`1[[System.String@C]]@C],[System.Func`2[[System.Char@C],[System.String@C]]@C],[System.Func`2[[System.Text.Rune@C],[System.String@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Char[]@C],[System.String@C]]@C],[System.Func`2[[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.String@C]]@C]]@P]]@P]]" },
+        (Entries, "TRIMTOSIZE") => &super::Member { name: "TrimToSize", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(0)], signatures: &[
             "void TrimToSize()",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]"),
-        (String, "TRYCOPYTO") => ("TryCopyTo", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.VOID@P]]@C]]@P]]" },
+        (String, "TRYCOPYTO") => &super::Member { name: "TryCopyTo", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1)], signatures: &[
             "bool TryCopyTo(System.Span[char] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Span`1[[System.Char@C]]@C],[System.Boolean@C]]@C]]@P]]"),
-        (MemberType, "TRYFORMAT") => ("TryFormat", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`2[[System.Span`1[[System.Char@C]]@C],[System.Boolean@C]]@C]]@P]]" },
+        (MemberType, "TRYFORMAT") => &super::Member { name: "TryFormat", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(4)], signatures: &[
             "bool ISpanFormattable.TryFormat(System.Span[char] destination, [ref] int charsWritten, System.ReadOnlySpan[char] format, System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]"),
-        (Char, "TRYFORMAT") => ("TryFormat", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]" },
+        (Char, "TRYFORMAT") => &super::Member { name: "TryFormat", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(4)], signatures: &[
             "bool ISpanFormattable.TryFormat(System.Span[char] destination, [ref] int charsWritten, System.ReadOnlySpan[char] format, System.IFormatProvider provider)",
             "bool IUtf8SpanFormattable.TryFormat(System.Span[byte] utf8Destination, [ref] int bytesWritten, System.ReadOnlySpan[char] format, System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]"),
-        (Boolean, "TRYFORMAT") => ("TryFormat", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]" },
+        (Boolean, "TRYFORMAT") => &super::Member { name: "TryFormat", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool TryFormat(System.Span[char] destination, [ref] int charsWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal, "TRYFORMAT") => ("TryFormat", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Byte | SByte | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Single | Double | Decimal, "TRYFORMAT") => &super::Member { name: "TryFormat", kind: super::MemberKind::Method, arities: &[super::Arity::Between(2, 4), super::Arity::Exact(4)], signatures: &[
             "bool TryFormat(System.Span[char] destination, [ref] int charsWritten, System.ReadOnlySpan[char] format = default, System.IFormatProvider provider = null)",
             "bool TryFormat(System.Span[byte] utf8Destination, [ref] int bytesWritten, System.ReadOnlySpan[char] format = default, System.IFormatProvider provider = null)",
             "bool ISpanFormattable.TryFormat(System.Span[char] destination, [ref] int charsWritten, System.ReadOnlySpan[char] format, System.IFormatProvider provider)",
             "bool IUtf8SpanFormattable.TryFormat(System.Span[byte] utf8Destination, [ref] int bytesWritten, System.ReadOnlySpan[char] format, System.IFormatProvider provider)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]"),
-        (Byte, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`4[[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Char@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C],[System.Func`5[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.ReadOnlySpan`1[[System.Char@C]]@C],[System.IFormatProvider@C],[System.Boolean@C]]@C]]@P]]" },
+        (Byte, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[byte].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Char, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Char, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[char].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int32, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int32, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[int].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int64, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int64, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[long].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (SByte, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (SByte, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[sbyte].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int16, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int16, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[short].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt32, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt32, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[uint].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt64, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt64, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[ulong].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt16, "TRYWRITEBIGENDIAN") => ("TryWriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt16, "TRYWRITEBIGENDIAN") => &super::Member { name: "TryWriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[ushort].TryWriteBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Decimal, "TRYWRITEEXPONENTBIGENDIAN") => ("TryWriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Decimal, "TRYWRITEEXPONENTBIGENDIAN") => &super::Member { name: "TryWriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[decimal].TryWriteExponentBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Double, "TRYWRITEEXPONENTBIGENDIAN") => ("TryWriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Double, "TRYWRITEEXPONENTBIGENDIAN") => &super::Member { name: "TryWriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[double].TryWriteExponentBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Single, "TRYWRITEEXPONENTBIGENDIAN") => ("TryWriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Single, "TRYWRITEEXPONENTBIGENDIAN") => &super::Member { name: "TryWriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[float].TryWriteExponentBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Decimal, "TRYWRITEEXPONENTLITTLEENDIAN") => ("TryWriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Decimal, "TRYWRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "TryWriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[decimal].TryWriteExponentLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Double, "TRYWRITEEXPONENTLITTLEENDIAN") => ("TryWriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Double, "TRYWRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "TryWriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[double].TryWriteExponentLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Single, "TRYWRITEEXPONENTLITTLEENDIAN") => ("TryWriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Single, "TRYWRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "TryWriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[float].TryWriteExponentLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Byte, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Byte, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[byte].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Char, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Char, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[char].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int32, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int32, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[int].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int64, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int64, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[long].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (SByte, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (SByte, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[sbyte].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Int16, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Int16, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[short].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt32, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt32, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[uint].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt64, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt64, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[ulong].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (UInt16, "TRYWRITELITTLEENDIAN") => ("TryWriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (UInt16, "TRYWRITELITTLEENDIAN") => &super::Member { name: "TryWriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IBinaryInteger[ushort].TryWriteLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Decimal, "TRYWRITESIGNIFICANDBIGENDIAN") => ("TryWriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Decimal, "TRYWRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "TryWriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[decimal].TryWriteSignificandBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Double, "TRYWRITESIGNIFICANDBIGENDIAN") => ("TryWriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Double, "TRYWRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "TryWriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[double].TryWriteSignificandBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Single, "TRYWRITESIGNIFICANDBIGENDIAN") => ("TryWriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Single, "TRYWRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "TryWriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[float].TryWriteSignificandBigEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Decimal, "TRYWRITESIGNIFICANDLITTLEENDIAN") => ("TryWriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Decimal, "TRYWRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "TryWriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[decimal].TryWriteSignificandLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Double, "TRYWRITESIGNIFICANDLITTLEENDIAN") => ("TryWriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Double, "TRYWRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "TryWriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[double].TryWriteSignificandLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Single, "TRYWRITESIGNIFICANDLITTLEENDIAN") => ("TryWriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Single, "TRYWRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "TryWriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(2)], signatures: &[
             "bool IFloatingPoint[float].TryWriteSignificandLittleEndian(System.Span[byte] destination, [ref] int bytesWritten)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]"),
-        (Byte, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`3[[System.Span`1[[System.Byte@C]]@C],[System.Management.Automation.PSOutParameter`1[[System.Int32@C]]@P],[System.Boolean@C]]@C]]@P]]" },
+        (Byte, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[byte].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[byte].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[byte].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Char, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Char, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[char].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[char].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[char].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int32, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int32, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[int].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[int].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[int].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int64, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int64, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[long].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[long].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[long].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (SByte, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (SByte, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[sbyte].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[sbyte].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[sbyte].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int16, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int16, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[short].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[short].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[short].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt32, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt32, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[uint].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[uint].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[uint].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt64, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt64, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[ulong].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[ulong].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[ulong].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt16, "WRITEBIGENDIAN") => ("WriteBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt16, "WRITEBIGENDIAN") => &super::Member { name: "WriteBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[ushort].WriteBigEndian(byte[] destination)",
             "int IBinaryInteger[ushort].WriteBigEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[ushort].WriteBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Decimal, "WRITEEXPONENTBIGENDIAN") => ("WriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Decimal, "WRITEEXPONENTBIGENDIAN") => &super::Member { name: "WriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[decimal].WriteExponentBigEndian(byte[] destination)",
             "int IFloatingPoint[decimal].WriteExponentBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[decimal].WriteExponentBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Double, "WRITEEXPONENTBIGENDIAN") => ("WriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Double, "WRITEEXPONENTBIGENDIAN") => &super::Member { name: "WriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[double].WriteExponentBigEndian(byte[] destination)",
             "int IFloatingPoint[double].WriteExponentBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[double].WriteExponentBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Single, "WRITEEXPONENTBIGENDIAN") => ("WriteExponentBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Single, "WRITEEXPONENTBIGENDIAN") => &super::Member { name: "WriteExponentBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[float].WriteExponentBigEndian(byte[] destination)",
             "int IFloatingPoint[float].WriteExponentBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[float].WriteExponentBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Decimal, "WRITEEXPONENTLITTLEENDIAN") => ("WriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Decimal, "WRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "WriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[decimal].WriteExponentLittleEndian(byte[] destination)",
             "int IFloatingPoint[decimal].WriteExponentLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[decimal].WriteExponentLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Double, "WRITEEXPONENTLITTLEENDIAN") => ("WriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Double, "WRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "WriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[double].WriteExponentLittleEndian(byte[] destination)",
             "int IFloatingPoint[double].WriteExponentLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[double].WriteExponentLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Single, "WRITEEXPONENTLITTLEENDIAN") => ("WriteExponentLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Single, "WRITEEXPONENTLITTLEENDIAN") => &super::Member { name: "WriteExponentLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[float].WriteExponentLittleEndian(byte[] destination)",
             "int IFloatingPoint[float].WriteExponentLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[float].WriteExponentLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Byte, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Byte, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[byte].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[byte].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[byte].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Char, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Char, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[char].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[char].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[char].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int32, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int32, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[int].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[int].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[int].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int64, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int64, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[long].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[long].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[long].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (SByte, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (SByte, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[sbyte].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[sbyte].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[sbyte].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Int16, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Int16, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[short].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[short].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[short].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt32, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt32, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[uint].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[uint].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[uint].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt64, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt64, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[ulong].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[ulong].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[ulong].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (UInt16, "WRITELITTLEENDIAN") => ("WriteLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (UInt16, "WRITELITTLEENDIAN") => &super::Member { name: "WriteLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IBinaryInteger[ushort].WriteLittleEndian(byte[] destination)",
             "int IBinaryInteger[ushort].WriteLittleEndian(byte[] destination, int startIndex)",
             "int IBinaryInteger[ushort].WriteLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Decimal, "WRITESIGNIFICANDBIGENDIAN") => ("WriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Decimal, "WRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "WriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[decimal].WriteSignificandBigEndian(byte[] destination)",
             "int IFloatingPoint[decimal].WriteSignificandBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[decimal].WriteSignificandBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Double, "WRITESIGNIFICANDBIGENDIAN") => ("WriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Double, "WRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "WriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[double].WriteSignificandBigEndian(byte[] destination)",
             "int IFloatingPoint[double].WriteSignificandBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[double].WriteSignificandBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Single, "WRITESIGNIFICANDBIGENDIAN") => ("WriteSignificandBigEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Single, "WRITESIGNIFICANDBIGENDIAN") => &super::Member { name: "WriteSignificandBigEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[float].WriteSignificandBigEndian(byte[] destination)",
             "int IFloatingPoint[float].WriteSignificandBigEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[float].WriteSignificandBigEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Decimal, "WRITESIGNIFICANDLITTLEENDIAN") => ("WriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Decimal, "WRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "WriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[decimal].WriteSignificandLittleEndian(byte[] destination)",
             "int IFloatingPoint[decimal].WriteSignificandLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[decimal].WriteSignificandLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Double, "WRITESIGNIFICANDLITTLEENDIAN") => ("WriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Double, "WRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "WriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[double].WriteSignificandLittleEndian(byte[] destination)",
             "int IFloatingPoint[double].WriteSignificandLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[double].WriteSignificandLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
-        (Single, "WRITESIGNIFICANDLITTLEENDIAN") => ("WriteSignificandLittleEndian", &[
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
+        (Single, "WRITESIGNIFICANDLITTLEENDIAN") => &super::Member { name: "WriteSignificandLittleEndian", kind: super::MemberKind::Method, arities: &[super::Arity::Exact(1), super::Arity::Exact(2)], signatures: &[
             "int IFloatingPoint[float].WriteSignificandLittleEndian(byte[] destination)",
             "int IFloatingPoint[float].WriteSignificandLittleEndian(byte[] destination, int startIndex)",
             "int IFloatingPoint[float].WriteSignificandLittleEndian(System.Span[byte] destination)",
-        ], "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]"),
+        ], full_type: "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`2[[System.Func`2[[System.Byte[]@C],[System.Int32@C]]@C],[System.Management.Automation.MethodGroup`2[[System.Func`3[[System.Byte[]@C],[System.Int32@C],[System.Int32@C]]@C],[System.Func`2[[System.Span`1[[System.Byte@C]]@C],[System.Int32@C]]@C]]@P]]@P]]" },
         _ => return None,
     })
 }

@@ -59,7 +59,7 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         Value::Enum("NormalizationForm", 1),
         Value::Comparer("Ordinal"),
         Value::StreamingContext(1),
-        Value::FormatterConverter,
+        Value::Object(frame.formatter_converter()),
         Value::NullString,
     ]);
     let list = frame.list(vec![string("x")]).unwrap();
@@ -155,9 +155,24 @@ fn catalog_invocations_reach_native_handlers() {
     for (i, receiver) in samples(&mut frame).into_iter().enumerate() {
         let kind = receiver_type(&frame, &receiver).unwrap();
         for &key in catalog::NAMES {
-            let Some((name, overloads, _)) = catalog::lookup(kind, key) else {
+            let Some(method) = catalog::lookup(kind, key) else {
                 continue;
             };
+            let name = method.name;
+            assert_eq!(
+                lookup_method(&frame, &receiver, &name.to_ascii_lowercase())
+                    .unwrap()
+                    .name,
+                name
+            );
+            let overloads = method.signatures;
+            for count in (0..=10).chain([usize::MAX]) {
+                assert_eq!(
+                    method.arities.iter().any(|range| range.accepts(count)),
+                    accepts_signature(overloads, count),
+                    "{kind:?}.{name} with {count} arguments"
+                );
+            }
             for &sig in overloads {
                 let (_, params) = sig.split_once('(').unwrap();
                 let (params, _) = params.split_once(')').unwrap();
@@ -313,5 +328,29 @@ fn expected_error(kind: Receiver, name: &str, argc: usize, bound: bool) -> Optio
         }
         (_, "ToDateTime", _) if !matches!(kind, String) => wrapped("InvalidCastException"),
         _ => return None,
+    })
+}
+
+// Keep the independent textual check here so regeneration cannot silently
+// widen a range or drop a default argument. Production uses static metadata.
+fn accepts_signature(overloads: &[&str], count: usize) -> bool {
+    overloads.iter().any(|signature| {
+        let Some((_, parameters)) = signature.split_once('(') else {
+            return false;
+        };
+        let Some((parameters, _)) = parameters.split_once(')') else {
+            return false;
+        };
+        let mut max = 0;
+        for param in parameters.split(", ").filter(|s| !s.is_empty()) {
+            if param.starts_with("Params ") {
+                return count >= max;
+            }
+            if count == max && !param.contains(" = ") {
+                return false;
+            }
+            max += 1;
+        }
+        count <= max
     })
 }

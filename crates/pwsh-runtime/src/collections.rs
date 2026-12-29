@@ -38,13 +38,94 @@ pub(super) fn matches_name(value: &Value, name: &str) -> bool {
     }
 }
 
-/// Compare PowerShell dictionary keys, including live key view lookups.
-pub fn same_key(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::String(name), v) | (v, Value::String(name)) => matches_name(v, name),
-        (Value::Utf16(a), Value::Utf16(b)) => folded_utf16(a).eq(folded_utf16(b)),
-        _ => a.clr_equals(b),
+/// A borrowed lookup operand. The session resolves boxed value types while
+/// reference types retain identity. Only top-level strings ignore case.
+#[derive(Clone, Copy)]
+pub struct Key<'a> {
+    session: &'a super::Session,
+    value: &'a Value,
+}
+
+impl super::Session {
+    pub fn key<'a>(&'a self, value: &'a Value) -> Key<'a> {
+        Key {
+            session: self,
+            value,
+        }
     }
+
+    /// CLR equality with heap access. Follow boxed DictionaryEntry fields
+    /// iteratively. A repeated pair closes a cycle without following array
+    /// or dictionary references, which compare by identity.
+    pub fn equals(&self, left: &Value, right: &Value) -> bool {
+        if left.clr_equals(right) {
+            return true;
+        }
+        let (Value::Object(a), Value::Object(b)) = (left, right) else {
+            return false;
+        };
+        let entry = |h| match self.inspect(h) {
+            Ok(Object::Entry(pair)) => Some(pair.as_ref()),
+            _ => None,
+        };
+        let (Some(x), Some(y)) = (entry(*a), entry(*b)) else {
+            return false;
+        };
+        let mut pending = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut current = (x, y);
+        loop {
+            let (x, y) = current;
+            for (a, b) in [(&x.0, &y.0), (&x.1, &y.1)] {
+                if a.clr_equals(b) {
+                    continue;
+                }
+                let (Value::Object(a), Value::Object(b)) = (a, b) else {
+                    return false;
+                };
+                let (Some(a_entry), Some(b_entry)) = (entry(*a), entry(*b)) else {
+                    return false;
+                };
+                if seen.insert((*a, *b)) {
+                    pending.push((a_entry, b_entry))
+                }
+            }
+            let Some(next) = pending.pop() else {
+                return true;
+            };
+            current = next;
+        }
+    }
+}
+
+impl Frame<'_> {
+    pub fn key<'a>(&'a self, value: &'a Value) -> Key<'a> {
+        self.session.key(value)
+    }
+    pub fn equals(&self, left: &Value, right: &Value) -> bool {
+        self.session.equals(left, right)
+    }
+}
+
+impl Key<'_> {
+    pub fn matches(self, stored: &Value) -> bool {
+        match (self.value, stored) {
+            (Value::String(name), v) | (v, Value::String(name)) => matches_name(v, name),
+            (Value::Utf16(a), Value::Utf16(b)) => folded_utf16(a).eq(folded_utf16(b)),
+            (a, b) => self.session.equals(a, b),
+        }
+    }
+
+    fn position(self, entries: &[(Value, Value)]) -> Option<usize> {
+        entries.iter().position(|(key, _)| self.matches(key))
+    }
+}
+
+// Compute positions under a shared borrow, before taking the mutable borrow
+// for a write. The ordered backing list may have diverged from the lookup.
+struct Positions {
+    lookup: Option<usize>,
+    visible: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +141,14 @@ pub(super) struct Ordered {
     // The exposed ArrayList contains boxed DictionaryEntry structs. Allocate
     // stable boxes lazily for direct Item access and enumerator cursors.
     boxes: Option<Vec<Option<Handle>>>,
+}
+
+struct ListInfo {
+    root: Handle,
+    start: usize,
+    len: usize,
+    capacity: usize,
+    version: u64,
 }
 
 fn grow(capacity: &mut usize, required: usize) {
@@ -123,10 +212,10 @@ impl Dictionary {
     }
 
     /// The backing table retains the original key for duplicate-key errors.
-    pub fn original_key(&self, key: &Value) -> Option<&Value> {
+    pub fn original_key(&self, key: Key<'_>) -> Option<&Value> {
         self.lookup()
             .iter()
-            .find(|(k, _)| same_key(k, key))
+            .find(|(k, _)| key.matches(k))
             .map(|(k, _)| k)
     }
 
@@ -139,6 +228,13 @@ impl Dictionary {
 
     pub(super) fn lookup(&self) -> &[(Value, Value)] {
         self.detached().unwrap_or(&self.entries)
+    }
+
+    /// Entries copied by IDictionary.CopyTo. OrderedDictionary delegates to
+    /// its backing hashtable, which can differ from the visible list returned
+    /// by [`Self::entries`] in key spelling, values and even membership.
+    pub fn lookup_entries(&self) -> impl ExactSizeIterator<Item = &(Value, Value)> {
+        self.lookup().iter()
     }
 
     pub(super) fn boxed_entries(&self) -> impl Iterator<Item = Handle> + '_ {
@@ -168,9 +264,19 @@ impl Dictionary {
         }
     }
 
-    pub(super) fn put(&mut self, key: Value, value: Value) -> Result<(), Error> {
+    fn positions(&self, probe: Key<'_>) -> Positions {
+        let lookup = probe.position(self.lookup());
+        let visible = if self.detached().is_some() {
+            probe.position(&self.entries)
+        } else {
+            lookup
+        };
+        Positions { lookup, visible }
+    }
+
+    fn put(&mut self, key: Value, value: Value, positions: Positions) -> Result<(), Error> {
         self.prepare_insert();
-        let Some(slot) = self.lookup().iter().position(|(k, _)| same_key(k, &key)) else {
+        let Some(slot) = positions.lookup else {
             self.insert(self.entries.len(), key, value);
             return Ok(());
         };
@@ -183,10 +289,7 @@ impl Dictionary {
             // by name, even when updating its list slot subsequently fails.
             let index = if let Some(lookup) = state.lookup.as_mut() {
                 lookup[slot].1 = value.clone();
-                self.entries
-                    .iter()
-                    .position(|(k, _)| same_key(k, &key))
-                    .ok_or(Error::IndexOutOfBounds)?
+                positions.visible.ok_or(Error::IndexOutOfBounds)?
             } else {
                 slot
             };
@@ -212,19 +315,13 @@ impl Dictionary {
         self.bump();
     }
 
-    pub(super) fn delete(&mut self, key: &Value) {
-        if let Some(i) = self.entries.iter().position(|(k, _)| same_key(k, key)) {
-            self.remove_at(i);
-        }
-    }
-
-    fn remove_at(&mut self, i: usize) {
+    fn remove_at(&mut self, i: usize, lookup: Option<usize>) {
         if let Some(boxes) = self.boxes_mut() {
             boxes.remove(i);
         }
-        let (key, _) = self.entries.remove(i);
-        if let Some(table) = self.detached_mut() {
-            table.retain(|(k, _)| !same_key(k, &key));
+        self.entries.remove(i);
+        if let (Some(table), Some(index)) = (self.detached_mut(), lookup) {
+            table.remove(index);
         }
         self.bump();
     }
@@ -355,6 +452,27 @@ impl Frame<'_> {
         Ok(target)
     }
 
+    fn map(&self, h: Handle) -> Result<&Dictionary, Error> {
+        match self.inspect(h)? {
+            Object::Dictionary(d) => Ok(d),
+            _ => Err(Error::ExpectedDictionary),
+        }
+    }
+
+    pub(super) fn put(&mut self, h: Handle, key: Value, value: Value) -> Result<(), Error> {
+        let positions = self.map(h)?.positions(self.key(&key));
+        self.mutable_map(h)?.put(key, value, positions)
+    }
+
+    pub(super) fn delete(&mut self, h: Handle, key: &Value) -> Result<(), Error> {
+        let positions = self.map(h)?.positions(self.key(key));
+        let map = self.mutable_map(h)?;
+        if let Some(i) = positions.visible {
+            map.remove_at(i, positions.lookup)
+        }
+        Ok(())
+    }
+
     pub fn insert_key(
         &mut self,
         h: Handle,
@@ -367,16 +485,28 @@ impl Frame<'_> {
         if matches!(key, Value::Null | Value::AutomationNull) {
             return Err(Error::NullKey);
         }
+        let duplicate = self.map(h)?.get_key(self.key(&key)).is_some();
         let map = self.mutable_map(h)?;
         if index > map.entries.len() {
             return Err(Error::IndexOutOfBounds);
         }
         map.prepare_insert();
-        if map.get_key(&key).is_some() {
+        if duplicate {
             return Err(Error::InvalidElementType);
         }
         map.insert(index, key, value);
         Ok(())
+    }
+
+    // A positional update needs a lookup scan only after the backing
+    // table diverges. Ordinary positional writes stay constant-time.
+    fn detached_slot(&self, h: Handle, index: usize) -> Result<Option<usize>, Error> {
+        let map = self.map(h)?;
+        let Some(table) = map.detached() else {
+            return Ok(None);
+        };
+        let (key, _) = map.entries.get(index).ok_or(Error::IndexOutOfBounds)?;
+        Ok(self.key(key).position(table))
     }
 
     /// Update the exact list slot, retaining its spelling and position. A
@@ -384,6 +514,7 @@ impl Frame<'_> {
     /// so the corresponding hash-table key may not yet exist.
     pub fn set_key_at(&mut self, h: Handle, index: usize, value: Value) -> Result<(), Error> {
         self.session.validate(&value)?;
+        let lookup = self.detached_slot(h, index)?;
         let d = self.mutable_map(h)?;
         if d.order() != Order::Ordered {
             return Err(Error::ExpectedDictionary);
@@ -401,8 +532,8 @@ impl Frame<'_> {
             boxes[index] = None;
         }
         if let Some(table) = d.detached_mut() {
-            if let Some((_, stored)) = table.iter_mut().find(|(k, _)| same_key(k, &key)) {
-                *stored = value;
+            if let Some(slot) = lookup {
+                table[slot].1 = value;
             } else {
                 table.push((key, value));
             }
@@ -412,6 +543,7 @@ impl Frame<'_> {
     }
 
     pub fn remove_key_at(&mut self, h: Handle, index: usize) -> Result<(), Error> {
+        let lookup = self.detached_slot(h, index)?;
         let d = self.mutable_map(h)?;
         if index >= d.entries.len() {
             return Err(Error::IndexOutOfBounds);
@@ -419,7 +551,7 @@ impl Frame<'_> {
         if d.entries[index].0 == Value::AutomationNull {
             return Err(Error::InvalidElementType);
         }
-        d.remove_at(index);
+        d.remove_at(index, lookup);
         Ok(())
     }
 
@@ -507,7 +639,7 @@ impl Frame<'_> {
 
     // Walk nested ranges iteratively. Mutating a range advances its parents,
     // while all unrelated ranges sharing that base become invalid.
-    fn list_info(&self, mut h: Handle) -> Result<(Handle, usize, usize, usize, u64), Error> {
+    fn list_info(&self, mut h: Handle) -> Result<ListInfo, Error> {
         let mut start = 0;
         let mut extent = None;
         let mut expected = None;
@@ -550,7 +682,13 @@ impl Frame<'_> {
             if expected.is_some_and(|v| v != version) {
                 return Err(Error::InvalidRange);
             }
-            return Ok((h, start, extent.unwrap_or(len), cap, version));
+            return Ok(ListInfo {
+                root: h,
+                start,
+                len: extent.unwrap_or(len),
+                capacity: cap,
+                version,
+            });
         }
     }
 
@@ -583,7 +721,9 @@ impl Frame<'_> {
     /// A range clone owns a shallow copy of the entire backing ArrayList,
     /// preserving the range's absolute offset and exposing that copy via SyncRoot.
     pub fn clone_list(&mut self, h: Handle) -> Result<Handle, Error> {
-        let (root, start, len, _, _) = self.list_info(h)?;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
         let items = self.list_boxes(root)?;
         let cloned = self.list(items)?;
         if root == h {
@@ -603,17 +743,17 @@ impl Frame<'_> {
     }
 
     pub fn list_count(&self, h: Handle) -> Result<usize, Error> {
-        Ok(self.list_info(h)?.2)
+        Ok(self.list_info(h)?.len)
     }
     pub fn list_capacity(&self, h: Handle) -> Result<usize, Error> {
-        Ok(self.list_info(self.list_root(h)?)?.3)
+        Ok(self.list_info(self.list_root(h)?)?.capacity)
     }
     pub fn list_version(&self, h: Handle) -> Result<u64, Error> {
-        Ok(self.list_info(h)?.4)
+        Ok(self.list_info(h)?.version)
     }
 
     pub fn set_list_capacity(&mut self, h: Handle, capacity: usize) -> Result<(), Error> {
-        let (root, _, len, _, _) = self.list_info(h)?;
+        let ListInfo { root, len, .. } = self.list_info(h)?;
         if capacity < len {
             return Err(Error::IndexOutOfBounds);
         }
@@ -646,7 +786,9 @@ impl Frame<'_> {
     }
 
     pub fn list_item(&mut self, h: Handle, index: usize) -> Result<Value, Error> {
-        let (root, start, len, _, _) = self.list_info(h)?;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
         if index >= len {
             return Err(Error::IndexOutOfBounds);
         }
@@ -691,14 +833,59 @@ impl Frame<'_> {
     /// existing boxed objects. Ordinary enumeration can use list_items to
     /// obtain value snapshots without allocating persistent boxes.
     pub fn list_boxes(&mut self, h: Handle) -> Result<Vec<Value>, Error> {
-        let (root, start, len, _, _) = self.list_info(h)?;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
         (start..start + len)
             .map(|i| self.list_item(root, i))
             .collect()
     }
 
+    /// Compare a list or range without materializing its contents. Ordered
+    /// lists store key/value pairs inline, so a search never needs to box
+    /// each entry. The shared borrow keeps the window valid for the iterator.
+    pub fn list_matches<'a>(
+        &'a self,
+        h: Handle,
+        query: &'a Value,
+    ) -> Result<impl DoubleEndedIterator<Item = bool> + ExactSizeIterator + 'a, Error> {
+        enum Slice<'a> {
+            Values(&'a [Value]),
+            Entries(&'a [(Value, Value)]),
+        }
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
+        let slice = match self.inspect(root)? {
+            Object::List(list) if let ListData::Owned { items, .. } = &list.data => {
+                Slice::Values(items)
+            }
+            Object::View(view) if let Object::Dictionary(d) = self.inspect(view.dictionary)? => {
+                Slice::Entries(&d.entries)
+            }
+            _ => return Err(Error::ExpectedDictionary),
+        };
+        let entry = match query {
+            Value::Object(h) if let Object::Entry(pair) = self.inspect(*h)? => Some(pair.as_ref()),
+            _ => None,
+        };
+        Ok((start..start + len).map(move |i| match slice {
+            Slice::Values(items) => self.equals(&items[i], query),
+            Slice::Entries(pairs) => {
+                let (k, v) = &pairs[i];
+                if *k == Value::AutomationNull {
+                    self.equals(v, query)
+                } else {
+                    entry.is_some_and(|(key, value)| self.equals(k, key) && self.equals(v, value))
+                }
+            }
+        }))
+    }
+
     pub fn list_items(&mut self, h: Handle) -> Result<Vec<Value>, Error> {
-        let (root, start, len, _, _) = self.list_info(h)?;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
         match self.inspect(root)? {
             Object::List(list) => match &list.data {
                 ListData::Owned { items, .. } => Ok(items[start..start + len].to_vec()),
@@ -734,7 +921,9 @@ impl Frame<'_> {
         for item in &items {
             self.session.validate(item)?;
         }
-        let (root, start, len, _, _) = self.list_info(h)?;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
         if offset.checked_add(removed).is_none_or(|end| end > len) {
             return Err(Error::IndexOutOfBounds);
         }

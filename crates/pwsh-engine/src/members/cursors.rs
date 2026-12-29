@@ -259,7 +259,7 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
         Value::Object(h) => match frame.inspect(*h).map_err(|_| invalid())? {
             Object::Array(_) if e.kind == Array => Value::Null,
             Object::Array(a) => a.get(i).cloned().ok_or_else(invalid)?,
-            Object::StringCollection(a) => a.get(i).cloned().ok_or_else(invalid)?,
+            Object::StringCollection(a) => a.get(i).cloned().ok_or_else(invalid)?.into(),
             Object::List(_)
             | Object::View(DictionaryView {
                 kind: ViewKind::Entries,
