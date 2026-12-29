@@ -41,7 +41,7 @@ reads committed data offline and checks the inventory against
 
 ```sh
 pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1
-cargo test -p pwsh-ast --test oracle
+cargo test --offline --locked -p pwsh-ast
 git diff -- tests/powershell-oracle/ast
 ```
 
@@ -85,7 +85,7 @@ a failing case, look up its name in the output of
 
 The same command records `AstVisitor2` and both `FindAll` search modes
 for the extended inputs, checked-in AST fixtures and 13 targeted scripts.
-Four public constructors supply node kinds absent from the source samples.
+Four public constructors add traversal cases, including both host-dependent kinds.
 The test requires all 63 kinds. It rebuilds the trees from child roles and
 compares visitor order, search callbacks and the first match by node identity.
 Spans and scalar values are placeholders in this traversal test.

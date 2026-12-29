@@ -111,7 +111,7 @@ impl Builder {
             match &mut entry.node {
                 TypeExpression { type_name }
                 | TypeConstraint { type_name }
-                | Attribute { type_name, .. } => type_name.extent = map(type_name.extent),
+                | Attribute { type_name, .. } => type_name.remap(&map),
                 InvokeMemberExpression {
                     generic_type_arguments: Some(args),
                     ..
@@ -121,7 +121,7 @@ impl Builder {
                     ..
                 } => {
                     for arg in args {
-                        arg.extent = map(arg.extent)
+                        arg.remap(&map)
                     }
                 }
                 CommandParameter { error_position, .. } => *error_position = map(*error_position),

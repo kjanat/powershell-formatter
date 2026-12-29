@@ -32,7 +32,7 @@ impl Parser<'_> {
             self.input.advance();
             loop {
                 self.newlines();
-                let Some(type_name) = self.type_name(0, false) else {
+                let Some(type_name) = self.type_name(false) else {
                     self.missing("MissingTypename", self.input.position());
                     break;
                 };
@@ -63,7 +63,7 @@ impl Parser<'_> {
                 // body even when it was detected at end of input.
                 self.missing("MissingEndCurlyBrace", self.input.position());
                 self.errors.last_mut().unwrap().span = Span::new(open.span.end, open.span.end);
-                break Span::new(open.span.end, self.input.position());
+                break Span::new(open.span.end, self.range(&members).end.max(open.span.end));
             }
             let position = self.input.position();
             let mark = self.checkpoint();

@@ -1,11 +1,13 @@
 # Fuzzing
 
-Three `cargo-fuzz` (libFuzzer) targets, seeded from the real-world corpus:
+Four `cargo-fuzz` (libFuzzer) targets, seeded from the real-world corpus:
 
 - `lexer` — arbitrary bytes never panic; valid UTF-8 tokenizes losslessly
   with in-bounds, character-aligned spans.
 - `parser` — structural analysis never panics; delimiter matches stay
   symmetric and in-bounds.
+- `ast` — parse, visit nested scripts, slice nodes and errors, reconstruct the
+  input from tokens and drop the complete arena.
 - `formatter` — formatting never panics, is deterministic and idempotent,
   and preserves string/comment content byte-for-byte.
 

@@ -9,6 +9,33 @@ containing `matrix.json` and `matrix.md`. After the oracle checks pass, CI adds
 that run’s Markdown table to the job summary and uploads both files as the
 `syntax-coverage` artifact.
 
+## What the audit proves
+
+Every checked-in AST fixture goes through both parsers during refresh.
+Offline tests compare Rust with the pinned projections. The separate
+[corpus check](../tests/corpus/README.md) compares complete trees and
+ordered diagnostics across upstream scripts and local reductions.
+The live audit adds traversal evidence from generated programs. Coverage
+of every class does not imply equivalence for arbitrary programs.
+
+The **Production** column specifies the evidence required for each of the
+63 public concrete classes in PowerShell 7.7.1.
+
+- **source** requires a matching valid script for each of 58 classes.
+- **recovery** requires a matching malformed script. This covers
+  `ErrorExpressionAst`, `ErrorStatementAst` and the legacy workflow
+  `BlockStatementAst`, which produces a diagnostic on PowerShell Core.
+- **context** requires a PowerShell constructor trace. The default host
+  lacks DSC configuration and registered dynamic keywords. Separate
+  [Rust tests](../crates/pwsh-ast/tests/context.rs) supply explicit
+  metadata for `ConfigurationDefinitionAst` and `DynamicKeywordStatementAst`.
+
+A new class needs an inventory entry, a model variant, a projection and
+a reviewed coverage floor. The audit also fails if a valid or malformed
+category has reference evidence but no matching source projection.
+An untested column means there was no reference case for that category,
+such as a valid script containing an error node.
+
 Each feature ID is a public concrete AST class. The row links to the
 grammar issue responsible for that syntax. Read the columns independently.
 
@@ -27,8 +54,15 @@ case of that kind for that column. A mismatch fails the audit.
 It parses expressions, assignments, commands, pipelines and pipeline
 chains, functions, filters, parameter declarations and named blocks.
 Control flow includes labeled loops, switch clauses, jumps, traps and
-exception handlers. Recursive grammar transitions are limited to 64 levels. Flat
-binary, postfix and pipeline chains do not consume this budget.
+exception handlers. The parser limits recursive grammar transitions to
+64 levels, then emits `ScriptTooComplicated` and recovers at a statement
+boundary. For parsed type names, each path through base types and generic arguments
+contains at most 64 type names. A simple name counts as one. Each array
+or generic suffix adds one to the longest path through its base or arguments.
+A longer path fails type parsing and enters syntax recovery.
+Flat binary, postfix and pipeline chains do not consume the recursion
+budget. A [1 MiB stack test](../crates/pwsh-ast/tests/standalone.rs)
+exercises 32,768 delimiter pairs and a chain of 32,768 additions.
 
 The [source comparisons](../crates/pwsh-ast/src/audit/expressions.rs)
 check child roles, scalar values, UTF-16 positions and ordered diagnostics.
@@ -68,7 +102,7 @@ The `decl-*` fixtures and incomplete module and namespace cases also compare
 source projections. See [declaration parsing](declarations.md) for the boundary
 between source evidence and constructed keyword examples.
 
-## Reviewing the baseline before #24
+## Reviewing the baseline
 
 The [baseline](../tests/powershell-oracle/ast/syntax-baseline.json) records
 the issue number and minimum distinct case counts per feature and origin.
@@ -84,7 +118,7 @@ another can preserve a count. Review the evidence IDs as well.
    comparison cannot be waived by reducing a floor.
 3. Record the implementation issue for each new feature. Raise the relevant
    floors as coverage grows. Explain any intentional decrease with the
-   affected case IDs and a linked issue in the PR. Before closing #24,
-   review every constructed-only, unsupported and untested entry.
+   affected case IDs and a linked issue in the PR. Review changes to
+   constructed-only and untested entries on every pin update.
 4. Run `cargo test --locked -p pwsh-ast --lib audit::coverage` for the
    offline negative controls, then rerun `make oracle-audit`.

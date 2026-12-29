@@ -27,4 +27,6 @@ while ($null -ne ($relative = [Console]::ReadLine())) {
     }
     $result.errors = $ids
     [Console]::WriteLine(($result | ConvertTo-Json -Depth 5 -Compress))
+    # Preserve the pinned projection verbatim, including nulls and empty arrays.
+    [Console]::WriteLine((& "$oracle/dump-ast.ps1" -Path $path))
 }

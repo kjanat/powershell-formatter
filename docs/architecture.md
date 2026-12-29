@@ -116,12 +116,22 @@ expressions. It skips their children, including function parameters and
 trap type constraints.
 
 A flat arena and explicit worklist keep traversal and destruction off the
-call stack. The [commands example](../crates/pwsh-ast/examples/commands.rs)
-walks a constructed function and reports its pipeline commands, arguments
-and enclosing function.
+call stack. The builder accepts type metadata deeper than the parser's
+64-name limit. Destruction detaches both base types and generic arguments
+on a heap worklist, including when a builder rejects an insertion.
+Cloning and debug formatting also walk type metadata iteratively. Debug
+output keeps type names compact even in pretty mode so indentation cannot
+grow quadratically with depth.
+
+The [commands example](../crates/pwsh-ast/examples/commands.rs)
+parses a function, prints each command and its enclosing function, and
+uses `Nested::Enter` to reach `Get-Date` inside a string substitution.
+The example also reports a later missing operand at line 5, UTF-16 column
+15. The source includes an emoji so a byte column would be incorrect.
+It runs with cached Cargo dependencies and requires no PowerShell or .NET.
 
 ```sh
-cargo run -p pwsh-ast --example commands
+cargo run --offline --locked -p pwsh-ast --example commands
 cargo test -p pwsh-ast
 cargo build -p pwsh-ast --target wasm32-unknown-unknown
 ```

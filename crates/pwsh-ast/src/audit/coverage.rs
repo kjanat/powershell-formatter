@@ -47,6 +47,8 @@ type Floors = BTreeMap<String, Baseline>;
 
 #[derive(Serialize)]
 struct Feature {
+    /// The minimum evidence necessary for this class in the pinned release.
+    production: &'static str,
     issue: String,
     modeled: String,
     traversed: &'static str,
@@ -78,6 +80,13 @@ impl Matrix {
             features.insert(
                 id.to_owned(),
                 Feature {
+                    production: match id {
+                        "ConfigurationDefinitionAst" | "DynamicKeywordStatementAst" => "context",
+                        "ErrorExpressionAst" | "ErrorStatementAst" | "BlockStatementAst" => {
+                            "recovery"
+                        }
+                        _ => "source",
+                    },
                     issue: format!("{}/issues/{issue}", env!("CARGO_PKG_REPOSITORY")),
                     modeled: format!("tests/powershell-oracle/ast/inventory.json#/{id}"),
                     traversed: "untested",
@@ -179,19 +188,41 @@ impl Matrix {
         errors
     }
 
+    // Counts alone cannot establish parity. Fail even on a new opportunity
+    // that has no minimum in the previous release's baseline.
+    fn check_production(&self) -> Vec<String> {
+        let mut errors = vec![];
+        for (id, feature) in &self.features {
+            let verified = match feature.production {
+                "source" => feature.parsed == "verified",
+                "recovery" => feature.recovered == "verified",
+                "context" => feature.traversed == "constructed-only",
+                _ => false,
+            };
+            if !verified {
+                errors.push(format!("{id}: missing {} evidence", feature.production));
+            }
+            if feature.parsed == "unsupported" || feature.recovered == "unsupported" {
+                errors.push(format!("{id}: source category lacks a matching projection"));
+            }
+        }
+        errors
+    }
+
     fn markdown(&self) -> String {
         let mut md = format!(
             "# PowerShell {} syntax compatibility\n\n",
             self.upstream_version
         );
         md.push_str("Counts are distinct PowerShell traces replayed in Rust. Constructed-only rows use hand-built reference trees. Unsupported means no Rust parse has matched that reference category. Untested means no such case was observed.\n\n");
-        md.push_str("| Feature | Issue | Modeled | Traversed | Parsed | Recovered | Valid | Malformed | Constructed |\n|---|---|---|---|---|---|---:|---:|---:|\n");
+        md.push_str("| Feature | Issue | Modeled | Production | Traversed | Parsed | Recovered | Valid | Malformed | Constructed |\n|---|---|---|---|---|---|---|---:|---:|---:|\n");
         for (id, f) in &self.features {
             let issue = f.issue.rsplit('/').next().unwrap();
             writeln!(
                 md,
-                "| {id} | [#{issue}]({}) | yes | {} | {} | {} | {} | {} | {} |",
+                "| {id} | [#{issue}]({}) | yes | {} | {} | {} | {} | {} | {} | {} |",
                 f.issue,
+                f.production,
                 f.traversed,
                 f.parsed,
                 f.recovered,
@@ -205,7 +236,8 @@ impl Matrix {
     }
 
     pub(super) fn write_report(self, out: &Path) {
-        let errors = self.check(&baseline());
+        let mut errors = self.check(&baseline());
+        errors.extend(self.check_production());
         assert!(errors.is_empty(), "{}", errors.join("\n"));
         fs::create_dir(out).unwrap();
         fs::write(
@@ -254,6 +286,11 @@ fn evidence_distinguishes_construction_replay_and_grammar() {
     assert_eq!(row.traversed, "verified");
     assert_eq!(row.parsed, "unsupported");
     assert_eq!(row.recovered, "untested");
+    assert!(
+        m.check_production()
+            .iter()
+            .any(|e| e == "ScriptBlockAst: missing source evidence")
+    );
 
     let reference = serde_json::json!({"ast":{"kind":"ScriptBlockAst"}, "errors":[{"id":"X"}]});
     let invalid = trace(Origin::Malformed);

@@ -121,7 +121,7 @@ impl Parser<'_> {
                 self.input.checkpoint();
                 self.input.advance();
                 self.newlines();
-                let attribute = self.type_name(0, true).is_some() && self.kind() == Some(K::LParen);
+                let attribute = self.type_name(true).is_some() && self.kind() == Some(K::LParen);
                 self.input.rewind();
                 if attribute {
                     let id = self.nested(|p| p.attribute().expect("looked ahead at attribute"));

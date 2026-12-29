@@ -88,9 +88,15 @@ impl Parser<'_> {
             let (mut extent, traps, mut statements) = self.statements(open.map(|_| K::RCurly));
             if extent == Span::default()
                 && let Some(start) = open
-                && !self.source[start.end..].starts_with('}')
+                && let Some(close) = self.input.peek()
+                && close.kind == K::RCurly
+                && let Some((last, _)) = self.source[start.end..close.span.start]
+                    .char_indices()
+                    .next_back()
             {
-                extent = Span::new(start.end, start.end);
+                // The reference empty block ends just before the final
+                // character of trivia. Keep the byte offset UTF-8 aligned.
+                extent = Span::new(start.end, start.end + last);
             }
             if let Some(id) = param_block {
                 extent = if statements.is_empty() && traps.is_none() {
@@ -348,7 +354,7 @@ impl Parser<'_> {
     pub(super) fn attribute(&mut self) -> Option<NodeId> {
         let open = self.take(K::LBracket)?;
         self.newlines();
-        let Some(type_name) = self.type_name(0, true) else {
+        let Some(type_name) = self.type_name(true) else {
             self.missing("MissingTypename", open.span.end);
             return None;
         };

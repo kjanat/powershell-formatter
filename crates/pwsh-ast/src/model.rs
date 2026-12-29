@@ -4,8 +4,10 @@ use crate::{NodeId, Span};
 use bitflags::bitflags;
 
 /// Type spelling and resolution-independent information for an ITypeName.
-/// Full names retain generic arguments and array suffixes without recursive ownership.
-#[derive(Debug, Clone)]
+/// Parsed paths contain at most 64 type names, including the leaf.
+/// Manually built types have no depth limit. Cloning, debug formatting and
+/// destruction use iterative walks. Debug output keeps type names compact
+/// even when the enclosing value is pretty-printed.
 pub struct TypeName {
     pub extent: Span,
     pub name: String,
@@ -13,6 +15,132 @@ pub struct TypeName {
     pub assembly_name: Option<String>,
     pub is_generic: bool,
     pub array_rank: Option<usize>,
+    /// The type before the final array or generic suffix, and its arguments.
+    pub components: Option<Box<TypeComponents>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeComponents {
+    pub base: TypeName,
+    pub arguments: Vec<TypeName>,
+}
+
+impl Clone for TypeName {
+    fn clone(&self) -> Self {
+        // Allocate each set of children once before borrowing its slots.
+        // Cloning a TypeComponents directly also enters here at each root.
+        fn shallow(ty: &TypeName) -> TypeName {
+            TypeName {
+                extent: ty.extent,
+                name: ty.name.clone(),
+                full_name: ty.full_name.clone(),
+                assembly_name: ty.assembly_name.clone(),
+                is_generic: ty.is_generic,
+                array_rank: ty.array_rank,
+                components: None,
+            }
+        }
+
+        let mut copy = shallow(self);
+        let mut pending = Vec::new();
+        if let Some(parts) = self.components.as_deref() {
+            pending.push((parts, &mut copy));
+        }
+        while let Some((parts, target)) = pending.pop() {
+            let children = target.components.insert(Box::new(TypeComponents {
+                base: shallow(&parts.base),
+                arguments: parts.arguments.iter().map(shallow).collect(),
+            }));
+            let sources = std::iter::once(&parts.base).chain(&parts.arguments);
+            let targets = std::iter::once(&mut children.base).chain(&mut children.arguments);
+            for (source, slot) in sources.zip(targets) {
+                if let Some(next) = source.components.as_deref() {
+                    pending.push((next, slot));
+                }
+            }
+        }
+        copy
+    }
+}
+
+impl std::fmt::Debug for TypeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Stream the full tree in compact form even for {:#?}. Indentation
+        // proportional to depth would produce quadratic output on chains.
+        enum Frame<'a> {
+            Name(&'a TypeName),
+            Arguments(&'a [TypeName]),
+            Text(&'static str),
+        }
+        use Frame::*;
+        let mut pending = vec![Name(self)];
+        while let Some(frame) = pending.pop() {
+            match frame {
+                Name(ty) => {
+                    write!(
+                        f,
+                        "TypeName {{ extent: {:?}, name: {:?}, full_name: {:?}, assembly_name: {:?}, is_generic: {:?}, array_rank: {:?}, components: ",
+                        ty.extent,
+                        ty.name,
+                        ty.full_name,
+                        ty.assembly_name,
+                        ty.is_generic,
+                        ty.array_rank
+                    )?;
+                    if let Some(parts) = &ty.components {
+                        f.write_str("Some(TypeComponents { base: ")?;
+                        pending.push(Arguments(&parts.arguments));
+                        pending.push(Text(", arguments: ["));
+                        pending.push(Name(&parts.base));
+                    } else {
+                        f.write_str("None }")?;
+                    }
+                }
+                Arguments([]) => f.write_str("] }) }")?,
+                Arguments([first, rest @ ..]) => {
+                    pending.push(Arguments(rest));
+                    if !rest.is_empty() {
+                        pending.push(Text(", "));
+                    }
+                    pending.push(Name(first));
+                }
+                Text(text) => f.write_str(text)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TypeComponents {
+    fn drop(&mut self) {
+        // Builder accepts arbitrary metadata, including on rejected nodes.
+        // Detach every owning edge before dropping the box that contains it.
+        let mut pending = Vec::new();
+        pending.extend(self.take_children());
+        while let Some(mut parts) = pending.pop() {
+            pending.extend(parts.take_children());
+        }
+    }
+}
+
+impl TypeComponents {
+    fn take_children(&mut self) -> impl Iterator<Item = Box<Self>> {
+        std::iter::once(&mut self.base)
+            .chain(&mut self.arguments)
+            .filter_map(|ty| ty.components.take())
+    }
+}
+
+impl TypeName {
+    pub(crate) fn remap(&mut self, map: &impl Fn(Span) -> Span) {
+        self.extent = map(self.extent);
+        if let Some(parts) = &mut self.components {
+            parts.base.remap(map);
+            for arg in &mut parts.arguments {
+                arg.remap(map);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

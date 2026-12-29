@@ -129,7 +129,7 @@ placeholders! {
     Constant => Constant { type_name: String::new(), value: String::new() },
     TypeName => TypeName {
         extent: Span::default(), name: String::new(), full_name: String::new(),
-        assembly_name: None, is_generic: false, array_rank: None,
+        assembly_name: None, is_generic: false, array_rank: None, components: None,
     },
 }
 

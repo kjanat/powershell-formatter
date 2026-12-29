@@ -25,7 +25,7 @@
     "feature": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["issue", "modeled", "traversed", "parsed", "recovered", "evidence"],
+      "required": ["issue", "production", "modeled", "traversed", "parsed", "recovered", "evidence"],
       "properties": {
         "issue": {"type": "string", "pattern": "^https://github.com/[^/]+/[^/]+/issues/[1-9][0-9]*$"},
         "modeled": {
@@ -33,6 +33,7 @@
           "type": "string",
           "pattern": "^tests/powershell-oracle/ast/inventory[.]json#/[A-Za-z]+Ast$"
         },
+        "production": {"enum": ["source", "recovery", "context"]},
         "traversed": {"enum": ["verified", "constructed-only", "untested"]},
         "parsed": {"enum": ["verified", "unsupported", "untested"]},
         "recovered": {"enum": ["verified", "unsupported", "untested"]},
