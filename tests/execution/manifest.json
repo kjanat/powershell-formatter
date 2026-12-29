@@ -27,11 +27,11 @@
 			"input": []
 		},
 		"scalars": {
-			"source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d",
+			"source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d; [single]1.25; [double]1.25",
 			"input": []
 		},
 		"containers": {
-			"source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }",
+			"source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }; $grid = [int[,]]::new(2,3); $grid[1,0] = 7; ,$grid",
 			"input": []
 		},
 		"pipeline-input": {

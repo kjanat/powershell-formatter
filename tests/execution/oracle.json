@@ -121,6 +121,12 @@
             "value": {
               "type": "Array",
               "element": "Object",
+              "lengths": [
+                2
+              ],
+              "lowerBounds": [
+                0
+              ],
               "items": [
                 {
                   "type": "Int32",
@@ -167,7 +173,7 @@
       }
     },
     "scalars": {
-      "source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d",
+      "source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d; [single]1.25; [double]1.25",
       "input": [],
       "result": {
         "records": [
@@ -247,6 +253,20 @@
               "type": "Decimal",
               "value": "1.25"
             }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Single",
+              "value": "1.25"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "1.25"
+            }
           }
         ],
         "termination": {
@@ -256,7 +276,7 @@
       }
     },
     "containers": {
-      "source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }",
+      "source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }; $grid = [int[,]]::new(2,3); $grid[1,0] = 7; ,$grid",
       "input": [],
       "result": {
         "records": [
@@ -270,6 +290,12 @@
                   "value": {
                     "type": "Array",
                     "element": "Int32",
+                    "lengths": [
+                      2
+                    ],
+                    "lowerBounds": [
+                      0
+                    ],
                     "items": [
                       {
                         "type": "Int32",
@@ -294,6 +320,12 @@
                   "value": {
                     "type": "Array",
                     "element": "Object",
+                    "lengths": [
+                      2
+                    ],
+                    "lowerBounds": [
+                      0
+                    ],
                     "items": [
                       {
                         "type": "Null"
@@ -326,6 +358,47 @@
                     "type": "Int32",
                     "value": "2"
                   }
+                }
+              ]
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Array",
+              "element": "Int32",
+              "lengths": [
+                2,
+                3
+              ],
+              "lowerBounds": [
+                0,
+                0
+              ],
+              "items": [
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "7"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
                 }
               ]
             }

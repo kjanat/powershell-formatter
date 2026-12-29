@@ -38,7 +38,8 @@ The timeout includes startup and compilation of the development-only PowerShell
 host in `Capture.cs`. A timeout kills the worker process tree and fails the run.
 
 The host captures objects as they reach each stream. An empty record list differs
-from one null record. Arrays retain their element type and shape within a record.
+from one null record. Arrays store their element type, lengths and lower bounds for each dimension,
+with items in row-major order. The number of lengths gives the rank.
 Numbers carry their type and invariant text to preserve integer widths. Ordinary
 hashtable keys sort ordinally and ordered dictionaries retain insertion order.
 Termination records distinguish completion, uncaught errors and explicit exits.

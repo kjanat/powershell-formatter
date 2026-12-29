@@ -7,3 +7,10 @@ in commands or scripts you suggest. The owner's git config signs tags;
 `--annotate` overrides it and produces an UNSIGNED annotated tag, which
 is unfixable once the tag has been published (release tags are
 immutable). Create tags bare: `git tag <version>`.
+
+## Execution oracle
+
+Use `cargo test --locked --offline -p pwsh-runtime` for routine checks with
+cached dependencies. The [opt-in runner](tests/execution/README.md) executes
+reviewed manifest examples with your permissions. Keep parser, formatter,
+fuzz and downloaded corpus inputs out of that manifest.

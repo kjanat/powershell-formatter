@@ -60,20 +60,58 @@ enum Record {
 #[serde(tag = "type", deny_unknown_fields)]
 enum Typed {
     Null {},
-    String { value: String },
-    Boolean { value: bool },
-    Byte { value: String },
-    SByte { value: String },
-    Int16 { value: String },
-    UInt16 { value: String },
-    Int32 { value: String },
-    UInt32 { value: String },
-    Int64 { value: String },
-    UInt64 { value: String },
-    Decimal { value: String },
-    Array { element: String, items: Vec<Typed> },
-    Hashtable { entries: Vec<Entry> },
-    OrderedDictionary { entries: Vec<Entry> },
+    String {
+        value: String,
+    },
+    Boolean {
+        value: bool,
+    },
+    Byte {
+        value: String,
+    },
+    SByte {
+        value: String,
+    },
+    Int16 {
+        value: String,
+    },
+    UInt16 {
+        value: String,
+    },
+    Int32 {
+        value: String,
+    },
+    UInt32 {
+        value: String,
+    },
+    Int64 {
+        value: String,
+    },
+    UInt64 {
+        value: String,
+    },
+    Decimal {
+        value: String,
+    },
+    Single {
+        value: String,
+    },
+    Double {
+        value: String,
+    },
+    Array {
+        element: String,
+        lengths: Vec<usize>,
+        #[serde(rename = "lowerBounds")]
+        lower_bounds: Vec<i32>,
+        items: Vec<Typed>,
+    },
+    Hashtable {
+        entries: Vec<Entry>,
+    },
+    OrderedDictionary {
+        entries: Vec<Entry>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,6 +119,81 @@ enum Typed {
 struct Entry {
     key: String,
     value: Typed,
+}
+
+// System.Decimal stores a 96-bit unsigned coefficient, a sign and scale 0..=28.
+fn valid_decimal(value: &str) -> bool {
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((_, "")) => return false,
+        Some(parts) => parts,
+        None => (unsigned, ""),
+    };
+    !whole.is_empty()
+        && fraction.len() <= 28
+        && whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+        && format!("{whole}{fraction}")
+            .parse::<u128>()
+            .is_ok_and(|n| n < 1 << 96)
+}
+
+impl Typed {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Byte { value } => value.parse::<u8>().is_ok(),
+            Self::SByte { value } => value.parse::<i8>().is_ok(),
+            Self::Int16 { value } => value.parse::<i16>().is_ok(),
+            Self::UInt16 { value } => value.parse::<u16>().is_ok(),
+            Self::Int32 { value } => value.parse::<i32>().is_ok(),
+            Self::UInt32 { value } => value.parse::<u32>().is_ok(),
+            Self::Int64 { value } => value.parse::<i64>().is_ok(),
+            Self::UInt64 { value } => value.parse::<u64>().is_ok(),
+            Self::Decimal { value } => valid_decimal(value),
+            Self::Single { value } | Self::Double { value }
+                if matches!(value.as_str(), "NaN" | "Infinity" | "-Infinity") =>
+            {
+                true
+            }
+            Self::Single { value } => value.parse::<f32>().is_ok_and(f32::is_finite),
+            Self::Double { value } => value.parse::<f64>().is_ok_and(f64::is_finite),
+            Self::Array {
+                lengths,
+                lower_bounds,
+                items,
+                ..
+            } => {
+                !lengths.is_empty()
+                    && lengths.len() == lower_bounds.len()
+                    && lengths.iter().copied().try_fold(1, usize::checked_mul) == Some(items.len())
+                    && items.iter().all(Self::valid)
+            }
+            Self::Hashtable { entries } | Self::OrderedDictionary { entries } => {
+                entries.iter().all(|entry| entry.value.valid())
+            }
+            Self::Null {} | Self::String { .. } | Self::Boolean { .. } => true,
+        }
+    }
+}
+
+fn decode(result: &Value) -> Result<Execution, String> {
+    let execution: Execution = serde_json::from_value(result.clone()).map_err(|e| e.to_string())?;
+    match execution.termination {
+        Termination::Completed { status: 0 }
+        | Termination::Throw { status: 1, .. }
+        | Termination::Exit { .. } => {}
+        _ => return Err("invalid termination.status".into()),
+    }
+    for (index, record) in execution.records.iter().enumerate() {
+        if let Record::Success { value } | Record::Information { value } = record
+            && !value.valid()
+        {
+            return Err(format!("invalid records[{index}].value"));
+        }
+    }
+    Ok(execution)
 }
 
 static SNAPSHOT: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(ORACLE).unwrap());
@@ -116,10 +229,48 @@ fn snapshots_match_reviewed_sources_and_schema() {
         for key in ["source", "input"] {
             assert_eq!(example[key], fixture[key], "{name}.{key}");
         }
-        let typed: Execution = serde_json::from_value(fixture["result"].clone())
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let typed = decode(&fixture["result"]).unwrap_or_else(|e| panic!("{name}: {e}"));
         compare(name, &json!(typed)).unwrap();
     }
+}
+
+#[test]
+fn reject_invalid_recordings() {
+    for (kind, text) in [
+        ("UInt16", "70000"),
+        ("Int32", "banana"),
+        ("Byte", "-1"),
+        ("Decimal", "79228162514264337593543950336"),
+        ("Decimal", "0.00000000000000000000000000001"),
+        ("Single", "1e40"),
+        ("Double", "1e400"),
+    ] {
+        let mut result = SNAPSHOT["cases"]["containers"]["result"].clone();
+        result["records"][0]["value"]["entries"][0]["value"]["items"][0] =
+            json!({"type":kind,"value":text});
+        assert!(decode(&result).is_err(), "{kind} {text}");
+    }
+    let mut result = SNAPSHOT["cases"]["empty"]["result"].clone();
+    result["termination"]["status"] = 7.into();
+    assert!(decode(&result).is_err());
+}
+
+#[test]
+fn numeric_widths_and_array_shapes() {
+    let cases = &SNAPSHOT["cases"];
+    let scalars = cases["scalars"]["result"]["records"].as_array().unwrap();
+    for (record, kind) in scalars.iter().rev().zip(["Double", "Single", "Decimal"]) {
+        assert_eq!(record["value"], json!({"type":kind,"value":"1.25"}));
+    }
+    let mut result = cases["containers"]["result"].clone();
+    let grid = &mut result["records"][2]["value"];
+    assert_eq!(grid["lengths"], json!([2, 3]));
+    assert_eq!(grid["lowerBounds"], json!([0, 0]));
+    assert_eq!(grid["items"][3], json!({"type":"Int32","value":"7"}));
+    grid["lengths"] = json!([3, 2]);
+    assert!(compare("containers", &result).is_err());
+    result["records"][2]["value"]["lengths"] = json!([2, 2]);
+    assert!(decode(&result).is_err());
 }
 
 #[test]

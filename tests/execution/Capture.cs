@@ -29,10 +29,17 @@ public sealed class Capture : PSHost
         if (value is PSObject ps) value = ps.BaseObject;
         if (value == null) return new { type = "Null" };
         string type = value.GetType().Name;
-        if (value is Array array && array.Rank == 1) {
+        if (value is Array array) {
             var items = new List<object>();
             foreach (object item in array) items.Add(Typed(item, depth + 1));
-            return new { type = "Array", element = array.GetType().GetElementType().Name, items };
+            var lengths = new int[array.Rank];
+            var lowerBounds = new int[array.Rank];
+            for (int i = 0; i < array.Rank; i++) {
+                lengths[i] = array.GetLength(i);
+                lowerBounds[i] = array.GetLowerBound(i);
+            }
+            return new { type = "Array", element = array.GetType().GetElementType().Name,
+                         lengths, lowerBounds, items };
         }
         if (value is IDictionary map) {
             var keys = new List<string>();
@@ -43,8 +50,8 @@ public sealed class Capture : PSHost
             return new { type, entries };
         }
         if (value is string || value is bool) return new { type, value };
-        if (value is IFormattable number && (value.GetType().IsPrimitive || value is decimal))
-            return new { type, value = number.ToString(null, CultureInfo.InvariantCulture) };
+        if (value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal)
+            return new { type, value = ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture) };
         throw new NotSupportedException("Unsupported fixture value: " + type);
     }
 
