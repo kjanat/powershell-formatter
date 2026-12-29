@@ -104,8 +104,17 @@ pub struct Dictionary {
 /// Fold one character for ordinal case-insensitive lookup. Preserve scalar
 /// boundaries (ß does not become SS) and the invariant I/S exceptions.
 pub fn ordinal_uppercase(c: char) -> char {
-    if matches!(c, 'ı' | 'ſ') {
-        return c;
+    // Rust expands Greek iota subscripts in full uppercase. Ordinal
+    // comparison uses the corresponding one-character Unicode mapping.
+    match c {
+        'ı' | 'ſ' => return c,
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
+            return char::from_u32(u32::from(c) + 8).unwrap();
+        }
+        '\u{1fb3}' => return '\u{1fbc}',
+        '\u{1fc3}' => return '\u{1fcc}',
+        '\u{1ff3}' => return '\u{1ffc}',
+        _ => {}
     }
     let mut upper = c.to_uppercase();
     let first = upper.next().unwrap();

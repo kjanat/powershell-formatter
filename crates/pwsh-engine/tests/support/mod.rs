@@ -239,8 +239,17 @@ fn valid_elements(element: &str, items: &[Typed]) -> bool {
     items.iter().all(|item| match item {
         Null {} => true,
         Array {
-            element, lengths, ..
-        } => lengths.len() == rank && compatible_element(inner, element),
+            element,
+            lengths,
+            lower_bounds,
+            ..
+        } => {
+            // A [] slot requires a zero-based vector. Nonzero rank-one
+            // bounds describe a different CLR array type, written [*].
+            lengths.len() == rank
+                && (rank != 1 || lower_bounds.as_slice() == [0])
+                && compatible_element(inner, element)
+        }
         _ => false,
     })
 }
@@ -283,7 +292,14 @@ impl Typed {
                     && valid_elements(element, items)
                     && items.iter().all(Self::valid)
             }
-            Self::Hashtable { entries } | Self::OrderedDictionary { entries } => {
+            Self::Hashtable { entries } => {
+                // Capture sorts with StringComparer.Ordinal over UTF-16 code units.
+                entries
+                    .windows(2)
+                    .all(|pair| pair[0].key.encode_utf16().lt(pair[1].key.encode_utf16()))
+                    && entries.iter().all(|entry| entry.value.valid())
+            }
+            Self::OrderedDictionary { entries } => {
                 let mut keys = std::collections::BTreeSet::new();
                 entries
                     .iter()

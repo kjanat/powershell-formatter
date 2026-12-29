@@ -299,3 +299,45 @@ fn assignment_errors_resume_after_inner_writes() {
     );
     assert_eq!(session.live_objects(), 0);
 }
+
+#[test]
+fn greek_iota_subscripts_use_simple_uppercase() {
+    assert_eq!(
+        outputs("$ᾀ=42; $ᾈ; $a=@{}; $a.ᾀ=23; $a.ᾈ; function ᾳ($ᾐ) { $ᾘ }; ᾼ 12"),
+        [42, 23, 12].map(Value::Int32)
+    );
+}
+
+#[test]
+fn string_members_distinguish_read_only_and_parameterized_properties() {
+    let mut session = Session::default();
+    let mut events = Vec::new();
+    assert_eq!(
+        pwsh_engine::run_with_streams(&mut session, "$x='abc'; $x.lEnGth=4; $x.Length", |event| {
+            events.push(
+                event
+                    .map(|r| r.value().clone())
+                    .map_err(|e| e.stream_record().unwrap()),
+            );
+            Continue(())
+        })
+        .unwrap(),
+        Continue(())
+    );
+    assert_eq!(
+        events,
+        [
+            Err((
+                "PropertyAssignmentException",
+                "'lEnGth' is a ReadOnly property.".into()
+            )),
+            Ok(Value::Int32(3))
+        ]
+    );
+    for source in ["$x='abc'; $x.Chars", "$x='abc'; $x.cHaRs=42"] {
+        assert!(matches!(
+            run(&mut session, source, |_| panic!()),
+            Err(Error::Unsupported(_))
+        ));
+    }
+}

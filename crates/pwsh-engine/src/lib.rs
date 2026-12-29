@@ -24,6 +24,7 @@ pub enum Error {
     ExpectedDictionary(Span),
     PropertyNotFound(BindingError),
     PropertyAssignmentException(BindingError),
+    ReadOnlyProperty(BindingError),
     Throw { span: Span, value: Retained },
     CallDepth(Span),
 }
@@ -45,6 +46,12 @@ impl Error {
                         "Cannot overwrite variable {} because it is read-only or constant.",
                         binding.name
                     ),
+                ));
+            }
+            Self::ReadOnlyProperty(binding) => {
+                return Some((
+                    "PropertyAssignmentException",
+                    format!("'{}' is a ReadOnly property.", binding.name),
                 ));
             }
             Self::PropertyNotFound(binding) => ("PropertyNotFound", binding),
@@ -241,6 +248,7 @@ fn read(
                 }
             }
             (Value::Null, "COUNT" | "LENGTH") => Value::Int32(0),
+            (Value::String(_), "CHARS") => return Err(unsupported()),
             (Value::String(text), "LENGTH") => size(text.encode_utf16().count())?,
             (_, "COUNT" | "LENGTH") => Value::Int32(1),
             _ => Value::Null,
@@ -300,6 +308,12 @@ fn assign(
                 };
                 return Err(match receiver {
                     Value::Null => Error::PropertyNotFound(binding),
+                    Value::String(_) if key.eq_ignore_ascii_case("Length") => {
+                        Error::ReadOnlyProperty(binding)
+                    }
+                    Value::String(_) if key.eq_ignore_ascii_case("Chars") => {
+                        Error::Unsupported(span)
+                    }
                     _ => Error::PropertyAssignmentException(binding),
                 });
             }
@@ -460,6 +474,7 @@ pub fn run_with_streams(
                 Err(
                     error @ (Error::VariableNotWritable(_)
                     | Error::PropertyNotFound(_)
+                    | Error::ReadOnlyProperty(_)
                     | Error::PropertyAssignmentException(_)),
                 ) => {
                     if emit(Err(error)).is_break() {

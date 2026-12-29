@@ -90,6 +90,10 @@ fn array_declarations_constrain_items_even_in_nested_arrays() {
         })
     };
     assert!(accepts("Object[]", vec![nested("String")]));
+    let mut shifted = nested("Int32");
+    shifted["lowerBounds"] = json!([100]);
+    assert!(!accepts("Int32[]", vec![shifted.clone()]));
+    assert!(accepts("Object", vec![shifted]));
     assert!(!accepts("Object[]", vec![nested("Int32")]));
     assert!(!accepts("Object[]", vec![nested("banana[]")]));
     let string = json!({"type":"String","value":"x"});
@@ -100,6 +104,22 @@ fn array_declarations_constrain_items_even_in_nested_arrays() {
     for name in ["banana", "banana[]", "banana[,][]", "Int32[foo]", ""] {
         assert!(!accepts(name, vec![]), "{name}");
     }
+}
+
+#[test]
+fn hashtable_keys_follow_clr_ordinal_order() {
+    let mut result = SNAPSHOT["cases"]["containers"]["result"].clone();
+    // The surrogate pair for U+10000 sorts before U+E000 in UTF-16.
+    result["records"][1]["value"]["entries"][0]["key"] = "\u{10000}".into();
+    result["records"][1]["value"]["entries"][1]["key"] = "\u{e000}".into();
+    assert!(decode(&result).is_ok());
+    result["records"][1]["value"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert!(decode(&result).is_err());
+    result["records"][1]["value"]["type"] = "OrderedDictionary".into();
+    assert!(decode(&result).is_ok());
 }
 
 #[test]
