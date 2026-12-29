@@ -1,0 +1,614 @@
+{
+  "version": "7.7.1",
+  "culture": "en-US",
+  "cases": {
+    "function-output": {
+      "source": "function F { 1; return 2,3; 4 }\nF | ForEach-Object { $_ * 2 }",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "2"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "4"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "6"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "range": {
+      "source": "1..5 | ForEach-Object { $_ * 2 }",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "2"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "4"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "6"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "8"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "10"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "empty": {
+      "source": "$x = 1",
+      "input": [],
+      "result": {
+        "records": [],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "null": {
+      "source": "$null",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Null"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "array": {
+      "source": ",(1,2)",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Array",
+              "element": "Object",
+              "lengths": [
+                2
+              ],
+              "lowerBounds": [
+                0
+              ],
+              "items": [
+                {
+                  "type": "Int32",
+                  "value": "1"
+                },
+                {
+                  "type": "Int32",
+                  "value": "2"
+                }
+              ]
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "enumerated": {
+      "source": "1,2",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "2"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "scalars": {
+      "source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d; [single]1.25; [double]1.25",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int64",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Byte",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "SByte",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int16",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "UInt16",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "UInt32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "UInt64",
+              "value": "18446744073709551615"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Boolean",
+              "value": true
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Decimal",
+              "value": "1.25"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Single",
+              "value": "1.25"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "1.25"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "containers": {
+      "source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }; $grid = [int[,]]::new(2,3); $grid[1,0] = 7; ,$grid; ,([int[][]]@(@(1,2),@(3,4),$null))",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "OrderedDictionary",
+              "entries": [
+                {
+                  "key": "z",
+                  "value": {
+                    "type": "Array",
+                    "element": "Int32",
+                    "lengths": [
+                      2
+                    ],
+                    "lowerBounds": [
+                      0
+                    ],
+                    "items": [
+                      {
+                        "type": "Int32",
+                        "value": "1"
+                      },
+                      {
+                        "type": "Int32",
+                        "value": "2"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "key": "a",
+                  "value": {
+                    "type": "Hashtable",
+                    "entries": []
+                  }
+                },
+                {
+                  "key": "nested",
+                  "value": {
+                    "type": "Array",
+                    "element": "Object",
+                    "lengths": [
+                      2
+                    ],
+                    "lowerBounds": [
+                      0
+                    ],
+                    "items": [
+                      {
+                        "type": "Null"
+                      },
+                      {
+                        "type": "String",
+                        "value": "雪"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Hashtable",
+              "entries": [
+                {
+                  "key": "a",
+                  "value": {
+                    "type": "Int32",
+                    "value": "1"
+                  }
+                },
+                {
+                  "key": "z",
+                  "value": {
+                    "type": "Int32",
+                    "value": "2"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Array",
+              "element": "Int32",
+              "lengths": [
+                2,
+                3
+              ],
+              "lowerBounds": [
+                0,
+                0
+              ],
+              "items": [
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "7"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                },
+                {
+                  "type": "Int32",
+                  "value": "0"
+                }
+              ]
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Array",
+              "element": "Int32[]",
+              "lengths": [
+                3
+              ],
+              "lowerBounds": [
+                0
+              ],
+              "items": [
+                {
+                  "type": "Array",
+                  "element": "Int32",
+                  "lengths": [
+                    2
+                  ],
+                  "lowerBounds": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "type": "Int32",
+                      "value": "1"
+                    },
+                    {
+                      "type": "Int32",
+                      "value": "2"
+                    }
+                  ]
+                },
+                {
+                  "type": "Array",
+                  "element": "Int32",
+                  "lengths": [
+                    2
+                  ],
+                  "lowerBounds": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "type": "Int32",
+                      "value": "3"
+                    },
+                    {
+                      "type": "Int32",
+                      "value": "4"
+                    }
+                  ]
+                },
+                {
+                  "type": "Null"
+                }
+              ]
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "pipeline-input": {
+      "source": "process { $_ }",
+      "input": [
+        "second",
+        "first"
+      ],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "second"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "first"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "streams": {
+      "source": "'before'; Write-Warning 'same'; 'same'; Write-Verbose 'detail' -Verbose; Write-Debug 'trace' -Debug; Write-Information 'notice' -InformationAction Continue; Write-Error 'recoverable' -ErrorId FixtureError -ErrorAction Continue; 'after'",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "before"
+            }
+          },
+          {
+            "stream": "warning",
+            "message": "same"
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "same"
+            }
+          },
+          {
+            "stream": "verbose",
+            "message": "detail"
+          },
+          {
+            "stream": "debug",
+            "message": "trace"
+          },
+          {
+            "stream": "information",
+            "value": {
+              "type": "String",
+              "value": "notice"
+            }
+          },
+          {
+            "stream": "error",
+            "id": "FixtureError"
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "after"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "progress": {
+      "source": "Write-Progress -Activity Copy -Status Working -PercentComplete 50",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "progress",
+            "activity": "Copy",
+            "status": "Working",
+            "percent": 50
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "throw": {
+      "source": "1; throw 'stop'; 2",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "throw",
+          "status": 1,
+          "id": "stop"
+        }
+      }
+    },
+    "exit": {
+      "source": "1; exit 7; 2",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "exit",
+          "status": 7
+        }
+      }
+    }
+  }
+}

@@ -7,6 +7,7 @@ indentWidth = 2
 newLineKind = "lf"
 excludes    = [
   "target/**",
+  "tests/execution/oracle.json",
   "tests/corpus/files/**",
   "tests/powershell-oracle/ast/**",
   "tests/powershell-oracle/inputs/**",

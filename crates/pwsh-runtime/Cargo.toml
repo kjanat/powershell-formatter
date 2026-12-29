@@ -1,0 +1,17 @@
+[package]
+name                   = "pwsh-runtime"
+version.workspace      = true
+authors.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+description            = "PowerShell runtime conformance tests"
+repository.workspace   = true
+license.workspace      = true
+publish                = false
+
+[dev-dependencies]
+serde.workspace      = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
