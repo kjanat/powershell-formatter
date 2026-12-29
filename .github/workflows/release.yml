@@ -104,7 +104,7 @@ jobs:
         with: { targets: wasm32-unknown-unknown }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: npm install --global "npm@$(node -p 'require("./package.json").devEngines.packageManager.version')"
       - uses: kjanat/kprint@action/v1/install
       - name: Get wasm-bindgen-cli version
         run: bindgen="$(yq '.workspace.dependencies.wasm-bindgen' Cargo.toml)"; echo "bindgen=${bindgen#=}" >> "${GITHUB_ENV}"
@@ -203,7 +203,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .node-version, package-manager-cache: false, registry-url: https://registry.npmjs.org }
-      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: npm install --global "npm@$(node -p 'require("./package.json").devEngines.packageManager.version')"
       - uses: actions/download-artifact@v8
         with: { name: npm-tarballs, path: npm-tarballs }
       - name: npm publish (${{ matrix.pkg }})
@@ -239,7 +239,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .node-version, package-manager-cache: false }
-      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: npm install --global "npm@$(node -p 'require("./package.json").devEngines.packageManager.version')"
       - uses: actions/download-artifact@v8
         with: { name: jsr-assets, path: packages }
       # Republishing an existing version is a no-op, so a re-run is safe.

@@ -11,7 +11,7 @@ test('npm pack manifest is exactly the contract', () => {
 	/** @type {{ files: { path: string }[] }[]} */
 	const reports = JSON.parse(
 		execFileSync('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], {
-		cwd: dirname(import.meta.dirname),
+			cwd: dirname(import.meta.dirname),
 			encoding: 'utf8',
 		}),
 	);

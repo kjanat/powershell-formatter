@@ -1,9 +1,13 @@
 //! Generate static completions without linking Fujo into the formatter.
-use fujo_complete::{Shell, generate_with_options};
-use fujo_core::command::{Builtins, CommandSchema, ProgramSchema};
+use fujo_complete::Shell;
+use fujo_complete::generate_with_options;
+use fujo_core::arg;
+use fujo_core::command::Builtins;
+use fujo_core::command::CommandSchema;
+use fujo_core::command::ProgramSchema;
+use fujo_core::flag;
 use fujo_core::parse::ParseOptions;
 use fujo_core::schema::PathChecks;
-use fujo_core::{arg, flag};
 use std::path::PathBuf;
 
 fn main() {

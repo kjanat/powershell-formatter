@@ -1,6 +1,7 @@
 //! Diagnostics shared by the scanner, structural parser, and formatter.
 
-use crate::span::{Position, Span};
+use crate::span::Position;
+use crate::span::Span;
 
 /// Machine-readable diagnostic codes. Codes are stable public API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

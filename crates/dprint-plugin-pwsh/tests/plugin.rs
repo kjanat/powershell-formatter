@@ -2,12 +2,16 @@
 //! host needed); the true end-to-end check against the real dprint binary
 //! lives in `tests/e2e.sh`.
 
-use dprint_core::configuration::{ConfigKeyMap, ConfigKeyValue, GlobalConfiguration};
+use dprint_core::configuration::ConfigKeyMap;
+use dprint_core::configuration::ConfigKeyValue;
+use dprint_core::configuration::GlobalConfiguration;
 use dprint_core::formatting::ArenaPool;
-use dprint_core::plugins::{
-    FileMatchingInfo, NullCancellationToken, SyncFormatRequest, SyncPluginHandler,
-};
-use dprint_plugin_pwsh::{PowerShellPluginHandler, resolve_config};
+use dprint_core::plugins::FileMatchingInfo;
+use dprint_core::plugins::NullCancellationToken;
+use dprint_core::plugins::SyncFormatRequest;
+use dprint_core::plugins::SyncPluginHandler;
+use dprint_plugin_pwsh::PowerShellPluginHandler;
+use dprint_plugin_pwsh::resolve_config;
 use std::path::Path;
 
 fn format_text(config_entries: &[(&str, ConfigKeyValue)], source: &str) -> Option<String> {
@@ -153,5 +157,5 @@ fn plugin_info_sanity() {
     assert!(info.update_url.is_some());
     let matching: FileMatchingInfo =
         resolve_config(ConfigKeyMap::new(), &GlobalConfiguration::default()).file_matching;
-    assert!(matching.file_extensions.contains(&"ps1".to_string()));
+    assert!(matching.file_extensions.iter().any(|ext| ext == "ps1"));
 }

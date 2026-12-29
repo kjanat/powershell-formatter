@@ -12,8 +12,8 @@ Example `dprint.json` configuration:
 
 ```json
 {
-	"pwsh": { "indentWidth": 4, "braceStyle": "sameLine" },
-	"plugins": ["<url-or-path-to>/plugin.wasm"]
+  "pwsh": { "indentWidth": 4, "braceStyle": "sameLine" },
+  "plugins": ["<url-or-path-to>/plugin.wasm"]
 }
 ```
 

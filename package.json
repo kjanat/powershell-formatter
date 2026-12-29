@@ -6,14 +6,15 @@
 		"packages/*"
 	],
 	"scripts": {
+		"fmt": "kprint fmt",
 		"test": "npm test --workspaces",
 		"typecheck": "npm run typecheck --workspaces"
 	},
 	"devDependencies": {
+		"@kprint/kprint": "^0.72.0",
 		"runner-run": "^0.28.0",
-		"typescript": "^7.1.2"
+		"tsrs": "^7.1.0"
 	},
-	"packageManager": "npm@12",
 	"devEngines": {
 		"packageManager": {
 			"name": "npm",

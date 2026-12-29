@@ -1,8 +1,12 @@
 //! PSUseConsistentWhitespace: spaces around braces, parens, operators,
 //! pipes, and separators.
 
-use crate::engine::{Engine, LineState};
-use pwsh_parser::{Keyword, OperatorKind, TokenFlags, TokenKind};
+use crate::engine::Engine;
+use crate::engine::LineState;
+use pwsh_parser::Keyword;
+use pwsh_parser::OperatorKind;
+use pwsh_parser::TokenFlags;
+use pwsh_parser::TokenKind;
 
 /// Width in characters of a same-line gap (0 when empty).
 fn gap_width(engine: &Engine<'_>, pos: usize) -> usize {

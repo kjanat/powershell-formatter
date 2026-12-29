@@ -3,8 +3,11 @@
 //! This crate is a thin serialization boundary: JS values in, JS values out;
 //! all formatting policy stays in `pwsh-formatter`.
 
-use pwsh_formatter::{FormatOptions, FormatRange, JsonCatalog};
-use serde::{Deserialize, Serialize};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::FormatRange;
+use pwsh_formatter::JsonCatalog;
+use serde::Deserialize;
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 #[derive(Serialize)]

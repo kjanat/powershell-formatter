@@ -2,8 +2,10 @@
 //! `tests/powershell-oracle/inputs`, and `tests/pssa-parity/inputs` must
 //! survive scanning and formatting with strong guarantees.
 
-use pwsh_formatter::{FormatOptions, format};
-use pwsh_parser::{TokenKind, tokenize};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
+use pwsh_parser::TokenKind;
+use pwsh_parser::tokenize;
 use std::path::PathBuf;
 
 fn corpus_files() -> Vec<PathBuf> {

@@ -16,12 +16,29 @@ mod span;
 mod structure;
 mod token;
 
-pub use diag::{Diagnostic, DiagnosticCode, Severity};
-pub use lexer::{Cursor, LexOutput, Mode as ScanMode, tokenize};
+pub use diag::Diagnostic;
+pub use diag::DiagnosticCode;
+pub use diag::Severity;
+pub use lexer::Cursor;
+pub use lexer::LexOutput;
+pub use lexer::Mode as ScanMode;
+pub use lexer::tokenize;
 pub use operator::Operator;
-pub use span::{LineIndex, Position, Span};
-pub use structure::{BlockKind, Node, NodeKind, ParseResult, Statement, StatementKind, parse};
-pub use token::{Keyword, OperatorKind, Token, TokenFlags, TokenKind};
+pub use span::LineIndex;
+pub use span::Position;
+pub use span::Span;
+pub use structure::BlockKind;
+pub use structure::Node;
+pub use structure::NodeKind;
+pub use structure::ParseResult;
+pub use structure::Statement;
+pub use structure::StatementKind;
+pub use structure::parse;
+pub use token::Keyword;
+pub use token::OperatorKind;
+pub use token::Token;
+pub use token::TokenFlags;
+pub use token::TokenKind;
 
 #[cfg(test)]
 mod tests {

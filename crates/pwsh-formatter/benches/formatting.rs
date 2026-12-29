@@ -3,8 +3,10 @@
 //!
 //! Run: `cargo bench -p pwsh-formatter`
 
-use pwsh_formatter::{FormatOptions, format};
-use pwsh_parser::{parse, tokenize};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
+use pwsh_parser::parse;
+use pwsh_parser::tokenize;
 
 fn tiny() -> String {
     "if ($x) { Get-Item $x }\n".to_owned()

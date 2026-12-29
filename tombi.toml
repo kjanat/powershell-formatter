@@ -4,11 +4,10 @@
 #
 # curl -fsSLo "${OUT:-tombi.toml}" https://github.com/kjanat/kjanat/raw/HEAD/configs/tombi.toml
 
-extends = "https://github.com/kjanat/kjanat/raw/HEAD/configs/tombi.toml"
+extends      = ["https://github.com/kjanat/kjanat/raw/HEAD/configs/tombi.toml?raw"]
 toml-version = "v1.0.0"
 
 [files]
 include              = ["**/*.toml", "**/.*.toml"]
 exclude              = ["**/fixtures", "**/.cache/**/*.toml"]
 respect-ignore-files = true
-

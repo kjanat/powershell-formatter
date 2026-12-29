@@ -1,6 +1,11 @@
 //! The registered forms correspond to the public-API constructions in
 //! tests/powershell-oracle/audit-traversal.ps1, independent of a DSC host.
-use pwsh_ast::{ConfigurationType, Nested, Node, ParseContext, parse, parse_with_context};
+use pwsh_ast::ConfigurationType;
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::ParseContext;
+use pwsh_ast::parse;
+use pwsh_ast::parse_with_context;
 
 #[test]
 fn keyword_metadata_is_local_to_one_parse() {

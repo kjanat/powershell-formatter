@@ -1,6 +1,13 @@
 //! Statements that own a pipeline, condition or nested statement list.
-use super::{K, Mode, Node, NodeId, Parser, Span};
-use crate::{Clause, Keyword, SwitchFlags};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Parser;
+use super::Span;
+use crate::Clause;
+use crate::Keyword;
+use crate::SwitchFlags;
 
 impl Parser<'_> {
     pub(super) fn partial(&mut self, span: Span, children: Vec<NodeId>) -> NodeId {

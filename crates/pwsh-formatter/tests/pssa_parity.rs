@@ -7,10 +7,12 @@
 //! from the same PowerShell session so command/parameter casing is exercised
 //! without a runspace.
 
-use pwsh_formatter::{
-    BraceStyle, BranchKeywordPlacement, FormatOptions, JsonCatalog, PipelineIndentation,
-    format_with_catalog,
-};
+use pwsh_formatter::BraceStyle;
+use pwsh_formatter::BranchKeywordPlacement;
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::JsonCatalog;
+use pwsh_formatter::PipelineIndentation;
+use pwsh_formatter::format_with_catalog;
 use std::path::PathBuf;
 
 fn parity_dir() -> PathBuf {

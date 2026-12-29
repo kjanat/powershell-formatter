@@ -1,4 +1,8 @@
-use pwsh_ast::{Nested, Node, Span, Visit, parse};
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::Span;
+use pwsh_ast::Visit;
+use pwsh_ast::parse;
 
 const CLASS: &str = include_str!("../../../tests/powershell-oracle/ast/inputs/decl-class.ps1");
 const ENUM: &str = include_str!("../../../tests/powershell-oracle/ast/inputs/decl-enum.ps1");

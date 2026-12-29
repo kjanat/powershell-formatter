@@ -17,13 +17,21 @@ mod engine;
 mod options;
 mod phases;
 
-pub use catalog::{CommandCatalog, JsonCatalog};
-pub use options::{
-    BraceStyle, BranchKeywordPlacement, EndOfLine, FormatOptions, PipelineIndentation,
-};
-pub use pwsh_parser::{Diagnostic, DiagnosticCode, Position, Severity, Span};
+pub use catalog::CommandCatalog;
+pub use catalog::JsonCatalog;
+pub use options::BraceStyle;
+pub use options::BranchKeywordPlacement;
+pub use options::EndOfLine;
+pub use options::FormatOptions;
+pub use options::PipelineIndentation;
+pub use pwsh_parser::Diagnostic;
+pub use pwsh_parser::DiagnosticCode;
+pub use pwsh_parser::Position;
+pub use pwsh_parser::Severity;
+pub use pwsh_parser::Span;
 
-use pwsh_parser::{LineIndex, parse};
+use pwsh_parser::LineIndex;
+use pwsh_parser::parse;
 
 /// The outcome of a formatting request.
 #[derive(Debug, Clone, PartialEq, Eq)]

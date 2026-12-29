@@ -1,5 +1,8 @@
-use pwsh_ast::{Nested, Visit, parse};
-use std::{fs, path::Path};
+use pwsh_ast::Nested;
+use pwsh_ast::Visit;
+use pwsh_ast::parse;
+use std::fs;
+use std::path::Path;
 
 fn inspect(source: &str) {
     let result = parse(source);
@@ -62,7 +65,10 @@ fn bounded_stack() {
 }
 
 fn deep_node() -> pwsh_ast::Node {
-    use pwsh_ast::{Node, Span, TypeComponents, TypeName};
+    use pwsh_ast::Node;
+    use pwsh_ast::Span;
+    use pwsh_ast::TypeComponents;
+    use pwsh_ast::TypeName;
 
     fn leaf() -> TypeName {
         TypeName {
@@ -162,7 +168,8 @@ fn manual_type_metadata_formats_on_a_small_stack() {
 
 #[test]
 fn manual_type_metadata_drops_on_a_small_stack() {
-    use pwsh_ast::{Builder, Span};
+    use pwsh_ast::Builder;
+    use pwsh_ast::Span;
     std::thread::Builder::new()
         .stack_size(128 * 1024)
         .spawn(|| {

@@ -1,4 +1,7 @@
-use super::{K, Mode, Parser, Span};
+use super::K;
+use super::Mode;
+use super::Parser;
+use super::Span;
 use crate::TypeName;
 
 impl Parser<'_> {

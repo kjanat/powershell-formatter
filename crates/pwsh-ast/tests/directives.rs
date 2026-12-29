@@ -1,4 +1,6 @@
-use pwsh_ast::{Node, UsingKind, parse};
+use pwsh_ast::Node;
+use pwsh_ast::UsingKind;
+use pwsh_ast::parse;
 
 #[test]
 fn unresolved_imports_are_syntax_not_host_requests() {

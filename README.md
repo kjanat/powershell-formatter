@@ -11,6 +11,8 @@ byte-for-byte against the real module; the previous WASM approach that
 dragged a .NET runtime along weighed ~19 MB — this one is **282 KB** (105 KB
 gzipped).
 
+<!-- dprint-ignore -->
+
 ```powershell
 # before
 IF($x-EQ 1){'yes'}ELSE{'no'}
@@ -42,8 +44,8 @@ For Bash, Zsh, Fish and PowerShell, see [shell completions](cli/psfmt/README.md#
 
 ```jsonc
 {
-	"pwsh": { "indentWidth": 4, "braceStyle": "sameLine" },
-	"plugins": ["<url-or-path-to>/plugin.wasm"]
+  "pwsh": { "indentWidth": 4, "braceStyle": "sameLine" },
+  "plugins": ["<url-or-path-to>/plugin.wasm"]
 }
 ```
 

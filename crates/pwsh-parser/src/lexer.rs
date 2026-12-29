@@ -11,10 +11,18 @@
 //! in `tests/powershell-oracle`; when in doubt, PowerShell wins.
 
 mod cursor;
-use crate::diag::{Diagnostic, DiagnosticCode, Severity};
-use crate::operator::{dash_word, is_dash};
-use crate::span::{LineIndex, Span};
-use crate::token::{Keyword, OperatorKind, Token, TokenFlags, TokenKind};
+use crate::diag::Diagnostic;
+use crate::diag::DiagnosticCode;
+use crate::diag::Severity;
+use crate::operator::dash_word;
+use crate::operator::is_dash;
+use crate::span::LineIndex;
+use crate::span::Span;
+use crate::token::Keyword;
+use crate::token::OperatorKind;
+use crate::token::Token;
+use crate::token::TokenFlags;
+use crate::token::TokenKind;
 pub use cursor::Cursor;
 use cursor::Undo;
 

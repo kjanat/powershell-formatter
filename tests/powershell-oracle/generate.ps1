@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force -Path $fixtures | Out-Null
 
 $pin = [IO.File]::ReadAllText("$root/fixtures/VERSION").Trim()
 if ($PSVersionTable.PSVersion.ToString() -ne $pin) {
-    throw "Token fixtures require PowerShell $pin. See docs/oracles.md for version changes."
+	throw "Token fixtures require PowerShell $pin. See docs/oracles.md for version changes."
 }
 
 Get-ChildItem $inputs -Filter *.ps1 | ForEach-Object {

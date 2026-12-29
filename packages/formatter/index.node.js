@@ -2,8 +2,8 @@
  * Node.js entry point. Loads the wasm from disk synchronously on first use;
  * the API stays async to match the browser entry.
  */
-import { readFileSync } from 'node:fs';
 import * as bindings from '#wasm';
+import { readFileSync } from 'node:fs';
 
 /** @typedef {import('#js').CommandCatalog} CommandCatalog */
 /** @typedef {import('#js').FormatOptions}  FormatOptions */
@@ -31,10 +31,9 @@ function ensureInitialized(input) {
 	// `initialized` is only set after initSync returns, so a failed load
 	// leaves the module retryable rather than permanently broken.
 	bindings.initSync({
-		module:
-			/** @type {import('#wasm').SyncInitInput} */ (
-				module
-			),
+		module: /** @type {import('#wasm').SyncInitInput} */ (
+			module
+		),
 	});
 	initInput = input;
 	initialized = true;

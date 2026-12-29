@@ -1,7 +1,15 @@
 //! Expand one protected string or generic token without splicing the inner
 //! scanner's tokens into the formatter stream.
-use super::{K, Mode, Node, NodeId, ParseError, Parser, Span, scan_errors};
-use crate::{StringConstantType as Style, TokenFlags};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::ParseError;
+use super::Parser;
+use super::Span;
+use super::scan_errors;
+use crate::StringConstantType as Style;
+use crate::TokenFlags;
 
 fn single(c: char) -> bool {
     matches!(c, '\'' | '\u{2018}'..='\u{201b}')

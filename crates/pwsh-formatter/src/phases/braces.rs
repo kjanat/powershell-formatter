@@ -6,9 +6,12 @@
 //! for the close-brace rule — to multi-line hashtable braces. Script blocks
 //! used as expressions or command arguments are never moved.
 
-use crate::engine::{Engine, LineState};
-use crate::options::{BraceStyle, BranchKeywordPlacement};
-use pwsh_parser::{Keyword, TokenKind};
+use crate::engine::Engine;
+use crate::engine::LineState;
+use crate::options::BraceStyle;
+use crate::options::BranchKeywordPlacement;
+use pwsh_parser::Keyword;
+use pwsh_parser::TokenKind;
 
 fn is_branch_keyword(kind: TokenKind) -> bool {
     matches!(

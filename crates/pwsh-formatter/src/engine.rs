@@ -12,7 +12,12 @@
 use crate::FormatOptions;
 use crate::catalog::CommandCatalog;
 use crate::options::EndOfLine;
-use pwsh_parser::{Keyword, ParseResult, Span, Token, TokenFlags, TokenKind};
+use pwsh_parser::Keyword;
+use pwsh_parser::ParseResult;
+use pwsh_parser::Span;
+use pwsh_parser::Token;
+use pwsh_parser::TokenFlags;
+use pwsh_parser::TokenKind;
 
 /// Line-structure decision for one gap.
 #[derive(Debug, Clone, PartialEq, Eq)]

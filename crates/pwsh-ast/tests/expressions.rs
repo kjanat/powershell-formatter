@@ -1,4 +1,9 @@
-use pwsh_ast::{Ast, Nested, Node, NodeKind, Span, parse};
+use pwsh_ast::Ast;
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::NodeKind;
+use pwsh_ast::Span;
+use pwsh_ast::parse;
 
 fn valid(source: &str) -> Ast {
     let result = parse(source);
