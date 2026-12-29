@@ -160,6 +160,66 @@ fn single(ast: &Ast, id: NodeId) -> Result<NodeId, Error> {
     }
 }
 
+// PowerShell 7.7.1 exposes these method groups on the scalar types
+// produced by read(). Querying a method differs from invoking it.
+fn scalar_method(value: &Value, name: &str) -> bool {
+    if !matches!(
+        value,
+        Value::Boolean(_) | Value::Int32(_) | Value::String(_)
+    ) {
+        return false;
+    }
+    match name {
+        "COMPARETO" | "EQUALS" | "GETHASHCODE" | "TOSTRING" | "GETTYPECODE" | "GETTYPE"
+        | "TOBOOLEAN" | "TOCHAR" | "TOSBYTE" | "TOBYTE" | "TOINT16" | "TOUINT16" | "TOINT32"
+        | "TOUINT32" | "TOINT64" | "TOUINT64" | "TOSINGLE" | "TODOUBLE" | "TODECIMAL"
+        | "TODATETIME" | "TOTYPE" => true,
+        "TRYFORMAT" => !matches!(value, Value::String(_)),
+        "GETBYTECOUNT"
+        | "GETSHORTESTBITLENGTH"
+        | "TRYWRITEBIGENDIAN"
+        | "TRYWRITELITTLEENDIAN"
+        | "WRITEBIGENDIAN"
+        | "WRITELITTLEENDIAN" => matches!(value, Value::Int32(_)),
+        "ENDSWITH"
+        | "STARTSWITH"
+        | "CLONE"
+        | "COPYTO"
+        | "TRYCOPYTO"
+        | "TOCHARARRAY"
+        | "GETPINNABLEREFERENCE"
+        | "GETENUMERATOR"
+        | "ENUMERATERUNES"
+        | "ISNORMALIZED"
+        | "NORMALIZE"
+        | "GET_CHARS"
+        | "GET_LENGTH"
+        | "INSERT"
+        | "PADLEFT"
+        | "PADRIGHT"
+        | "REMOVE"
+        | "REPLACE"
+        | "REPLACELINEENDINGS"
+        | "SPLIT"
+        | "SUBSTRING"
+        | "TOLOWER"
+        | "TOLOWERINVARIANT"
+        | "TOUPPER"
+        | "TOUPPERINVARIANT"
+        | "TOUPPERORDINAL"
+        | "TOLOWERORDINAL"
+        | "TRIM"
+        | "TRIMSTART"
+        | "TRIMEND"
+        | "CONTAINS"
+        | "INDEXOF"
+        | "INDEXOFANY"
+        | "LASTINDEXOF"
+        | "LASTINDEXOFANY" => matches!(value, Value::String(_)),
+        _ => false,
+    }
+}
+
 // Member chains use an explicit stack, independent of the host stack size.
 fn read(
     ast: &Ast,
@@ -268,6 +328,7 @@ fn read(
             (Value::Null, "COUNT" | "LENGTH") => Value::Int32(0),
             (Value::String(_), "CHARS") => member_size(1)?,
             (Value::String(text), "LENGTH") => size(text.encode_utf16().count())?,
+            (scalar, method) if scalar_method(scalar, method) => member_size(1)?,
             (_, "COUNT" | "LENGTH") => Value::Int32(1),
             _ => Value::Null,
         };

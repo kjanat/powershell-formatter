@@ -361,3 +361,19 @@ fn bound_members_are_distinct_from_absent_keys() {
         [Value::Int32(1), Value::Int32(2), Value::Null]
     );
 }
+
+#[test]
+fn scalar_method_groups_are_receiver_specific() {
+    assert_eq!(
+        outputs(
+            "'abc'.ToUpper.Count; $n=42; $n.TryFormat.Count; $true.Equals.Length; $n.ToUpper.Count; $false.GetByteCount.Count; 'abc'.Missing.Count"
+        ),
+        [1, 1, 1, 0, 0, 0].map(Value::Int32)
+    );
+    for source in ["'abc'.ToUpper", "$n=42; $n.GetByteCount", "$false.tostring"] {
+        assert!(matches!(
+            run(&mut Session::default(), source, |_| panic!()),
+            Err(Error::Unsupported(_))
+        ));
+    }
+}
