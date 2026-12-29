@@ -112,7 +112,7 @@
 			}
 		},
 		"Azure/azure-powershell": {
-			"revision": "c431c050dadfe0cf4a01467ed27a6931b8a0d004",
+			"revision": "17421d17749f1ed7c9fff1c69d94e805ecfc7f04",
 			"license": "Apache-2.0",
 			"files": {
 				"az-AzError.ps1": {
