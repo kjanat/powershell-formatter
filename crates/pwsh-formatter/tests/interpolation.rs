@@ -1,5 +1,7 @@
-use pwsh_formatter::{FormatOptions, format};
-use pwsh_parser::{TokenKind, tokenize};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
+use pwsh_parser::TokenKind;
+use pwsh_parser::tokenize;
 
 fn protected(source: &str) -> Vec<&str> {
     tokenize(source)

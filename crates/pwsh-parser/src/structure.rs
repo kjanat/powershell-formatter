@@ -5,10 +5,15 @@
 //! where statements begin and end. This pass computes exactly that, in one
 //! linear walk, without ever re-lexing.
 
-use crate::diag::{Diagnostic, DiagnosticCode, Severity};
+use crate::diag::Diagnostic;
+use crate::diag::DiagnosticCode;
+use crate::diag::Severity;
 use crate::lexer::tokenize;
-use crate::span::{LineIndex, Span};
-use crate::token::{Keyword, Token, TokenKind};
+use crate::span::LineIndex;
+use crate::span::Span;
+use crate::token::Keyword;
+use crate::token::Token;
+use crate::token::TokenKind;
 
 /// What a delimiter pair encloses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

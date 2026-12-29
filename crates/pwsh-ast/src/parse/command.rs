@@ -1,6 +1,15 @@
 //! Command-mode words, parameters and positional arguments.
-use super::{K, Mode, Node, NodeId, Op, Parser, Span, Token};
-use crate::{InvocationOperator, OperatorKind, StringConstantType};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Op;
+use super::Parser;
+use super::Span;
+use super::Token;
+use crate::InvocationOperator;
+use crate::OperatorKind;
+use crate::StringConstantType;
 
 impl Parser<'_> {
     pub(super) fn command(&mut self) -> Option<NodeId> {

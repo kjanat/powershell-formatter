@@ -1,7 +1,14 @@
 //! File-scoped imports and restricted data sections. Names and module
 //! specifications are syntax only, never passed to a loader or command host.
-use super::{K, Mode, Node, NodeId, Parser, Span};
-use crate::{InvocationOperator, Keyword, UsingKind};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Parser;
+use super::Span;
+use crate::InvocationOperator;
+use crate::Keyword;
+use crate::UsingKind;
 
 impl Parser<'_> {
     pub(super) fn using_directives(&mut self) -> Vec<NodeId> {

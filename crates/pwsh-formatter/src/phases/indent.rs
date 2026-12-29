@@ -1,9 +1,11 @@
 //! PSUseConsistentIndentation: reindent every line based on delimiter
 //! nesting, pipeline style, and backtick continuations.
 
-use crate::engine::{Engine, LineState};
+use crate::engine::Engine;
+use crate::engine::LineState;
 use crate::options::PipelineIndentation;
-use pwsh_parser::{OperatorKind, TokenKind};
+use pwsh_parser::OperatorKind;
+use pwsh_parser::TokenKind;
 
 /// A pipeline (two or more elements joined by `|`) at one nesting level.
 struct Pipeline {

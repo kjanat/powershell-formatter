@@ -1,7 +1,8 @@
 //! Exact lexical operators for the grammar. The formatter keeps its coarser
 //! categories and the token span always retains the original spelling.
 
-use crate::token::{OperatorKind, TokenKind};
+use crate::token::OperatorKind;
+use crate::token::TokenKind;
 
 /// Characters PowerShell accepts as a dash (operator/parameter leader).
 pub(crate) fn is_dash(c: char) -> bool {

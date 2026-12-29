@@ -14,8 +14,18 @@ mod requirements;
 mod statement;
 mod types;
 
-use crate::{Ast, Builder, Node, NodeId, Span, SyntaxToken, Token, TokenKind as K};
-use pwsh_parser::{Cursor, DiagnosticCode, Operator as Op, ScanMode as Mode};
+use crate::Ast;
+use crate::Builder;
+use crate::Node;
+use crate::NodeId;
+use crate::Span;
+use crate::SyntaxToken;
+use crate::Token;
+use crate::TokenKind as K;
+use pwsh_parser::Cursor;
+use pwsh_parser::DiagnosticCode;
+use pwsh_parser::Operator as Op;
+use pwsh_parser::ScanMode as Mode;
 
 // PowerShell accepts case-insensitive prefixes for keyword parameters.
 // Callers supply names in resolution order (e.g. PSSnapin before PSEdition).

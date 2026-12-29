@@ -10,14 +10,22 @@
 //!   3  I/O error
 //!   4  input could not be formatted safely (preserved unchanged)
 
-use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::io::Read as _;
+use std::io::Write as _;
+use std::io::{self};
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pwsh_formatter::{
-    Diagnostic, FormatOptions, FormatRange, FormatResult, JsonCatalog, format, format_range,
-    format_range_with_catalog, format_with_catalog,
-};
+use pwsh_formatter::Diagnostic;
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::FormatRange;
+use pwsh_formatter::FormatResult;
+use pwsh_formatter::JsonCatalog;
+use pwsh_formatter::format;
+use pwsh_formatter::format_range;
+use pwsh_formatter::format_range_with_catalog;
+use pwsh_formatter::format_with_catalog;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

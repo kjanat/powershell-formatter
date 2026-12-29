@@ -6,7 +6,9 @@
 //! dprint plugin schema, and the JS API.
 
 #[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(feature = "serde")]
+use serde::Serialize;
 
 /// Where opening braces of statement blocks go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

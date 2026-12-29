@@ -1,6 +1,9 @@
 //! Run with `cargo run --offline -p pwsh-ast --example commands`.
 //! Inspect a partial script without executing any of its commands.
-use pwsh_ast::{Nested, Node, Visit, parse};
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::Visit;
+use pwsh_ast::parse;
 
 fn main() {
     let source = r#"function Show {

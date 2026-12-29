@@ -3,15 +3,23 @@
 //! This crate is protocol plumbing only: configuration resolution and the
 //! dprint plugin ABI. All formatting policy lives in `pwsh-formatter`.
 
-use dprint_core::configuration::{
-    ConfigKeyMap, ConfigKeyValue, ConfigurationDiagnostic, GlobalConfiguration, NewLineKind,
-};
-use dprint_core::plugins::{
-    CheckConfigUpdatesMessage, ConfigChange, FileMatchingInfo, FormatError, FormatResult,
-    PluginInfo, PluginResolveConfigurationResult, SyncFormatRequest, SyncHostFormatRequest,
-    SyncPluginHandler,
-};
-use pwsh_formatter::{EndOfLine, FormatOptions};
+use dprint_core::configuration::ConfigKeyMap;
+use dprint_core::configuration::ConfigKeyValue;
+use dprint_core::configuration::ConfigurationDiagnostic;
+use dprint_core::configuration::GlobalConfiguration;
+use dprint_core::configuration::NewLineKind;
+use dprint_core::plugins::CheckConfigUpdatesMessage;
+use dprint_core::plugins::ConfigChange;
+use dprint_core::plugins::FileMatchingInfo;
+use dprint_core::plugins::FormatError;
+use dprint_core::plugins::FormatResult;
+use dprint_core::plugins::PluginInfo;
+use dprint_core::plugins::PluginResolveConfigurationResult;
+use dprint_core::plugins::SyncFormatRequest;
+use dprint_core::plugins::SyncHostFormatRequest;
+use dprint_core::plugins::SyncPluginHandler;
+use pwsh_formatter::EndOfLine;
+use pwsh_formatter::FormatOptions;
 
 /// The resolved plugin configuration: the core options plus nothing else —
 /// the adapter adds no policy of its own.

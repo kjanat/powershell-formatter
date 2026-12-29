@@ -1,9 +1,12 @@
 //! Evidence from successfully replayed PowerShell traces. A reference parse
 //! exercises Rust traversal, never the (separate) Rust source grammar.
-use super::{NodeKind, Trace};
-use serde::{Deserialize, Serialize};
+use super::NodeKind;
+use super::Trace;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;

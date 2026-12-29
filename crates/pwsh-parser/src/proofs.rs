@@ -1,4 +1,6 @@
-use crate::{LineIndex, Position, Span};
+use crate::LineIndex;
+use crate::Position;
+use crate::Span;
 
 fn span() -> Span {
     let (start, end) = kani::any();

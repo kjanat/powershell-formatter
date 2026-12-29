@@ -1,8 +1,16 @@
 //! PRs verify the pinned probe against committed fixtures. Weekly jobs
 //! feed the same sources to a second, explicitly selected executable.
-use super::{CASES, Generator, Reference, case_seed, projection::compare, reduce};
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, env, fs};
+use super::CASES;
+use super::Generator;
+use super::Reference;
+use super::case_seed;
+use super::projection::compare;
+use super::reduce;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
 
 const ROOT: &str = "../../tests/powershell-oracle";
 const FIELDS: [&str; 4] = ["ast", "errors", "tokens", "trace"];

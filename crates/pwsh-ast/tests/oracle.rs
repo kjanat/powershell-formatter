@@ -1,7 +1,10 @@
 //! The default tests read checked-in data. Only the explicit audit uses fresh fixtures.
-use pwsh_ast::{LineIndex, NodeKind, Position};
+use pwsh_ast::LineIndex;
+use pwsh_ast::NodeKind;
+use pwsh_ast::Position;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;

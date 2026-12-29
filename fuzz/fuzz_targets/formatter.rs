@@ -4,7 +4,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pwsh_formatter::{FormatOptions, format};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
 use pwsh_parser::tokenize;
 
 fuzz_target!(|data: &[u8]| {

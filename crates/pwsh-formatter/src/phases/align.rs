@@ -1,7 +1,10 @@
 //! PSAlignAssignmentStatement: align `=` inside hashtables and enums.
 
-use crate::engine::{Engine, LineState};
-use pwsh_parser::{Keyword, OperatorKind, TokenKind};
+use crate::engine::Engine;
+use crate::engine::LineState;
+use pwsh_parser::Keyword;
+use pwsh_parser::OperatorKind;
+use pwsh_parser::TokenKind;
 
 /// One alignment site: the token ending the left-hand side and (for valued
 /// members) the `=` position.

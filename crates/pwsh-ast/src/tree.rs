@@ -1,6 +1,13 @@
-use crate::{LineIndex, Node, NodeKind, Position, Span, Token};
+use crate::LineIndex;
+use crate::Node;
+use crate::NodeKind;
+use crate::Position;
+use crate::Span;
+use crate::Token;
 use std::num::NonZeroUsize;
-use std::ops::{ControlFlow, Index, Range};
+use std::ops::ControlFlow;
+use std::ops::Index;
+use std::ops::Range;
 
 /// An identity within one builder and its resulting tree. Do not mix trees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

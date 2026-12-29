@@ -1,6 +1,11 @@
-use pwsh_parser::{
-    Cursor, DiagnosticCode, Operator, ScanMode, Span, TokenFlags, TokenKind, tokenize,
-};
+use pwsh_parser::Cursor;
+use pwsh_parser::DiagnosticCode;
+use pwsh_parser::Operator;
+use pwsh_parser::ScanMode;
+use pwsh_parser::Span;
+use pwsh_parser::TokenFlags;
+use pwsh_parser::TokenKind;
+use pwsh_parser::tokenize;
 
 #[test]
 fn changing_context_rescans_the_same_bytes() {

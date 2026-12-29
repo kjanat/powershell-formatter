@@ -3,9 +3,11 @@
 #[path = "../../../tests/powershell-oracle/token_categories.rs"]
 mod token_categories;
 
-use pwsh_parser::{Severity, parse};
+use pwsh_parser::Severity;
+use pwsh_parser::parse;
 use serde::Serialize;
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
+use std::io;
 
 #[derive(Serialize)]
 struct Projection {

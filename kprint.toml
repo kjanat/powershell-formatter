@@ -22,7 +22,7 @@ excludes    = [
 ]
 
 [[exec.commands]]
-command       = ["rustfmt", "--emit", "stdout"]
+command       = ["rustfmt", "+nightly", "--emit", "stdout"]
 exts          = ["rs"]
 cacheKeyFiles = ["rustfmt.toml", "rust-toolchain.toml"]
 

@@ -1,6 +1,13 @@
 //! The grammar and the lossless formatter drive the same lexer.
 
-use super::{Diagnostic, Frame, LexOutput, Lexer, Mode, Span, Token, TokenKind};
+use super::Diagnostic;
+use super::Frame;
+use super::LexOutput;
+use super::Lexer;
+use super::Mode;
+use super::Span;
+use super::Token;
+use super::TokenKind;
 
 /// Reversible delimiter-stack edits. Copying every enclosing frame on each
 /// peek would make scanning deeply nested expressions quadratic.

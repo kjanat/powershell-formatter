@@ -2,7 +2,8 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 
 fn psfmt() -> Command {
     Command::new(env!("CARGO_BIN_EXE_psfmt"))

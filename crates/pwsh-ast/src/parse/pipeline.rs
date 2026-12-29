@@ -1,7 +1,15 @@
 //! Assignments enclose the entire right-hand statement. Pipelines bind
 //! tighter than && and ||, which group left to right at the same precedence.
-use super::{K, Mode, Node, NodeId, Op, Parser, Span, Token};
-use crate::{Keyword, OperatorKind};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Op;
+use super::Parser;
+use super::Span;
+use super::Token;
+use crate::Keyword;
+use crate::OperatorKind;
 
 impl Parser<'_> {
     pub(super) fn statement(&mut self, rhs: bool) -> NodeId {
