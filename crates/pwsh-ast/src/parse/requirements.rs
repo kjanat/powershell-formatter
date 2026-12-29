@@ -87,24 +87,31 @@ impl Parser<'_> {
             let start = item.span.start;
             let modules_before = req.modules.len();
             let mut constant = true;
+            let mut invalid_module = false;
             loop {
                 if item.kind == K::AtCurly && option == Some("-modules") {
                     match module(&mut input, self.source) {
-                        Ok(spec) => req.modules.push(spec),
+                        Ok(spec) if !invalid_module => req.modules.push(spec),
+                        Ok(_) => {}
                         Err(id) => {
                             while let Some(t) = input.advance() {
                                 if t.kind == K::RCurly {
                                     break;
                                 }
                             }
-                            self.error(id, Span::new(item.span.start, input.position()));
-                            return;
+                            if id == "RequiresArgumentMustBeConstant" {
+                                constant = false;
+                            } else {
+                                invalid_module = true;
+                            }
                         }
                     }
                 } else if let Some(value) = literal(item, self.source) {
                     if option == Some("-modules") {
                         // Names and specification tables can alternate in one list.
-                        req.modules.push(module_named(value));
+                        if !invalid_module {
+                            req.modules.push(module_named(value));
+                        }
                     } else {
                         values.push(value);
                     }
@@ -130,6 +137,9 @@ impl Parser<'_> {
                 req.modules.truncate(modules_before);
                 self.error("RequiresArgumentMustBeConstant", span);
                 continue;
+            }
+            if invalid_module {
+                self.error("RequiresModuleInvalid", span);
             }
             if values.is_empty() {
                 continue;
@@ -283,6 +293,9 @@ fn module(input: &mut Cursor<'_>, source: &str) -> Result<ModuleSpecification, &
                 }
             }
             "maximumversion" => {
+                if !value.contains('.') {
+                    return Err(INVALID);
+                }
                 let bound = value.strip_suffix(".*").unwrap_or(&value);
                 version(&[bound.to_owned()]).ok_or(INVALID)?;
                 spec.maximum_version = Some(value);
