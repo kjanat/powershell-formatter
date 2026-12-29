@@ -13,3 +13,4 @@
 ### pwsh-runtime
 
 - Add an opt-in PowerShell execution oracle and offline Rust checks for typed output, stream order and termination.
+- Add inline values, shared arrays and dictionaries, retained host roots and cycle collection.

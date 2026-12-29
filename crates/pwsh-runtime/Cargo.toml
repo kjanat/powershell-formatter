@@ -4,12 +4,17 @@ version.workspace      = true
 authors.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
-description            = "PowerShell runtime conformance tests"
+description            = "PowerShell values and session storage"
 repository.workspace   = true
 license.workspace      = true
 publish                = false
 
+[[bench]]
+harness = false
+name    = "values"
+
 [dev-dependencies]
+divan.workspace      = true
 serde.workspace      = true
 serde_json.workspace = true
 

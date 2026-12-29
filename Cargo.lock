@@ -528,6 +528,7 @@ dependencies = [
 name = "pwsh-runtime"
 version = "0.2.0"
 dependencies = [
+ "divan",
  "serde",
  "serde_json",
 ]
