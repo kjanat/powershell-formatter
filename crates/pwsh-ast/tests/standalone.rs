@@ -61,9 +61,8 @@ fn bounded_stack() {
         .unwrap();
 }
 
-#[test]
-fn manual_type_metadata_drops_on_a_small_stack() {
-    use pwsh_ast::{Builder, Node, Span, TypeComponents, TypeName};
+fn deep_node() -> pwsh_ast::Node {
+    use pwsh_ast::{Node, Span, TypeComponents, TypeName};
 
     fn leaf() -> TypeName {
         TypeName {
@@ -77,24 +76,93 @@ fn manual_type_metadata_drops_on_a_small_stack() {
         }
     }
 
-    fn deep_node() -> Node {
-        let mut ty = leaf();
-        for i in 0..32_768 {
-            let (base, arguments) = if i % 2 == 0 {
-                (ty, vec![])
-            } else {
-                (leaf(), vec![leaf(), ty])
-            };
-            ty = TypeName {
-                components: Some(Box::new(TypeComponents { base, arguments })),
-                is_generic: i % 2 != 0,
-                array_rank: (i % 2 == 0).then_some(1),
-                ..leaf()
-            };
-        }
-        Node::TypeExpression { type_name: ty }
+    let mut ty = TypeName {
+        extent: Span::new(1, 2),
+        name: "Deepest".into(),
+        full_name: "Deepest,Asm".into(),
+        assembly_name: Some("Asm".into()),
+        ..leaf()
+    };
+    for i in 0..32_768 {
+        let (base, arguments) = if i % 2 == 0 {
+            (ty, vec![])
+        } else {
+            (leaf(), vec![leaf(), ty])
+        };
+        ty = TypeName {
+            components: Some(Box::new(TypeComponents { base, arguments })),
+            is_generic: i % 2 != 0,
+            array_rank: (i % 2 == 0).then_some(1),
+            ..leaf()
+        };
     }
+    Node::TypeExpression { type_name: ty }
+}
 
+#[test]
+fn manual_type_metadata_clones_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let original = deep_node();
+            let copy = original.clone();
+            drop(original);
+            let pwsh_ast::Node::TypeExpression { type_name } = &copy else {
+                panic!()
+            };
+            let mut current = type_name;
+            for i in (0..32_768).rev() {
+                let parts = current.components.as_ref().unwrap();
+                assert_eq!(current.is_generic, i % 2 != 0);
+                if i % 2 == 0 {
+                    assert_eq!(current.array_rank, Some(1));
+                    assert!(parts.arguments.is_empty());
+                    current = &parts.base;
+                } else {
+                    assert_eq!(parts.base.name, "T");
+                    assert_eq!(parts.arguments.len(), 2);
+                    assert_eq!(parts.arguments[0].name, "T");
+                    current = &parts.arguments[1];
+                }
+            }
+            assert!(current.components.is_none());
+            assert_eq!(current.name, "Deepest");
+            assert_eq!(current.extent, pwsh_ast::Span::new(1, 2));
+            assert_eq!(current.full_name, "Deepest,Asm");
+            assert_eq!(current.assembly_name.as_deref(), Some("Asm"));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn manual_type_metadata_formats_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let node = deep_node();
+            for pretty in [false, true] {
+                let text = if pretty {
+                    format!("{node:#?}")
+                } else {
+                    format!("{node:?}")
+                };
+                assert_eq!(text.matches("TypeComponents {").count(), 32_768);
+                assert_eq!(text.matches("TypeName {").count(), 65_537);
+                assert_eq!(text.matches("Deepest,Asm").count(), 1);
+                assert!(text.contains("arguments: []"));
+                assert!(text.contains("assembly_name: Some(\"Asm\")"));
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn manual_type_metadata_drops_on_a_small_stack() {
+    use pwsh_ast::{Builder, Span};
     std::thread::Builder::new()
         .stack_size(128 * 1024)
         .spawn(|| {
