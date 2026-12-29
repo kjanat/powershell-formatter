@@ -1,5 +1,14 @@
-use super::{K, Mode, Node, NodeId, Op, Parser, Span, Token, number};
-use crate::{StringConstantType as StringKind, TokenFlags};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Op;
+use super::Parser;
+use super::Span;
+use super::Token;
+use super::number;
+use crate::StringConstantType as StringKind;
+use crate::TokenFlags;
 
 // TokenTraits' BinaryPrecedence bits. Equal powers associate to the left,
 // including ?? and the three logical operators. Comma binds above range

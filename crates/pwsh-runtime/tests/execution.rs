@@ -1,7 +1,10 @@
 //! Offline execution contract. No subprocess, parser or CLR dependency.
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 #[path = "../../../tests/powershell-oracle/compare.rs"]

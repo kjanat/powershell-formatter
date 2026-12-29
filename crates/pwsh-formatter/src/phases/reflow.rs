@@ -6,7 +6,8 @@
 //! ever *adds* line breaks, so idempotence and PSSA-parity on already-short
 //! lines are unaffected. `line_width = 0` disables it.
 
-use crate::engine::{Engine, LineState};
+use crate::engine::Engine;
+use crate::engine::LineState;
 use pwsh_parser::TokenKind;
 
 pub(crate) fn apply(engine: &mut Engine<'_>) {

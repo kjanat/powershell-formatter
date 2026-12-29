@@ -1,4 +1,8 @@
-use pwsh_ast::{Nested, Node, NodeKind, TokenKind, parse};
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::NodeKind;
+use pwsh_ast::TokenKind;
+use pwsh_ast::parse;
 
 #[test]
 fn literal_segments_separate_decoded_text_from_identical_variable_spellings() {

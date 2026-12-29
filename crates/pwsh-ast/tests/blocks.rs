@@ -1,4 +1,6 @@
-use pwsh_ast::{Nested, Node, parse};
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::parse;
 
 #[test]
 fn empty_script_has_an_implicit_end_block() {

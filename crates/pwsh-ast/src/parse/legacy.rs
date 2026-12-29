@@ -1,5 +1,9 @@
 //! Context-sensitive statement keywords and legacy workflow blocks.
-use super::{K, Node, NodeId, Parser, SyntaxToken};
+use super::K;
+use super::Node;
+use super::NodeId;
+use super::Parser;
+use super::SyntaxToken;
 use crate::Keyword;
 
 impl Parser<'_> {

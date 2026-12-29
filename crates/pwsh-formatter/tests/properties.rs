@@ -3,8 +3,10 @@
 //! deterministic, and content-preserving.
 
 use proptest::prelude::*;
-use pwsh_formatter::{FormatOptions, format};
-use pwsh_parser::{LineIndex, tokenize};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
+use pwsh_parser::LineIndex;
+use pwsh_parser::tokenize;
 
 /// Generator for PowerShell-ish token soup that exercises the lexer's modes.
 fn ps_fragment() -> impl Strategy<Value = String> {

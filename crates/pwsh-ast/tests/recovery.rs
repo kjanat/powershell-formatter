@@ -1,5 +1,10 @@
-use pwsh_ast::{DiagnosticPhase::*, Nested, Node, Span, parse};
-use std::{fs, path::Path};
+use pwsh_ast::DiagnosticPhase::*;
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::Span;
+use pwsh_ast::parse;
+use std::fs;
+use std::path::Path;
 
 #[test]
 fn structural_completeness_does_not_imply_validity() {

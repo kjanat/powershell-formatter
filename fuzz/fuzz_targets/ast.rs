@@ -2,7 +2,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pwsh_ast::{Nested, Visit, parse};
+use pwsh_ast::Nested;
+use pwsh_ast::Visit;
+use pwsh_ast::parse;
 
 fuzz_target!(|source: &str| {
     let result = parse(source);

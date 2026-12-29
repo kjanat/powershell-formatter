@@ -1,7 +1,17 @@
 //! Class and enum declarations. Types stay symbolic, including base classes
 //! and interfaces that are unavailable in the host process.
-use super::{K, Mode, Node, NodeId, Op, Parser, Span, Token};
-use crate::{Keyword, MemberAttributes, StringConstantType, TypeAttributes};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Op;
+use super::Parser;
+use super::Span;
+use super::Token;
+use crate::Keyword;
+use crate::MemberAttributes;
+use crate::StringConstantType;
+use crate::TypeAttributes;
 
 struct MemberHeader {
     start: Span,

@@ -1,6 +1,7 @@
 //! PowerShell 7.7.1 node and supporting data types.
 
-use crate::{NodeId, Span};
+use crate::NodeId;
+use crate::Span;
 use bitflags::bitflags;
 
 /// Type spelling and resolution-independent information for an ITypeName.

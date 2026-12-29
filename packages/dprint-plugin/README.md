@@ -20,13 +20,13 @@ because Deno loads JSR modules over https where no on-disk copy exists.
 ## Usage
 
 ```js
-import { createFromBuffer } from "@dprint/formatter";
-import { getBuffer } from "dprint-plugin-pwsh";
+import { createFromBuffer } from '@dprint/formatter';
+import { getBuffer } from 'dprint-plugin-pwsh';
 
 const formatter = createFromBuffer(getBuffer());
 formatter.setConfig({}, { indentWidth: 4 });
 console.log(formatter.formatText({
-  filePath: "script.ps1",
+  filePath: 'script.ps1',
   fileText: "function foo {\n'hi'\n  }\n",
 }));
 ```
@@ -40,12 +40,12 @@ from the npm CDN mirrors, or offline from an installed `node_modules`:
 
 ```jsonc
 {
-	"pwsh": {},
-	"plugins": [
-		// pick one:
-		"https://cdn.jsdelivr.net/npm/dprint-plugin-pwsh@x.y.z/plugin.wasm",
-		"./node_modules/dprint-plugin-pwsh/plugin.wasm"
-	]
+  "pwsh": {},
+  "plugins": [
+    // pick one:
+    "https://cdn.jsdelivr.net/npm/dprint-plugin-pwsh@x.y.z/plugin.wasm",
+    "./node_modules/dprint-plugin-pwsh/plugin.wasm"
+  ]
 }
 ```
 

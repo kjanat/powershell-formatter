@@ -3,7 +3,8 @@
 
 use crate::Constant;
 use num_bigint::BigInt;
-use num_traits::{FromPrimitive, ToPrimitive};
+use num_traits::FromPrimitive;
+use num_traits::ToPrimitive;
 
 fn constant(type_name: &str, value: impl ToString) -> Constant {
     Constant {

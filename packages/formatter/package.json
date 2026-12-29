@@ -51,17 +51,14 @@
 		"prepack": "run build",
 		"pretest": "run build",
 		"test": "node --test",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.12",
 		"runner-run": "^0.28.0",
-		"typescript": "^7.1.2"
+		"tsrs": "^7.1.0"
 	},
 	"engines": {
 		"node": ">=18.19"
-	},
-	"volta": {
-		"extends": "../../package.json"
 	}
 }

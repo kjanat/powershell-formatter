@@ -1,5 +1,11 @@
-use super::{K, Mode, Node, NodeId, Parser, Span};
-use crate::{OperatorKind, RedirectionStream as Stream};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Parser;
+use super::Span;
+use crate::OperatorKind;
+use crate::RedirectionStream as Stream;
 
 impl Parser<'_> {
     pub(super) fn redirection(&mut self, redirections: &mut Vec<NodeId>) -> bool {

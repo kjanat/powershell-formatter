@@ -1,4 +1,5 @@
-use pwsh_parser::{OperatorKind, TokenKind};
+use pwsh_parser::OperatorKind;
+use pwsh_parser::TokenKind;
 
 /// Normalize a Rust-side token to the oracle categories, or None to skip.
 pub fn normalize(kind: TokenKind) -> Option<&'static str> {

@@ -1,8 +1,15 @@
 //! Compare source-built trees with dump-ast.ps1. Never fill in missing
 //! fields from a reference tree. This projection is test-only.
-use crate::{Ast, Node, NodeId, Span, TypeName, parse};
-use serde_json::{Value, json};
-use std::{fs, path::Path};
+use crate::Ast;
+use crate::Node;
+use crate::NodeId;
+use crate::Span;
+use crate::TypeName;
+use crate::parse;
+use serde_json::Value;
+use serde_json::json;
+use std::fs;
+use std::path::Path;
 
 const ROOT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

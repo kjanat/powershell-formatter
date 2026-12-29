@@ -8,45 +8,45 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/visitor.ps1"
 
 function Write-SourceTree([string] $Name, [string] $Source) {
-    $errors = $null
-    $tree = [Parser]::ParseInput($Source, [ref]$null, [ref]$errors)
-    $origin = if ($errors.Count) { 'malformed' } else { 'valid' }
-    Write-Tree $Name $tree $origin
+	$errors = $null
+	$tree = [Parser]::ParseInput($Source, [ref]$null, [ref]$errors)
+	$origin = if ($errors.Count) { 'malformed' } else { 'valid' }
+	Write-Tree $Name $tree $origin
 }
 
 function Write-Tree([string] $Name, [Ast] $Tree, [string] $Origin) {
-    $record = Get-Trace $Tree
-    $record.origin = $Origin
-    [IO.File]::WriteAllText("$Root/trees/$Name.json", ($record | ConvertTo-Json -Compress -Depth 6))
+	$record = Get-Trace $Tree
+	$record.origin = $Origin
+	[IO.File]::WriteAllText("$Root/trees/$Name.json", ($record | ConvertTo-Json -Compress -Depth 6))
 }
 
 [void][IO.Directory]::CreateDirectory("$Root/trees")
 $directories = @{ audit = "$Root/inputs"; fixture = "$PSScriptRoot/ast/inputs" }
 foreach ($prefix in $directories.Keys) {
-    foreach ($file in Get-ChildItem $directories[$prefix] -Filter *.ps1 -File) {
-        $source = [IO.File]::ReadAllText($file.FullName)
-        Write-SourceTree "$prefix-$($file.BaseName)" $source
-    }
+	foreach ($file in Get-ChildItem $directories[$prefix] -Filter *.ps1 -File) {
+		$source = [IO.File]::ReadAllText($file.FullName)
+		Write-SourceTree "$prefix-$($file.BaseName)" $source
+	}
 }
 
 # Exercise combinations where source order differs from visitor order.
 $examples = @(
-    'trap [Exception] {break}; function f($p) {return 1}; & { 2 }'
-    'class C { [Obsolete()][int] $x = 1; C() {} [int] M([int]$p){return 1} }'
-    'using namespace System; param([int]$x) dynamicparam {} begin {} process {} end {} clean {}'
-    'if (1) { 2 } elseif (3) {4} else {5}; for ($i=0;$i -lt 3;$i++) {continue}'
-    'data -SupportedCommand ConvertFrom-StringData { ConvertFrom-StringData "x=y" }'
-    'foreach -parallel -throttlelimit 2 ($x in $y) { $x }'
-    'try {throw 1} catch [Exception] {exit 2} finally {3}'
-    'do {1} while (2); do {3} until (4); while(1){break}'
-    '1 ? 2 : 3; foo && bar; @($x,$y); $a.b(1,2); $a[2]'
-    'switch -Regex ($x) {"a" {break} default {return}}'
-    '$x = @{a=1;b=2}; [string]$x; Write-Output -InputObject:2 2>&1 >foo'
-    '& { $using:x }; [int]::Parse("1"); $x.p; enum Color {Red; Green}'
-    'filter f { trap {1}; process { 3 } }; $x++'
+	'trap [Exception] {break}; function f($p) {return 1}; & { 2 }'
+	'class C { [Obsolete()][int] $x = 1; C() {} [int] M([int]$p){return 1} }'
+	'using namespace System; param([int]$x) dynamicparam {} begin {} process {} end {} clean {}'
+	'if (1) { 2 } elseif (3) {4} else {5}; for ($i=0;$i -lt 3;$i++) {continue}'
+	'data -SupportedCommand ConvertFrom-StringData { ConvertFrom-StringData "x=y" }'
+	'foreach -parallel -throttlelimit 2 ($x in $y) { $x }'
+	'try {throw 1} catch [Exception] {exit 2} finally {3}'
+	'do {1} while (2); do {3} until (4); while(1){break}'
+	'1 ? 2 : 3; foo && bar; @($x,$y); $a.b(1,2); $a[2]'
+	'switch -Regex ($x) {"a" {break} default {return}}'
+	'$x = @{a=1;b=2}; [string]$x; Write-Output -InputObject:2 2>&1 >foo'
+	'& { $using:x }; [int]::Parse("1"); $x.p; enum Color {Red; Green}'
+	'filter f { trap {1}; process { 3 } }; $x++'
 )
 for ($i = 0; $i -lt $examples.Count; $i++) {
-    Write-SourceTree "visitor-$i" $examples[$i]
+	Write-SourceTree "visitor-$i" $examples[$i]
 }
 
 # Exercise public constructors, including the two host-dependent classes.
@@ -58,9 +58,9 @@ $convert = $sample.Find({ param($n) $n -is [ConvertExpressionAst] }, $true)
 $name = [StringConstantExpressionAst]::new($extent, 'sample', [StringConstantType]::BareWord)
 $body = [ScriptBlockExpressionAst]::new($extent, [Parser]::ParseInput('1', [ref]$null, [ref]$null))
 $extra = @(
-    [AttributedExpressionAst]::new($extent, $convert.Type.Copy(), $convert.Child.Copy())
-    [DynamicKeywordStatementAst]::new($extent, [CommandElementAst[]]@($name.Copy(), $convert.Child.Copy()))
-    [ConfigurationDefinitionAst]::new($extent, $body, [ConfigurationType]::Resource, $name.Copy())
-    [BlockStatementAst]::new($extent, $tokens[0], $block)
+	[AttributedExpressionAst]::new($extent, $convert.Type.Copy(), $convert.Child.Copy())
+	[DynamicKeywordStatementAst]::new($extent, [CommandElementAst[]]@($name.Copy(), $convert.Child.Copy()))
+	[ConfigurationDefinitionAst]::new($extent, $body, [ConfigurationType]::Resource, $name.Copy())
+	[BlockStatementAst]::new($extent, $tokens[0], $block)
 )
 foreach ($tree in $extra) { Write-Tree $tree.GetType().Name $tree 'constructed' }

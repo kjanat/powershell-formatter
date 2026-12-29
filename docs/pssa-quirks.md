@@ -24,6 +24,8 @@ Upstream: PowerShell/PSScriptAnalyzer#2209.
 
 ## 2. Statements after a nested pipeline stay over-indented
 
+<!-- dprint-ignore -->
+
 ```powershell
 $t |
 ForEach-Object {
@@ -34,6 +36,8 @@ $x
 ```
 
 formats to:
+
+<!-- dprint-ignore -->
 
 ```powershell
 $t |
@@ -79,6 +83,8 @@ Upstream: PowerShell/PSScriptAnalyzer#1742.
 
 With the presets' `IgnoreAssignmentOperatorInsideHashTable = $true`:
 
+<!-- dprint-ignore -->
+
 ```powershell
 @{
     a  =1     # aligned before '=', but '=1' stays glued
@@ -90,6 +96,8 @@ Alignment manages the gap before `=`; nothing manages the gap after it.
 **We reproduce this.**
 
 ## 6. Range formatting drops corrections as text shifts
+
+<!-- dprint-ignore -->
 
 ```powershell
 Invoke-Formatter -ScriptDefinition "if(`$a){'x'}`nif(`$b){'y'}" -Range @(2,1,2,12)
@@ -114,6 +122,8 @@ inter-token style seen in the input, matching [`docs/formatting.md`](formatting.
 Spacing every binary operator is desirable. The problem is that
 `CheckOperator` sometimes treats the same token as binary when it is being
 used as a unary operator. PSScriptAnalyzer 1.25.0 produces, among others:
+
+<!-- dprint-ignore -->
 
 ```powershell
 return -$x                                 # -> return - $x

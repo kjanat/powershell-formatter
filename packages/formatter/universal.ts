@@ -6,21 +6,10 @@
  * resolves the source by scheme and hands it to the shared runtime, which
  * is otherwise identical to the browser entry.
  */
+import type { CommandCatalog, FormatOptions, FormatRange, FormatResult } from './index.d.ts';
 import * as api from './index.js';
-import type {
-	CommandCatalog,
-	FormatOptions,
-	FormatRange,
-	FormatResult,
-} from './index.d.ts';
 
-export type {
-	CommandCatalog,
-	Diagnostic,
-	FormatOptions,
-	FormatRange,
-	FormatResult,
-} from './index.d.ts';
+export type { CommandCatalog, Diagnostic, FormatOptions, FormatRange, FormatResult } from './index.d.ts';
 
 const wasmUrl = new URL('./dist/pwsh_formatter_wasm_bg.wasm', import.meta.url);
 

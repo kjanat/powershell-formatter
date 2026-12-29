@@ -1,7 +1,15 @@
 //! Statement boundaries needed by expression lists, script blocks and hash
 //! values. Each production leaves the next separator to its caller.
-use super::{K, Mode, Node, NodeId, Op, Parser, Span};
-use crate::{Clause, KeyValue, Keyword};
+use super::K;
+use super::Mode;
+use super::Node;
+use super::NodeId;
+use super::Op;
+use super::Parser;
+use super::Span;
+use crate::Clause;
+use crate::KeyValue;
+use crate::Keyword;
 
 impl Parser<'_> {
     pub(super) fn newlines_before(&mut self, kind: K) {

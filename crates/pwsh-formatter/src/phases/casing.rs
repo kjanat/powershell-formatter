@@ -3,7 +3,9 @@
 
 use crate::catalog::CommandCatalog;
 use crate::engine::Engine;
-use pwsh_parser::{OperatorKind, TokenFlags, TokenKind};
+use pwsh_parser::OperatorKind;
+use pwsh_parser::TokenFlags;
+use pwsh_parser::TokenKind;
 
 pub(crate) fn apply(engine: &mut Engine<'_>, catalog: Option<&dyn CommandCatalog>) {
     let opts = engine.opts.clone();

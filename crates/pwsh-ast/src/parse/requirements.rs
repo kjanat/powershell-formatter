@@ -1,7 +1,12 @@
 //! Read literal script requirements from comment tokens. Never resolve a
 //! module, expand a variable or evaluate a command to obtain a value.
-use super::{Cursor, K, Mode, Parser};
-use crate::{ModuleSpecification, ScriptRequirements, Token};
+use super::Cursor;
+use super::K;
+use super::Mode;
+use super::Parser;
+use crate::ModuleSpecification;
+use crate::ScriptRequirements;
+use crate::Token;
 
 impl Parser<'_> {
     pub(super) fn requirements(&self) -> Option<Box<ScriptRequirements>> {

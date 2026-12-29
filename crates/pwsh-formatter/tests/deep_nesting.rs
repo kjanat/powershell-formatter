@@ -4,7 +4,8 @@
 //! oracle out here; the invariants are ours: no abort, determinism,
 //! idempotence (see docs/formatting.md, "Intentional divergences").
 
-use pwsh_formatter::{FormatOptions, format};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
 
 fn on_one_mib_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()

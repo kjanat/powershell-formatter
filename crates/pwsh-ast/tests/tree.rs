@@ -1,4 +1,11 @@
-use pwsh_ast::{BuildError, Builder, Nested, Node, NodeKind, Position, Span, Visit};
+use pwsh_ast::BuildError;
+use pwsh_ast::Builder;
+use pwsh_ast::Nested;
+use pwsh_ast::Node;
+use pwsh_ast::NodeKind;
+use pwsh_ast::Position;
+use pwsh_ast::Span;
+use pwsh_ast::Visit;
 use std::ops::ControlFlow;
 
 fn variable(name: &str) -> Node {
@@ -170,7 +177,9 @@ fn deep_build_walk_and_drop_on_small_stack() {
 
 #[test]
 fn class_method_parameters_and_body_share_a_function_definition() -> Result<(), BuildError> {
-    use pwsh_ast::{Keyword, MemberAttributes, TokenKind};
+    use pwsh_ast::Keyword;
+    use pwsh_ast::MemberAttributes;
+    use pwsh_ast::TokenKind;
 
     // PowerShell 7.7.1 reports the same extent for the member and definition.
     let mut builder = Builder::new("class C { M($p) {} }");
@@ -364,7 +373,8 @@ fn property_type_precedes_attributes_and_initializer() {
 
 #[test]
 fn clause_and_hashtable_pairs_keep_their_order() {
-    use pwsh_ast::{Clause, KeyValue};
+    use pwsh_ast::Clause;
+    use pwsh_ast::KeyValue;
 
     check_roles(
         |[condition, body, otherwise]| Node::IfStatement {
@@ -386,7 +396,8 @@ fn clause_and_hashtable_pairs_keep_their_order() {
 
 #[test]
 fn error_flag_arguments_precede_conditions_and_bodies() {
-    use pwsh_ast::{ErrorFlag, SyntaxToken};
+    use pwsh_ast::ErrorFlag;
+    use pwsh_ast::SyntaxToken;
 
     check_roles(
         |[argument, condition, body]| Node::ErrorStatement {

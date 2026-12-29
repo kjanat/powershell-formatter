@@ -168,7 +168,7 @@ paths explicitly. Set `PWSH_CASE_SEED` to replay another seed.
 
 ```sh
 PWSH_CANDIDATE=/absolute/path/to/pwsh PWSH_DRIFT_REPORT="$PWD/behavior.json" \
-	cargo test --locked -p pwsh-formatter --test differential -- --ignored --exact upstream::parser_behavior
+  cargo test --locked -p pwsh-formatter --test differential -- --ignored --exact upstream::parser_behavior
 ```
 
 ## Positions

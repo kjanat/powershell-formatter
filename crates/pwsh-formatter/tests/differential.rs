@@ -5,10 +5,16 @@ mod projection;
 mod token_categories;
 #[path = "differential/upstream.rs"]
 mod upstream;
-use pwsh_formatter::{FormatOptions, format};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Write;
+use std::process::Child;
+use std::process::ChildStdout;
+use std::process::Command;
+use std::process::Stdio;
 
 struct Reference {
     child: Child,

@@ -1,7 +1,8 @@
 //! Expose the native formatter to tests/hosts without passing through psfmt.
 use std::io;
 
-use pwsh_formatter::{FormatOptions, format};
+use pwsh_formatter::FormatOptions;
+use pwsh_formatter::format;
 use serde_json::json;
 
 fn main() -> serde_json::Result<()> {
