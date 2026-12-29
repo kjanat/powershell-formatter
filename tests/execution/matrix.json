@@ -1,25 +1,32 @@
 {
 	"language": {
+		"dictionary-members": { "status": "supported", "cases": ["dictionary-members"] },
+		"identifier-case": { "status": "supported", "cases": ["unicode-names"] },
+		"readonly-parameters": { "status": "supported", "cases": ["readonly-parameter"] },
 		"dictionary-aliasing": { "status": "supported", "cases": ["object-alias", "parameter-mutation"] },
 		"function-return": { "status": "unsupported", "cases": ["function-output"] },
 		"range-and-multiply": { "status": "unsupported", "cases": ["range", "function-output"] },
-		"pipeline-enumeration": { "status": "partial", "cases": ["empty", "null", "array", "enumerated"] },
+		"pipeline-enumeration": {
+			"status": "partial",
+			"cases": ["empty", "null", "array", "enumerated"],
+			"matched": ["empty", "null"]
+		},
 		"scalar-types": { "status": "unsupported", "cases": ["scalars"] },
 		"containers": { "status": "unsupported", "cases": ["containers"] },
 		"throw": { "status": "supported", "cases": ["throw"] }
 	},
 	"builtins": {
 		"ForEach-Object": { "status": "unsupported", "cases": ["range", "function-output"] },
-		"Write-Warning": { "status": "unsupported", "cases": ["streams"] },
-		"Write-Verbose": { "status": "unsupported", "cases": ["streams"] },
-		"Write-Debug": { "status": "unsupported", "cases": ["streams"] },
-		"Write-Information": { "status": "unsupported", "cases": ["streams"] },
-		"Write-Error": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Warning": { "status": "unsupported", "cases": ["warning"] },
+		"Write-Verbose": { "status": "unsupported", "cases": ["verbose"] },
+		"Write-Debug": { "status": "unsupported", "cases": ["debug"] },
+		"Write-Information": { "status": "unsupported", "cases": ["information"] },
+		"Write-Error": { "status": "unsupported", "cases": ["error"] },
 		"Write-Progress": { "status": "unsupported", "cases": ["progress"] }
 	},
 	"host": {
 		"pipeline-input": { "status": "unsupported", "cases": ["pipeline-input"] },
-		"ordered-streams": { "status": "unsupported", "cases": ["streams", "progress"] },
-		"termination": { "status": "partial", "cases": ["throw", "exit"] }
+		"ordered-streams": { "status": "unsupported", "cases": ["streams", "progress-order"] },
+		"termination": { "status": "partial", "cases": ["throw", "exit"], "matched": ["throw"] }
 	}
 }

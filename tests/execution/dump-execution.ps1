@@ -7,7 +7,15 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop'
 $pin = [IO.File]::ReadAllText("$PSScriptRoot/../powershell-oracle/fixtures/VERSION").Trim()
 if ($PSVersionTable.PSVersion.ToString() -cne $pin) { throw "Execution fixtures require PowerShell $pin" }
+Add-Type -Path "$PSScriptRoot/Worker.cs"
+$provenance = [ordered]@{}
+foreach ($file in 'dump-execution.ps1', 'Worker.cs', 'Publish.ps1', 'Capture.cs', 'manifest.json') {
+	$provenance[$file] = [Worker]::Fingerprint("$PSScriptRoot/$file")
+}
 $manifest = [IO.File]::ReadAllText("$PSScriptRoot/manifest.json") | ConvertFrom-Json -AsHashtable -DateKind String
+if ($manifest.culture -cne 'en-US' -or $manifest.cases -isnot [Collections.IDictionary] -or !$manifest.cases.Count) {
+	throw 'Invalid execution manifest'
+}
 $timeout = $manifest.timeoutMs
 if ($timeout -isnot [long] -or $timeout -lt 1 -or $timeout -gt 60000) { throw 'Invalid timeoutMs' }
 
@@ -46,38 +54,15 @@ function Invoke-Example($Name, $Example) {
 	$info.Environment['ORACLE_CAPTURE'] = "$PSScriptRoot/Capture.cs"
 	$info.Environment['ORACLE_CULTURE'] = $manifest.culture
 	$info.Environment['ORACLE_EXAMPLE'] = ConvertTo-Json -InputObject $Example -Compress
-	$dir = [IO.Directory]::CreateTempSubdirectory('pwsh-execution-')
-	$info.WorkingDirectory = $dir.FullName
-	$info.Environment['HOME'] = $dir.FullName
-	$info.Environment['USERPROFILE'] = $dir.FullName
-	$process = [Diagnostics.Process]::new()
-	$process.StartInfo = $info
-	try {
-		[void]$process.Start()
-		$stdout = $process.StandardOutput.ReadToEndAsync()
-		$stderr = $process.StandardError.ReadToEndAsync()
-		if (!$process.WaitForExit($timeout)) {
-			$process.Kill($true)
-			$process.WaitForExit()
-			throw "$Name exceeded $timeout ms"
-		}
-		if ($process.ExitCode -ne 0 -or $stderr.Result.Length) {
-			throw "$Name failed with exit $($process.ExitCode) $($stderr.Result)"
-		}
-		$result = $stdout.Result | ConvertFrom-Json -AsHashtable -DateKind String
-		if ($result.records -isnot [array] -or !$result.termination.kind) { throw "$Name missing result" }
-		return $result
-	}
-	finally {
-		$process.Dispose()
-		$dir.Delete($true)
-	}
+	$result = [Worker]::Run($info, $Name, $timeout) | ConvertFrom-Json -AsHashtable -DateKind String
+	if ($result.records -isnot [array] -or !$result.termination.kind) { throw "$Name missing result" }
+	return $result
 }
 
 $cases = [ordered]@{}
 foreach ($entry in $manifest.cases.GetEnumerator()) {
 	$example = $entry.Value
-	if ($entry.Key -cnotmatch '^[a-z][a-z0-9-]*$' -or $example.source -isnot [string] -or
+	if ($entry.Key -cnotmatch '^[a-z][a-z0-9-]*$' -or $example.source -isnot [string] -or !$example.source.Length -or
 		$example.input -isnot [array] -or @($example.input.Where({ $_ -isnot [string] })).Count) {
 		throw "Invalid execution case $($entry.Key)"
 	}
@@ -87,11 +72,12 @@ foreach ($entry in $manifest.cases.GetEnumerator()) {
 		result = Invoke-Example $entry.Key $example
 	}
 }
-$snapshot = [ordered]@{ version = $pin; culture = $manifest.culture; cases = $cases }
+$snapshot = [ordered]@{ version = $pin; provenance = $provenance; culture = $manifest.culture; cases = $cases }
 $json = (ConvertTo-Json -InputObject $snapshot -Depth 100).Replace("`r`n", "`n") + "`n"
 $path = "$PSScriptRoot/oracle.json"
 if ($Refresh) {
-	[IO.File]::WriteAllText($path, $json)
+	. "$PSScriptRoot/Publish.ps1"
+	Publish-Recording $path $json
 }
 elseif (![string]::Equals([IO.File]::ReadAllText($path), $json, [StringComparison]::Ordinal)) {
 	throw 'Execution snapshot differs. Review the manifest and pin before refreshing.'

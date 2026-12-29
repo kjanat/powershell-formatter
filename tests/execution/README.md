@@ -25,7 +25,15 @@ pipeline inputs (`[]` for none).
 
 Use the PowerShell version pinned in [VERSION](../powershell-oracle/fixtures/VERSION).
 The first command compares the recording with `oracle.json`. The second replaces
-it after all workers succeed.
+it after every worker succeeds and the offline Rust reader validates the staged
+candidate. Refresh needs Cargo with cached workspace dependencies. The candidate
+lives beside the recording so the final rename is atomic. Failed validation
+leaves the previous file intact.
+
+The recording includes FNV-1a fingerprints of the manifest, supervisor,
+publisher, capture host and runner. Offline tests compare the checked-in
+producer bytes and version pin to catch drift. Run a trusted refresh after
+reviewing changes to those inputs.
 
 ```sh
 pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1
@@ -34,8 +42,16 @@ pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1
 
 Each case gets a fresh profile-free, noninteractive process, a temporary working
 directory and home, and the culture and timeout in [manifest.json](manifest.json).
-The timeout includes startup and compilation of the development-only PowerShell
-host in `Capture.cs`. A timeout kills the worker process tree and fails the run.
+One deadline covers process startup, compilation of the single-use capture
+host, worker exit and both redirected pipes. Cleanup has a separate two-second
+budget and attempts to kill the process tree if the worker is still running.
+A cleanup failure is attached to the original exception.
+
+Run the opt-in lifecycle tests with the same prerequisites as refresh.
+
+```sh
+pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/check-runner.ps1
+```
 
 The host captures objects as they reach each stream. An empty record list differs
 from one null record. Arrays store their element type, lengths and lower bounds for each dimension,
@@ -49,4 +65,9 @@ When adding a case, link its ID in [matrix.json](matrix.json), refresh, inspect
 the diff and rerun the Rust checks. Track language features, built-ins and host
 capabilities separately. A row is `supported` when all linked cases match native
 results, `partial` when some match and `unsupported` when none match.
-The engine tests execute each claimed case and compare its typed records and termination with the recording.
+A match requires the entire ordered record sequence and termination to agree.
+The harness reports the first difference for each mismatching case and counts
+unimplemented cases separately. Partial rows list the exact matching IDs in
+`matched`, so regressions cannot hide behind an unchanged count. Each stream
+built-in has a dedicated fixture. The separate host cases check interleaving,
+progress activity IDs, parent relationships, updates and completion.
