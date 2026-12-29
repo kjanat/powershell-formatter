@@ -1,0 +1,24 @@
+{
+	"language": {
+		"function-return": { "status": "unsupported", "cases": ["function-output"] },
+		"range-and-multiply": { "status": "unsupported", "cases": ["range", "function-output"] },
+		"pipeline-enumeration": { "status": "unsupported", "cases": ["empty", "null", "array", "enumerated"] },
+		"scalar-types": { "status": "unsupported", "cases": ["scalars"] },
+		"containers": { "status": "unsupported", "cases": ["containers"] },
+		"throw": { "status": "unsupported", "cases": ["throw"] }
+	},
+	"builtins": {
+		"ForEach-Object": { "status": "unsupported", "cases": ["range", "function-output"] },
+		"Write-Warning": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Verbose": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Debug": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Information": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Error": { "status": "unsupported", "cases": ["streams"] },
+		"Write-Progress": { "status": "unsupported", "cases": ["progress"] }
+	},
+	"host": {
+		"pipeline-input": { "status": "unsupported", "cases": ["pipeline-input"] },
+		"ordered-streams": { "status": "unsupported", "cases": ["streams", "progress"] },
+		"termination": { "status": "unsupported", "cases": ["throw", "exit"] }
+	}
+}

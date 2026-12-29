@@ -1,0 +1,58 @@
+{
+	"culture": "en-US",
+	"timeoutMs": 15000,
+	"cases": {
+		"function-output": {
+			"source": "function F { 1; return 2,3; 4 }\nF | ForEach-Object { $_ * 2 }",
+			"input": []
+		},
+		"range": {
+			"source": "1..5 | ForEach-Object { $_ * 2 }",
+			"input": []
+		},
+		"empty": {
+			"source": "$x = 1",
+			"input": []
+		},
+		"null": {
+			"source": "$null",
+			"input": []
+		},
+		"array": {
+			"source": ",(1,2)",
+			"input": []
+		},
+		"enumerated": {
+			"source": "1,2",
+			"input": []
+		},
+		"scalars": {
+			"source": "1; 1L; '1'; [byte]1; [sbyte]1; [int16]1; [uint16]1; [uint32]1; [uint64]::MaxValue; $true; 1.25d",
+			"input": []
+		},
+		"containers": {
+			"source": "[ordered]@{ z = [int[]](1,2); a = @{}; nested = @($null, '雪') }; @{ z = 2; a = 1 }",
+			"input": []
+		},
+		"pipeline-input": {
+			"source": "process { $_ }",
+			"input": ["second", "first"]
+		},
+		"streams": {
+			"source": "'before'; Write-Warning 'same'; 'same'; Write-Verbose 'detail' -Verbose; Write-Debug 'trace' -Debug; Write-Information 'notice' -InformationAction Continue; Write-Error 'recoverable' -ErrorId FixtureError -ErrorAction Continue; 'after'",
+			"input": []
+		},
+		"progress": {
+			"source": "Write-Progress -Activity Copy -Status Working -PercentComplete 50",
+			"input": []
+		},
+		"throw": {
+			"source": "1; throw 'stop'; 2",
+			"input": []
+		},
+		"exit": {
+			"source": "1; exit 7; 2",
+			"input": []
+		}
+	}
+}

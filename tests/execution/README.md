@@ -1,0 +1,51 @@
+# Execution oracle
+
+The reference program in `function-output` emits three Int32 records in order, 2, 4 and 6.
+The function emits 1 before returning, the pipeline enumerates 2 and 3, and the final
+expression after the return never runs.
+
+Run the Rust checks from the repository root with cached dependencies.
+
+```sh
+cargo test --locked --offline -p pwsh-runtime
+```
+
+These tests check the recorded sources, inputs, version, typed results and feature
+matrix offline. The comparator reports the first differing field, for example
+`scalars.records[0].value.type` when an Int32 becomes an Int64. Replaying a script
+requires the separate opt-in step below.
+
+## Verify or refresh
+
+**Review the manifest and runner before invoking them.** Each example executes
+with your account's permissions. Process isolation is no security sandbox.
+Keep parser, formatter, fuzz and downloaded corpus inputs out of this manifest.
+Use only deterministic, self-contained inline examples with explicit string
+pipeline inputs (`[]` for none).
+
+Use the PowerShell version pinned in [VERSION](../powershell-oracle/fixtures/VERSION).
+The first command compares the recording with `oracle.json`. The second replaces
+it after all workers succeed.
+
+```sh
+pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1
+pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1 -Refresh
+```
+
+Each case gets a fresh profile-free, noninteractive process, a temporary working
+directory and home, and the culture and timeout in [manifest.json](manifest.json).
+The timeout includes startup and compilation of the development-only PowerShell
+host in `Capture.cs`. A timeout kills the worker process tree and fails the run.
+
+The host captures objects as they reach each stream. An empty record list differs
+from one null record. Arrays retain their element type and shape within a record.
+Numbers carry their type and invariant text to preserve integer widths. Ordinary
+hashtable keys sort ordinally and ordered dictionaries retain insertion order.
+Termination records distinguish completion, uncaught errors and explicit exits.
+A continued error stays in the record sequence and permits successful completion.
+
+When adding a case, link its ID in [matrix.json](matrix.json), refresh, inspect
+the diff and rerun the Rust checks. Track language features, built-ins and host
+capabilities separately. A row is `supported` when all linked cases match native
+results, `partial` when some match and `unsupported` when none match. All rows
+start unsupported until the Rust engine supplies results.

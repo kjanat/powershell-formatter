@@ -525,6 +525,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwsh-runtime"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

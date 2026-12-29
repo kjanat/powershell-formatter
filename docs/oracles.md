@@ -5,6 +5,13 @@ this repository ships. Both are **development/CI oracles**: pinned versions
 generate deterministic fixtures that ordinary `cargo nextest run` consumes without
 PowerShell installed.
 
+## Execution oracle
+
+The [execution runner](../tests/execution/README.md) **executes** only the
+reviewed programs in its own manifest. It records typed output, stream order
+and termination for the CLR-free engine. Run it manually after reviewing the
+code. Ordinary Rust tests read the checked-in recording.
+
 ## tests/powershell-oracle — the tokenizer oracle
 
 `dump-tokens.ps1` parses an input with
