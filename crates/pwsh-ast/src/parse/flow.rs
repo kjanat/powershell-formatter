@@ -446,11 +446,6 @@ impl Parser<'_> {
                 let Some(t) = self.input.peek() else { break };
                 let case = if t.text(self.source).eq_ignore_ascii_case("default") {
                     self.input.advance();
-                    if seen_default {
-                        self.error("MultipleSwitchDefaultClauses", t.span);
-                        invalid = true;
-                    }
-                    seen_default = true;
                     Case::Default(t)
                 } else if let Some(id) = self.command_argument(false) {
                     Case::Pattern(id)
@@ -465,6 +460,15 @@ impl Parser<'_> {
                     break;
                 }
                 let body = self.block();
+                // Only a default with a body counts as a clause. Report its
+                // body errors before checking for another default.
+                if let Case::Default(token) = &case {
+                    if seen_default {
+                        self.error("MultipleSwitchDefaultClauses", token.span);
+                        invalid = true;
+                    }
+                    seen_default = true;
+                }
                 extent = self.span(body);
                 cases.push((case, Some(body)));
                 self.separators();
@@ -478,7 +482,9 @@ impl Parser<'_> {
                 if !invalid {
                     extent = close.span;
                 }
-            } else if !invalid {
+            } else if matches!(cases.last(), Some((_, Some(_)))) {
+                // A missing clause already explains the incomplete input.
+                // Header or duplicate-default errors do not close this block.
                 self.block_end(open.span, extent);
                 invalid = true;
             }

@@ -140,8 +140,8 @@ impl Parser<'_> {
             // PowerShell checks literal keys by their string value at
             // parse time, so 1 and '1' collide even though their types differ.
             let literal = match self.tree.node(key) {
-                Node::StringConstantExpression { value, .. } => Some(value.to_lowercase()),
-                Node::ConstantExpression { value } => Some(value.value.to_lowercase()),
+                Node::StringConstantExpression { value, .. } => Some(super::ordinal_key(value)),
+                Node::ConstantExpression { value } => Some(super::ordinal_key(&value.value)),
                 _ => None,
             };
             if let Some(value) = literal

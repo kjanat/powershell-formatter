@@ -124,3 +124,26 @@ fn requirements_only_come_from_comments_including_at_eof() {
     assert_eq!(req.modules.len(), 1);
     assert_eq!(req.modules[0].name, "Real");
 }
+
+#[test]
+fn duplicate_names_use_ordinal_case_without_expansion() {
+    for source in [
+        "[A(ß=1,ss=2)]param()",
+        "[A(ı=1,I=2,ſ=3,S=4)]param()",
+        "param($ß,$ẞ)",
+        "@{'ß'=1;'ẞ'=2}",
+    ] {
+        let errors = parse(source).errors;
+        assert!(errors.is_empty(), "{source}: {errors:?}");
+    }
+    for (source, id, duplicate) in [
+        ("[A(é=1,É=2)]param()", "DuplicateNamedArgument", "É=2"),
+        ("[A(ᾀ=1,ᾈ=2)]param()", "DuplicateNamedArgument", "ᾈ=2"),
+        ("param($σ,$ς)", "DuplicateFormalParameter", "$ς"),
+        ("@{'σ'=1;'ς'=2}", "DuplicateKeyInHashLiteral", "'ς'"),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!((errors[0].id, errors[0].span.text(source)), (id, duplicate));
+    }
+}

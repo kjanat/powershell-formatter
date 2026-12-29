@@ -35,7 +35,8 @@ impl Parser<'_> {
     fn requirement_line(&mut self, mut input: Cursor<'_>, req: &mut ScriptRequirements) {
         // -Version on a snap-in line describes that snap-in, even when
         // it precedes -PSSnapin. Only script versions enter the AST.
-        let mut snapin = false;
+        let mut snapin_line = false;
+        let mut snapin_bound = false;
         let mut line_version = None;
         loop {
             input.set_mode(Mode::CommandArgs);
@@ -60,6 +61,16 @@ impl Parser<'_> {
                     "-runasadministrator",
                 ],
             );
+            snapin_line |= option == Some("-pssnapin");
+            // An argumentless elevation switch must leave a following
+            // parameter available to the binder (docs/powershell-quirks.md).
+            if option == Some("-runasadministrator")
+                && !raw.ends_with(':')
+                && input.peek().is_some_and(|t| t.kind == K::Parameter)
+            {
+                req.elevation_required = true;
+                continue;
+            }
             let argument = input.advance().filter(|t| t.kind != K::Semicolon);
             let mut parameter = param.span;
             if raw.ends_with(':') {
@@ -169,12 +180,13 @@ impl Parser<'_> {
                 }
                 Some("-assembly") => req.assemblies.extend(values),
                 Some("-pssnapin") => {
-                    if snapin {
-                        self.error("ParameterAlreadyBound", parameter);
-                    } else if values.len() != 1 || item.kind == K::Number {
+                    if values.len() != 1 || item.kind == K::Number {
                         self.error("RequiresInvalidStringArgument", span);
+                    } else if snapin_bound {
+                        self.error("ParameterAlreadyBound", parameter);
+                    } else {
+                        snapin_bound = true;
                     }
-                    snapin = true;
                 }
                 Some("-shellid") if req.application_id.is_some() => {
                     self.error("ParameterAlreadyBound", parameter)
@@ -183,7 +195,7 @@ impl Parser<'_> {
                 _ => self.error("ScriptRequiresInvalidFormat", parameter),
             }
         }
-        if !snapin && let Some((parameter, version)) = line_version {
+        if !snapin_line && let Some((parameter, version)) = line_version {
             if req.ps_version.as_ref().is_some_and(|v| v != &version) {
                 self.error("ParameterAlreadyBound", parameter);
             } else {
@@ -293,11 +305,14 @@ fn module(input: &mut Cursor<'_>, source: &str) -> Result<ModuleSpecification, &
                 }
             }
             "maximumversion" => {
-                if !value.contains('.') {
+                // GetMaximumVersion replaces a trailing '*' with nine
+                // nines before parsing. Additional padded components are
+                // always valid and the AST keeps the unexpanded spelling.
+                if let Some(prefix) = value.strip_suffix('*') {
+                    version(&[format!("{prefix}999999999")]).ok_or(INVALID)?;
+                } else if !value.contains('.') || version(std::slice::from_ref(&value)).is_none() {
                     return Err(INVALID);
                 }
-                let bound = value.strip_suffix(".*").unwrap_or(&value);
-                version(&[bound.to_owned()]).ok_or(INVALID)?;
                 spec.maximum_version = Some(value);
             }
             "guid" => spec.guid = Some(module_guid(&value).ok_or(INVALID)?),
@@ -308,15 +323,21 @@ fn module(input: &mut Cursor<'_>, source: &str) -> Result<ModuleSpecification, &
 
 fn module_guid(value: &str) -> Option<String> {
     let value = value.trim();
-    let value = value
-        .strip_prefix('{')
-        .and_then(|v| v.strip_suffix('}'))
-        .or_else(|| value.strip_prefix('(').and_then(|v| v.strip_suffix(')')))
-        .unwrap_or(value);
-    if value.len() != 32 && !value.split('-').map(str::len).eq([8, 4, 4, 4, 12]) {
-        return None;
-    }
-    let hex = value.replace('-', "").to_ascii_lowercase();
+    let hex = if value.starts_with('{') && value.contains(',') {
+        hexadecimal_guid(value)?
+    } else if value.len() == 32 {
+        value.to_ascii_lowercase()
+    } else {
+        let dashed = value
+            .strip_prefix('{')
+            .and_then(|v| v.strip_suffix('}'))
+            .or_else(|| value.strip_prefix('(').and_then(|v| v.strip_suffix(')')))
+            .unwrap_or(value);
+        if !dashed.split('-').map(str::len).eq([8, 4, 4, 4, 12]) {
+            return None;
+        }
+        dashed.replace('-', "").to_ascii_lowercase()
+    };
     if hex.len() != 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
@@ -328,4 +349,32 @@ fn module_guid(value: &str) -> Option<String> {
         &hex[16..20],
         &hex[20..]
     ))
+}
+
+// System.Guid's X format uses three integer fields and a nested list of
+// eight bytes. Leading zeros, whitespace and the case of 0x are immaterial.
+fn hexadecimal_guid(value: &str) -> Option<String> {
+    use std::fmt::Write;
+
+    fn field(text: &str) -> Option<u32> {
+        let digits = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))?;
+        u32::from_str_radix(digits, 16).ok()
+    }
+
+    let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut fields = compact.strip_prefix('{')?.strip_suffix('}')?.splitn(4, ',');
+    let first = field(fields.next()?)?;
+    // The CLR reads these two fields as UInt32 before narrowing to UInt16.
+    let second = field(fields.next()?)? as u16;
+    let third = field(fields.next()?)? as u16;
+    let bytes = fields.next()?.strip_prefix('{')?.strip_suffix('}')?;
+    let mut bytes = bytes.split(',');
+    let mut hex = format!("{first:08x}{second:04x}{third:04x}");
+    for _ in 0..8 {
+        let byte = u8::try_from(field(bytes.next()?)?).ok()?;
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    bytes.next().is_none().then_some(hex)
 }

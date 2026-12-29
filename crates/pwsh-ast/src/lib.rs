@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod audit;
 mod model;
+mod ordinal;
 mod parse;
 mod tree;
 

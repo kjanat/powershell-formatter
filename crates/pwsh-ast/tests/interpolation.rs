@@ -125,15 +125,44 @@ fn a_leading_braced_variable_can_be_part_of_a_generic_argument() {
 }
 
 #[test]
-fn nested_substitutions_keep_their_own_input_lengths() {
-    for (source, expected) in [
-        (r#""$("$($x + )"; 2 + ; 123456789)""#, &[true, false][..]),
-        (r#""$(""$(1 + ; 2)""; 123456789)""#, &[true][..]),
+fn only_a_missing_operand_at_substitution_eof_is_incomplete() {
+    for (source, offsets) in [
+        (r#""$("$($x + )"; 2 + ; 123456789)""#, &[10, 18][..]),
+        (r#""$(""$(1 + ; 2)""; 123456789)""#, &[10]),
+        (r#""$(1 + )"; "longer prefix $(1 + )""#, &[6, 31]),
     ] {
         let errors = parse(source).errors;
-        assert!(errors.iter().all(|e| e.id == "ExpectedValueExpression"));
-        assert_eq!(errors[0].span.start, 10);
-        let flags: Vec<_> = errors.iter().map(|e| e.incomplete_input).collect();
-        assert_eq!(flags, expected, "{source}");
+        assert_eq!(
+            errors.iter().map(|e| e.span.start).collect::<Vec<_>>(),
+            offsets,
+            "{source}"
+        );
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.id == "ExpectedValueExpression" && !e.incomplete_input),
+            "{source}: {errors:?}"
+        );
+    }
+    let errors = parse(r#""hello $(1 +"#).errors;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.id == "ExpectedValueExpression" && e.incomplete_input),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn flat_substitution_errors_keep_byte_offsets_even_after_a_non_bmp_prefix() {
+    let count = 4096;
+    let statements = "1 + ; ".repeat(count);
+    let source = format!(r#""🎉$({statements})""#);
+    let errors = parse(&source).errors;
+    assert_eq!(errors.len(), count);
+    for (i, error) in errors.iter().enumerate() {
+        assert_eq!(error.id, "ExpectedValueExpression");
+        assert_eq!(error.span.end, 10 + 6 * i);
+        assert!(!error.incomplete_input);
     }
 }

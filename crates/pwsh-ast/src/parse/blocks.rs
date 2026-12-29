@@ -323,7 +323,7 @@ impl Parser<'_> {
             self.newlines();
             self.input.set_mode(Mode::ExprOperator);
             if let Node::VariableExpression { variable_path, .. } = self.tree.node(name)
-                && !names.insert(variable_path.to_lowercase())
+                && !names.insert(super::ordinal_key(variable_path))
             {
                 self.semantic_error("DuplicateFormalParameter", self.span(name));
             }
@@ -395,7 +395,7 @@ impl Parser<'_> {
                         self.expression(false)
                     };
                     let span = t.span.join(&self.span(argument));
-                    if !seen.insert(t.text(self.source).to_uppercase()) {
+                    if !seen.insert(super::ordinal_key(t.text(self.source))) {
                         self.semantic_error("DuplicateNamedArgument", span);
                     }
                     named_arguments.push(self.add(

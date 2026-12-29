@@ -200,8 +200,9 @@ impl Parser<'_> {
         if !scan.complete {
             self.incomplete("IncompleteDollarSubexpressionReference", span);
         }
-        let mark = self.errors.len();
-        let id = if scan.skips.is_empty() {
+        // The nested cursor knows whether a missing operand is at EOF.
+        // Remapping a diagnostic into its enclosing string must preserve that.
+        if scan.skips.is_empty() {
             let child = self
                 .input
                 .nested(span)
@@ -212,23 +213,7 @@ impl Parser<'_> {
             id
         } else {
             self.decoded_substitution(span, &scan)
-        };
-        // IsAtEndOfScript compares the absolute UTF-16 diagnostic offset
-        // with the length of the innermost decoded substitution. Wait until
-        // all enclosing strings have restored the original source offsets.
-        if self.substitution_units.is_none() {
-            let errors = self.errors[mark..]
-                .iter_mut()
-                .filter(|e| e.id == "ExpectedValueExpression");
-            for (error, units) in errors.zip(self.value_error_limits.drain(..)) {
-                error.incomplete_input = self.source[..error.span.end]
-                    .encode_utf16()
-                    .take(units)
-                    .count()
-                    == units;
-            }
         }
-        id
     }
 
     fn decoded_substitution(&mut self, span: Span, scan: &Subexpression) -> NodeId {
@@ -249,7 +234,6 @@ impl Parser<'_> {
             e.span = restore(e.span);
         }
         self.errors.extend(nested.errors);
-        self.value_error_limits.extend(nested.value_error_limits);
         self.semantic_errors.extend(nested.semantic_errors);
         id
     }
@@ -259,10 +243,7 @@ impl Parser<'_> {
         let open = self
             .take(K::DollarParen)
             .expect("substitution starts with $(");
-        let units = self.source[open.span.start..end].encode_utf16().count();
-        let outer = self.substitution_units.replace(units);
         let id = self.subexpression(open);
-        self.substitution_units = outer;
         let mut scan = vec![];
         scan_errors(&mut scan, self.input.diagnostics().to_vec(), end);
         self.errors.splice(mark..mark, scan);

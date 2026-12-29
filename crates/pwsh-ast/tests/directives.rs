@@ -107,3 +107,107 @@ fn invalid_requirements_report_source_byte_spans() {
         assert!(!error.incomplete_input);
     }
 }
+
+#[test]
+fn invalid_snapin_arguments_still_scope_the_version_to_the_snapin() {
+    for (args, expected) in [
+        ("-PSSnapin $x -Version 7", "RequiresArgumentMustBeConstant"),
+        ("-Version 7 -PSSnapin $x", "RequiresArgumentMustBeConstant"),
+        (
+            "-PSSnapin $x -PSSnapin A -Version 7",
+            "RequiresArgumentMustBeConstant",
+        ),
+        ("-Version 7 -PSSnapin", "ParameterRequiresArgument"),
+        (
+            "-PSSnapin 1 -PSSnapin A -Version 7",
+            "RequiresInvalidStringArgument",
+        ),
+        (
+            "-PSSnapin A -PSSnapin B -Version 7",
+            "ParameterAlreadyBound",
+        ),
+    ] {
+        let result = parse(&format!("#requires {args}"));
+        assert_eq!(
+            result.errors.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [expected],
+            "{args}"
+        );
+        let Node::ScriptBlock {
+            requirements: Some(req),
+            ..
+        } = &result.ast[result.ast.root()]
+        else {
+            panic!()
+        };
+        assert_eq!(req.ps_version, None, "{args}");
+    }
+}
+
+fn module_requirement(fields: &str) -> Option<pwsh_ast::ModuleSpecification> {
+    let source = format!("#requires -Modules @{{ModuleName='X';{fields}}}");
+    let result = parse(&source);
+    let Node::ScriptBlock {
+        requirements: Some(req),
+        ..
+    } = &result.ast[result.ast.root()]
+    else {
+        panic!()
+    };
+    if result.errors.is_empty() {
+        assert_eq!(req.modules.len(), 1, "{fields}");
+        assert_eq!(req.modules[0].name, "X");
+        Some(req.modules[0].clone())
+    } else {
+        assert_eq!(
+            result.errors.iter().map(|e| e.id).collect::<Vec<_>>(),
+            ["RequiresModuleInvalid"],
+            "{fields}"
+        );
+        assert!(req.modules.is_empty());
+        None
+    }
+}
+
+#[test]
+fn module_maximum_version_preserves_wildcard_spelling() {
+    for value in ["*", "1.*", "1*", "1.2.3.*", "2.3"] {
+        let module = module_requirement(&format!("MaximumVersion='{value}'")).unwrap();
+        assert_eq!(module.maximum_version.as_deref(), Some(value));
+    }
+    for value in ["1", "1.*.2", "1.2.3.4.*", "1.**", "2.3*"] {
+        assert!(
+            module_requirement(&format!("MaximumVersion='{value}'")).is_none(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn module_guids_normalize_all_five_clr_formats() {
+    let canonical = "00000000-0000-0000-0000-000000000001";
+    let guid = |s: &str| {
+        module_requirement(&format!("ModuleVersion='1.0';GUID='{s}'")).and_then(|m| m.guid)
+    };
+    for value in [
+        canonical,
+        "00000000000000000000000000000001",
+        "{00000000-0000-0000-0000-000000000001}",
+        "(00000000-0000-0000-0000-000000000001)",
+        "{0x00000000,0x0000,0x0000,{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01}}",
+    ] {
+        assert_eq!(guid(value).as_deref(), Some(canonical), "{value}");
+    }
+    assert_eq!(
+        guid("{ 0x1234 ,0XabCD,0xF ,{0x1,0x2,0x3,0x4,0x5,0x6,0x7,0x8}}").as_deref(),
+        Some("00001234-abcd-000f-0102-030405060708")
+    );
+    for value in [
+        "{00000000000000000000000000000001}",
+        "{0x1,0x2,0x3,{0x4}}",
+        "{0x1,0x2,0x3,{0x100,0x2,0x3,0x4,0x5,0x6,0x7,0x8}}",
+        "{0x1,0x2,0x3,{0x1,0x2,0x3,0x4,0x5,0x6,0x7,0x8,0x9}}",
+    ] {
+        assert_eq!(guid(value), None, "{value}");
+    }
+}

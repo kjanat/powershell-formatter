@@ -1,0 +1,76 @@
+# PowerShell parser quirks
+
+[Tracker #95](https://github.com/kjanat/powershell-formatter/issues/95) follows
+the [formatter's upstream log](pssa-quirks.md). These observations reproduce
+on PowerShell **7.7.1** using the public parser. They are candidates for
+upstream reports. Confirmation on the development branch is still pending.
+
+Run the following with `pwsh -NoProfile`. It only parses text.
+
+```powershell
+foreach ($source in @(
+    '#requires -RunAsAdministrator -Version 7'
+    '#requires -Version 7 -RunAsAdministrator'
+    '"$(1 + )"'
+    '"hello $(1 + )"'
+    'class A { [void] M() {clean{1}} }'
+  )) {
+  $errors = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+    $source, [ref]$null, [ref]$errors)
+  $source
+  $ast.ScriptRequirements | Select-Object IsElevationRequired, RequiredPSVersion
+  $errors | Select-Object ErrorId, IncompleteInput,
+  @{n = 'Start'; e = { $_.Extent.StartOffset } }, @{n = 'End'; e = { $_.Extent.EndOffset } }
+}
+```
+
+## 1. Elevation consumes the following parameter
+
+With the switch first, the reference parser emits `ParameterCannotHaveArgument`
+and `ScriptRequiresInvalidFormat`. It sets elevation and loses the version.
+With the version first, both requirements survive and no diagnostics appear.
+
+**We accept both orders.** A switch takes no argument. Consuming the following
+parameter can silently discard a version constraint. Explicit arguments to
+the switch still receive a diagnostic.
+
+[Switch first](../tests/powershell-oracle/ast/fixtures/recovery-elevation.json)
+· [Version first](../tests/powershell-oracle/ast/fixtures/elevation-reversed.json)
+
+## 2. A string prefix changes whether input is incomplete
+
+The two strings above lack the same operand before the closing parenthesis.
+PowerShell reports `ExpectedValueExpression` in both cases. Adding `hello `
+changes `IncompleteInput` from false to true. A consumer using the flag to
+prompt for another line could wait for input that cannot repair the expression.
+
+**We report false in both closed substitutions.** The missing operand remains
+a syntax error. We use the local token boundary, so prepending text cannot
+change the result. Unclosed substitutions can still require further input.
+
+[Paired examples](../tests/powershell-oracle/ast/fixtures/recovery-substitution-offset.json)
+· [Additional recovery diagnostics](../tests/powershell-oracle/ast/fixtures/interpolation-recovery.json)
+
+## 3. A forbidden clean block points to line zero
+
+The class example reports `NamedBlockNotAllowedInMethod`. PowerShell gives
+the error an empty extent with line and column zero, although the named
+block in the same tree spans offsets 22 through 30.
+
+**We keep the diagnostic and highlight `clean{1}`.** Editors can use that
+range to locate the invalid block.
+
+[Class example](../tests/powershell-oracle/ast/fixtures/recovery-clean-block.json)
+
+## Maintaining the record
+
+Keep the raw SDK output unchanged. Record the exact upstream and native
+values by JSON pointer in [differences.json](../tests/powershell-oracle/ast/differences.json).
+Offline tests check each upstream value, apply the reviewed expectation to
+the test copy and compare the entire projected tree and diagnostics.
+Intentional differences earn no exact source-parity credit. Use
+`pwsh -NoProfile -File tests/powershell-oracle/reproduce.ps1` to check the
+pinned fixtures and `cargo test -p pwsh-ast --lib expression_fixtures_match_powershell`
+to check the native behavior. On a version bump, review each changed result
+and update the tracker with upstream links and the decision.

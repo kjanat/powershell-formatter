@@ -27,6 +27,12 @@ use pwsh_parser::DiagnosticCode;
 use pwsh_parser::Operator as Op;
 use pwsh_parser::ScanMode as Mode;
 
+fn ordinal_key(text: &str) -> String {
+    text.chars()
+        .map(crate::ordinal::ordinal_uppercase)
+        .collect()
+}
+
 // PowerShell accepts case-insensitive prefixes for keyword parameters.
 // Callers supply names in resolution order (e.g. PSSnapin before PSEdition).
 fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
@@ -147,8 +153,6 @@ struct Parser<'a> {
     tree: Builder,
     errors: Vec<ParseError>,
     semantic_errors: Vec<ParseError>,
-    substitution_units: Option<usize>,
-    value_error_limits: Vec<usize>,
     depth: usize,
     in_workflow: bool,
 }
@@ -163,8 +167,6 @@ impl<'a> Parser<'a> {
             tree: Builder::new(source),
             errors: Vec::new(),
             semantic_errors: Vec::new(),
-            substitution_units: None,
-            value_error_limits: Vec::new(),
             depth: 0,
         }
     }
@@ -244,11 +246,6 @@ impl Parser<'_> {
     }
 
     fn missing(&mut self, id: &'static str, at: usize) -> Span {
-        if id == "ExpectedValueExpression"
-            && let Some(units) = self.substitution_units
-        {
-            self.value_error_limits.push(units);
-        }
         let span = Span::new(at, at);
         let incomplete_input = self.input.position() == at && self.input.peek().is_none();
         self.errors.push(ParseError {

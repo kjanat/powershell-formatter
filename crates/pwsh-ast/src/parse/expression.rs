@@ -248,7 +248,7 @@ impl Parser<'_> {
                 type_constraint, ..
             } = &node
                 && let Node::TypeConstraint { type_name } = self.tree.node(*type_constraint)
-                && type_name.name.eq_ignore_ascii_case("ordered")
+                && type_name.full_name.eq_ignore_ascii_case("ordered")
                 && !matches!(self.tree.node(child), Node::Hashtable { .. })
             {
                 self.semantic_error("OrderedAttributeOnlyOnHashLiteralNode", extent);

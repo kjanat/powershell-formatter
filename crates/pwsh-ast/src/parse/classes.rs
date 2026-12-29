@@ -270,12 +270,7 @@ impl Parser<'_> {
             .next()
             && matches!(self.tree.node(id), Node::NamedBlock { unnamed: false, .. })
         {
-            let span = if Some(id) == *clean_block {
-                Span::new(0, 0)
-            } else {
-                self.span(id)
-            };
-            self.semantic_error("NamedBlockNotAllowedInMethod", span);
+            self.semantic_error("NamedBlockNotAllowedInMethod", self.span(id));
         }
         if let Some(ty) = header.ty {
             if is_constructor {

@@ -82,7 +82,7 @@ for the upstream oddities discovered along the way, and
 divergences (all safety- or idempotence-motivated).
 
 More: [architecture](docs/architecture.md) ·
-[configuration](docs/configuration.md) · [oracles](docs/oracles.md) ·
+[configuration](docs/configuration.md) · [oracles](docs/oracles.md) · [PowerShell quirks](docs/powershell-quirks.md) ·
 [releasing](docs/releasing.md)
 
 ## Performance
