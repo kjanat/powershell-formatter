@@ -41,9 +41,14 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
-- Fixed-length, heterogeneous arrays and string-key dictionaries compare by
-  identity. Copying a handle aliases the same object. Debug output prints
-  handles at edges, so a cycle never triggers recursive formatting.
+- Arrays, string-key dictionaries, live collection views and bound members
+  compare by identity. Copying a handle aliases the same object. Debug output
+  prints handles at edges, so a cycle never triggers recursive formatting.
+- `Frame::array` creates a heterogeneous `Object[]`. `Frame::typed_array`
+  checks dimensions and element types before installing a zero-based array.
+  Rectangular arrays have row-major storage. Jagged arrays hold references
+  to child arrays, which can be null or shared. The evaluator converts
+  writes to the actual element type before calling `Frame::replace`.
 - Dictionary lookup compares characters using single-character Unicode uppercase
   mappings without normalization, expansion or culture-specific collation.
   Dotless `ı` and long `ſ` remain distinct from ASCII `I` and `S`. Updates preserve the first spelling.
@@ -85,7 +90,7 @@ cargo bench --locked --offline -p pwsh-runtime --bench values
 ```
 
 On x86-64 Linux with Rust 1.101, Divan reported zero allocations for
-construction, cloning and equality across all 13 inline variants. Cloning
+construction, cloning and equality across the 13 inline variants tested. Cloning
 and comparing a shared string also allocated nothing. Constructing the
 control string `answer` allocated once (24 bytes).
 
@@ -94,8 +99,8 @@ control string `answer` allocated once (24 bytes).
 | Value         |    24 |
 | Handle        |    16 |
 | Retained      |    32 |
-| Object        |    32 |
-| Optional slot |    48 |
+| Object        |    40 |
+| Optional slot |    56 |
 
 Sizes exclude payload buffers and root tokens and depend on compiler and target.
 
@@ -107,12 +112,12 @@ fresh store per iteration.
 
 | Dead pairs | Arena median | Session median | Arena arrays kept | Session arrays kept |
 | ---------: | -----------: | -------------: | ----------------: | ------------------: |
-|          0 |      37.6 ns |         145 ns |                 2 |                   2 |
-|         64 |      3.97 µs |        8.34 µs |               130 |                   2 |
-|      1,024 |      67.1 µs |         145 µs |             2,050 |                   2 |
+|          0 |      37.4 ns |         163 ns |                 2 |                   2 |
+|         64 |      3.68 µs |        8.01 µs |               130 |                   2 |
+|      1,024 |      66.4 µs |         150 µs |             2,050 |                   2 |
 
 The arena was faster and had a lower peak allocation at 1,024 dead pairs
-(115 KB versus 248 KB). Session tracing lets a host keep an escaping graph
+(115 KB versus 281 KB). Session tracing lets a host keep an escaping graph
 and release the other payloads without copying objects or breaking aliases.
 Slot capacity remains available for reuse.
 

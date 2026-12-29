@@ -84,7 +84,7 @@ fn host_roots_preserve_children_until_last_release() {
     let Object::Array(values) = session.inspect(a).unwrap() else {
         panic!()
     };
-    assert_eq!(values, &[Value::Object(b)]);
+    assert_eq!(values.as_ref(), &[Value::Object(b)]);
     {
         let mut frame = session.frame();
         mutate(&mut frame, b);
@@ -129,7 +129,7 @@ fn stale_and_foreign_edges_are_rejected_before_mutation() {
     let Object::Array(values) = frame.inspect(array).unwrap() else {
         panic!()
     };
-    assert_eq!(values, &[Value::Null]);
+    assert_eq!(values.as_ref(), &[Value::Null]);
     let Object::Dictionary(map) = frame.inspect(fresh).unwrap() else {
         panic!()
     };

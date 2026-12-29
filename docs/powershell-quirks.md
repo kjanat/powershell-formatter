@@ -74,3 +74,16 @@ Intentional differences earn no exact source-parity credit. Use
 pinned fixtures and `cargo test -p pwsh-ast --lib expression_fixtures_match_powershell`
 to check the native behavior. On a version bump, review each changed result
 and update the tracker with upstream links and the decision.
+
+## Host variation in name matching
+
+On Linux, PowerShell 7.7.1 with ICU 72 keeps `ƛ` and `Ƛ` distinct. With
+ICU 76 the same binary treats them as equal under ordinal case-insensitive
+comparison. This is a Unicode data change. It can affect variables,
+functions, dictionary keys and named attribute arguments.
+
+We use the ICU 72 mappings for deterministic results across compiler and
+host upgrades. [The generator](../crates/pwsh-ast/generate-ordinal.ps1)
+checks the reference version and regenerates both the identifier table
+and invariant lowercase table. The [identifier regression](../crates/pwsh-engine/tests/ordinal.rs)
+exercises the two names together.

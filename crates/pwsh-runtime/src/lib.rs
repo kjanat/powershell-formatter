@@ -1,5 +1,36 @@
 #![doc = include_str!("../README.md")]
 
+mod array;
+mod lowercase;
+
+/// Unicode simple invariant lowercasing from the same ICU release as identifier lookup.
+pub fn invariant_lowercase(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    let code = u32::from(c);
+    let i = lowercase::LOWER.partition_point(|&(_, last, _, _)| last < code);
+    if let Some(&(first, _, step, mapped)) = lowercase::LOWER.get(i)
+        && code >= first
+        && (code - first).is_multiple_of(step)
+    {
+        return char::from_u32(mapped + code - first).unwrap();
+    }
+    c
+}
+
+mod float;
+// Share identifier semantics without linking the syntax tree into the runtime.
+#[path = "../../pwsh-ast/src/ordinal.rs"]
+mod ordinal;
+
+pub use array::Array;
+pub use array::split_array_type;
+pub use float::invariant_double;
+pub use float::invariant_single;
+pub use float::powershell_double;
+pub use float::powershell_single;
+pub use ordinal::ordinal_uppercase;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::atomic::AtomicU64;
@@ -25,6 +56,11 @@ pub enum Value {
     Single(f32),
     Double(f64),
     Decimal(Decimal),
+    /// One UTF-16 code unit, including either half of a surrogate pair.
+    Char(u16),
+    MemberType(MemberKind),
+    /// CLR type name, including the namespace and array rank if applicable.
+    Type(Rc<str>),
     String(Rc<str>),
     Object(Handle),
 }
@@ -46,13 +82,34 @@ impl Decimal {
         })
     }
 
+    pub fn magnitude(self) -> u128 {
+        let [lo, mid, hi] = self.coefficient;
+        u128::from(lo) | (u128::from(mid) << 32) | (u128::from(hi) << 64)
+    }
+
     pub fn scale(self) -> u8 {
         self.scale
     }
 }
 
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.magnitude();
+        if self.negative && n != 0 {
+            f.write_str("-")?;
+        }
+        let scale = usize::from(self.scale);
+        let unit = 10u128.pow(u32::from(self.scale));
+        write!(f, "{}", n / unit)?;
+        if scale != 0 {
+            write!(f, ".{:0scale$}", n % unit)?;
+        }
+        Ok(())
+    }
+}
+
 /// A non-owning identity. Copying it never pins a slot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Handle {
     index: usize,
     generation: u64,
@@ -76,6 +133,8 @@ impl Retained {
 pub enum Error {
     StaleHandle,
     ExpectedArray,
+    InvalidArrayShape,
+    InvalidElementType,
     ExpectedDictionary,
     IndexOutOfBounds,
 }
@@ -83,8 +142,41 @@ pub enum Error {
 /// An immutable view. Only frame methods can install new object edges.
 #[derive(Debug)]
 pub enum Object {
-    Array(Vec<Value>),
+    Array(Array),
     Dictionary(Dictionary),
+    Member(Box<BoundMember>),
+    View(DictionaryView),
+    Entry(Box<(String, Value)>),
+    StringCollection(Vec<Value>),
+}
+
+/// A member captures its receiver by value. For an object, this is a traced
+/// edge to the original object, even after the source variable is reassigned.
+#[derive(Clone, Debug)]
+pub struct BoundMember {
+    pub receiver: Value,
+    pub name: &'static str,
+    pub kind: MemberKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemberKind {
+    Method,
+    ParameterizedProperty,
+}
+
+/// A live dictionary collection. Consumers enumerate the current entries.
+#[derive(Clone, Copy, Debug)]
+pub struct DictionaryView {
+    pub dictionary: Handle,
+    pub kind: ViewKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ViewKind {
+    Entries,
+    Keys,
+    Values,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,26 +191,6 @@ pub enum Order {
 pub struct Dictionary {
     order: Order,
     entries: Vec<(String, Value)>,
-}
-
-/// Fold one character for ordinal case-insensitive lookup. Preserve scalar
-/// boundaries (ß does not become SS) and the invariant I/S exceptions.
-pub fn ordinal_uppercase(c: char) -> char {
-    // Rust expands Greek iota subscripts in full uppercase. Ordinal
-    // comparison uses the corresponding one-character Unicode mapping.
-    match c {
-        'ı' | 'ſ' => return c,
-        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => {
-            return char::from_u32(u32::from(c) + 8).unwrap();
-        }
-        '\u{1fb3}' => return '\u{1fbc}',
-        '\u{1fc3}' => return '\u{1fcc}',
-        '\u{1ff3}' => return '\u{1ffc}',
-        _ => {}
-    }
-    let mut upper = c.to_uppercase();
-    let first = upper.next().unwrap();
-    if upper.next().is_none() { first } else { c }
 }
 
 impl Dictionary {
@@ -163,6 +235,8 @@ pub struct Session {
     free: Vec<usize>,
     work: Vec<usize>,
     marked: Vec<bool>,
+    // Weak identities only. Sweep removes cached views before slot reuse.
+    views: std::collections::HashMap<(Handle, ViewKind), Handle>,
 }
 
 impl Session {
@@ -241,8 +315,13 @@ impl Session {
                         visit(&mut self.work, value);
                     }
                 }
+                Object::StringCollection(_) => {} // only stores strings
+                Object::Entry(entry) => visit(&mut self.work, &entry.1),
+                Object::Member(member) => visit(&mut self.work, &member.receiver),
+                Object::View(view) => visit(&mut self.work, &Value::Object(view.dictionary)),
             }
         }
+        self.views.retain(|_, h| self.marked[h.index]);
         for (index, entry) in self.slots.iter_mut().enumerate() {
             if !self.marked[index] && entry.take().is_some() {
                 self.free.push(index);
@@ -285,18 +364,83 @@ impl Frame<'_> {
         Handle { index, generation }
     }
 
-    pub fn array(&mut self, items: Vec<Value>) -> Result<Handle, Error> {
-        for value in &items {
-            self.session.validate(value)?;
-        }
-        Ok(self.allocate(Object::Array(items)))
-    }
-
     pub fn dictionary(&mut self, order: Order) -> Handle {
         self.allocate(Object::Dictionary(Dictionary {
             order,
             entries: Vec::new(),
         }))
+    }
+
+    pub fn string_collection(&mut self, values: Vec<String>) -> Handle {
+        self.allocate(Object::StringCollection(
+            values
+                .into_iter()
+                .map(|s| Value::String(s.into()))
+                .collect(),
+        ))
+    }
+
+    fn strings(&mut self, h: Handle) -> Result<&mut Vec<Value>, Error> {
+        match &mut self.slot_mut(h)?.object {
+            Object::StringCollection(items) => Ok(items),
+            _ => Err(Error::InvalidElementType),
+        }
+    }
+
+    pub fn replace_string(&mut self, h: Handle, index: usize, value: String) -> Result<(), Error> {
+        *self
+            .strings(h)?
+            .get_mut(index)
+            .ok_or(Error::IndexOutOfBounds)? = Value::String(value.into());
+        Ok(())
+    }
+
+    pub fn insert_string(&mut self, h: Handle, index: usize, value: String) -> Result<(), Error> {
+        let items = self.strings(h)?;
+        if index > items.len() {
+            return Err(Error::IndexOutOfBounds);
+        }
+        items.insert(index, Value::String(value.into()));
+        Ok(())
+    }
+
+    pub fn remove_string(&mut self, h: Handle, index: usize) -> Result<(), Error> {
+        let items = self.strings(h)?;
+        if index >= items.len() {
+            return Err(Error::IndexOutOfBounds);
+        }
+        items.remove(index);
+        Ok(())
+    }
+
+    pub fn clear_strings(&mut self, h: Handle) -> Result<(), Error> {
+        self.strings(h)?.clear();
+        Ok(())
+    }
+
+    pub fn bind(&mut self, member: BoundMember) -> Result<Handle, Error> {
+        self.session.validate(&member.receiver)?;
+        Ok(self.allocate(Object::Member(Box::new(member))))
+    }
+
+    pub fn view(&mut self, dictionary: Handle, kind: ViewKind) -> Result<Handle, Error> {
+        let Object::Dictionary(d) = self.inspect(dictionary)? else {
+            return Err(Error::ExpectedDictionary);
+        };
+        let cache = d.order() == Order::Unordered || kind == ViewKind::Entries;
+        if cache && let Some(h) = self.session.views.get(&(dictionary, kind)) {
+            return Ok(*h);
+        }
+        let h = self.allocate(Object::View(DictionaryView { dictionary, kind }));
+        if cache {
+            self.session.views.insert((dictionary, kind), h);
+        }
+        Ok(h)
+    }
+
+    pub fn entry(&mut self, key: String, value: Value) -> Result<Handle, Error> {
+        self.session.validate(&value)?;
+        Ok(self.allocate(Object::Entry(Box::new((key, value)))))
     }
 
     pub fn inspect(&self, handle: Handle) -> Result<&Object, Error> {
@@ -309,11 +453,14 @@ impl Frame<'_> {
     }
 
     pub fn replace(&mut self, array: Handle, index: usize, value: Value) -> Result<(), Error> {
-        self.session.validate(&value)?;
-        let Object::Array(items) = &mut self.slot_mut(array)?.object else {
+        let Object::Array(items) = self.inspect(array)? else {
             return Err(Error::ExpectedArray);
         };
-        *items.get_mut(index).ok_or(Error::IndexOutOfBounds)? = value;
+        self.validate_element(items.element_type(), &value)?;
+        let Object::Array(items) = &mut self.slot_mut(array)?.object else {
+            unreachable!()
+        };
+        *items.items.get_mut(index).ok_or(Error::IndexOutOfBounds)? = value;
         Ok(())
     }
 
@@ -327,6 +474,24 @@ impl Frame<'_> {
         } else {
             dict.entries.push((key.to_owned(), value));
         }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, map: Handle, key: &str) -> Result<(), Error> {
+        let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
+            return Err(Error::ExpectedDictionary);
+        };
+        if let Some(i) = dict.position(key) {
+            dict.entries.remove(i);
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self, map: Handle) -> Result<(), Error> {
+        let Object::Dictionary(dict) = &mut self.slot_mut(map)?.object else {
+            return Err(Error::ExpectedDictionary);
+        };
+        dict.entries.clear();
         Ok(())
     }
 
