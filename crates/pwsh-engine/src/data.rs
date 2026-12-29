@@ -279,14 +279,8 @@ pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> O
     let separator: std::borrow::Cow<'_, [u16]> = match &field_separator {
         Some(ClrString::Text(s)) => s.encode_utf16().collect::<Vec<_>>().into(),
         Some(ClrString::Utf16(s)) => s.as_ref().into(),
-        // An explicit CLR-null separator cannot participate in a join.
-        // PowerShell falls back to the collection's own ToString().
-        Some(ClrString::Null) if !items.is_empty() => {
-            return crate::members::type_name(frame, value, span)
-                .ok()
-                .map(Into::into);
-        }
-        _ => std::borrow::Cow::Borrowed(&[32]),
+        Some(ClrString::Null) => std::borrow::Cow::Borrowed(&[]),
+        None => std::borrow::Cow::Borrowed(&[32]),
     };
     for (i, item) in items.iter().enumerate() {
         if i != 0 {
@@ -297,15 +291,14 @@ pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> O
             Value::Char(c) => units.push(*c),
             Value::Utf16(s) => units.extend_from_slice(s),
             Value::String(s) => units.extend(s.encode_utf16()),
-            Value::Object(h) => {
-                let text = match frame.inspect(*h).ok()? {
-                    Object::Member(_) => members_string(frame, item, span)?,
-                    _ => crate::members::type_name(frame, item, span).ok()?,
-                };
-                units.extend(text.encode_utf16());
-            }
+            Value::Object(_) => units.extend(members_string(frame, item, span)?.encode_utf16()),
             _ => units.extend(scalar_string(item)?.encode_utf16()),
         }
+    }
+    // When the separator's ToString returned CLR null, PowerShell can
+    // return an empty join but falls back to ToString for nonempty output.
+    if !units.is_empty() && matches!(field_separator, Some(ClrString::Null)) {
+        return members_string(frame, value, span).map(Into::into);
     }
     Some(ClrString::from_utf16(&units))
 }

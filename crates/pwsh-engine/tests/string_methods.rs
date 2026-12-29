@@ -782,6 +782,8 @@ fn output_separator_preserves_surrogates_empty_strings_and_object_text() {
         [string]$x
         $OFS=[System.Management.Automation.Language.NullString]::Value
         [string]$x
+        [string]$s
+        [string]@('','')
     "#
         ),
         [
@@ -792,7 +794,9 @@ fn output_separator_preserves_surrogates_empty_strings_and_object_text() {
             text("a b"),
             text("a89b"),
             text("aSystem.Object[]b"),
-            text("System.Object[]")
+            text("System.Object[]"),
+            text("System.Collections.ObjectModel.Collection`1[System.String]"),
+            text("")
         ]
     );
 }
