@@ -51,7 +51,9 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         Value::Object(frame.reference(Value::Int32(0)).unwrap()),
         Value::Object(info),
         Value::TypeCode(9),
-        Value::DateTime(0),
+        Value::DateTime(
+            pwsh_runtime::DateTime::new(0, pwsh_runtime::DateTimeKind::Unspecified).unwrap(),
+        ),
         Value::Rune('x'),
         Value::Culture("en-US".into()),
         Value::Enum("StringComparison", 4),
@@ -112,7 +114,9 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
         "ushort" => Value::UInt16(0),
         "byte" => Value::Byte(0),
         "sbyte" => Value::SByte(0),
-        "datetime" => Value::DateTime(42),
+        "datetime" => Value::DateTime(
+            pwsh_runtime::DateTime::new(42, pwsh_runtime::DateTimeKind::Unspecified).unwrap(),
+        ),
         "double" => Value::Double(1.),
         "float" => Value::Single(1.),
         "bool" => Value::Boolean(true),

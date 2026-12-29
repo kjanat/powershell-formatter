@@ -796,22 +796,95 @@ fn bound_formatting_errors_follow_the_selected_overload() {
 
 #[test]
 fn host_dates_outside_the_clr_range_cannot_index_weekday_tables() {
-    for ticks in [-1_728_000_000_000, -1, 3_155_378_976_000_000_000, i64::MAX] {
-        let mut session = Session::default();
-        let method = {
-            let mut frame = session.frame();
-            let h = frame
-                .bind(pwsh_runtime::BoundMember {
-                    receiver: Value::DateTime(ticks),
-                    name: "ToString",
-                    kind: pwsh_runtime::MemberKind::Method,
-                })
-                .unwrap();
-            frame.retain(Value::Object(h)).unwrap()
-        };
-        let error = pwsh_engine::invoke_bound(&mut session, &method, &[text("dddd")]).unwrap_err();
-        let (id, message) = error.stream_record().unwrap();
-        assert_eq!(id, "DotNetMethodException");
-        assert!(message.contains("DateTime.MinValue.Ticks"));
+    use pwsh_runtime::DateTime;
+    use pwsh_runtime::DateTimeKind;
+    for ticks in [-1_728_000_000_000, -1, DateTime::MAX_TICKS + 1, i64::MAX] {
+        assert!(DateTime::new(ticks, DateTimeKind::Unspecified).is_none());
+    }
+    let mut session = Session::default();
+    let method = {
+        let mut frame = session.frame();
+        let h = frame
+            .bind(pwsh_runtime::BoundMember {
+                receiver: Value::DateTime(DateTime::new(0, DateTimeKind::Utc).unwrap()),
+                name: "ToString",
+                kind: pwsh_runtime::MemberKind::Method,
+            })
+            .unwrap();
+        frame.retain(Value::Object(h)).unwrap()
+    };
+    let value = pwsh_engine::invoke_bound(&mut session, &method, &[text("O")])
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.value(), &text("0001-01-01T00:00:00.0000000Z"));
+}
+
+#[test]
+fn round_trip_dates_preserve_kind_while_clr_equality_uses_ticks() {
+    assert_eq!(
+        outputs(
+            r#"
+        $plain='2024-01-02T03:04:05'.ToDateTime($null)
+        $local='2024-01-02T03:04:05Z'.ToDateTime($null)
+        $plain.Kind.ToString()
+        $plain.ToString('O')
+        $local.Kind.ToString()
+        $local.Kind.GetType().FullName
+        $local.ToString('O')
+        $local.ToString.Invoke('%K')
+        $local.ToString('KK')
+        $local.Equals($plain)
+        $h=@{}
+        $h[$plain]=42
+        $h[$local]
+        '2024-01-02T03:04:05.1234567+05:30'.ToDateTime($null).ToString('o')
+        '2024-01-02T23:59:59-03'.ToDateTime($null).ToString('O')
+        '2024-01-02T03:04:05+123'.ToDateTime($null).ToString('O')
+        '2024-01-02Z'.ToDateTime($null).ToString('O')
+        '2024-01-02gmt'.ToDateTime($null).ToString('O')
+        'Tue, 02 Jan 2024 03:04:05 GMT'.ToDateTime($null).ToString('O')
+        '0001-01-01T14:00:00+14:00'.ToDateTime($null).ToString('O')
+    "#
+        ),
+        [
+            text("Unspecified"),
+            text("2024-01-02T03:04:05.0000000"),
+            text("Local"),
+            text("System.DateTimeKind"),
+            text("2024-01-02T03:04:05.0000000+00:00"),
+            text("+00:00"),
+            text("+00:00+00:00"),
+            Value::Boolean(true),
+            Value::Int32(42),
+            text("2024-01-01T21:34:05.1234567+00:00"),
+            text("2024-01-03T02:59:59.0000000+00:00"),
+            text("2024-01-02T01:41:05.0000000+00:00"),
+            text("2024-01-02T00:00:00.0000000+00:00"),
+            text("2024-01-02T00:00:00.0000000+00:00"),
+            text("2024-01-02T03:04:05.0000000+00:00"),
+            text("0001-01-01T00:00:00.0000000+00:00")
+        ]
+    );
+}
+
+#[test]
+fn invalid_offsets_and_out_of_range_dates_cannot_wrap() {
+    for s in [
+        "2024-01-02TZ",
+        "2024-01-02T+02",
+        "2024-01-02T03:04:05+14:01",
+        "2024-01-02T03:04:05+00:60",
+        "2024-01-02T03:04:05+00Z",
+        "2024-01-02T03:04:05ZZ",
+        "2024-01-02T03:04:05-01:",
+        "9999-12-31T23:59:59-00:01",
+        "9999-12-31T23:59:59.99999995+01:00",
+        "0001-01-01T00:00:00+00:01",
+    ] {
+        assert_eq!(
+            events(&format!("'{s}'.ToDateTime($null)")),
+            [Err("FormatException")],
+            "{s}"
+        );
     }
 }

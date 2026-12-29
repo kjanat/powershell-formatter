@@ -231,7 +231,7 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
             .or_else(|| types::member_string(value))?,
         Value::MemberType(_) => types::member_string(value)?,
         Value::Type(name) => types::type_text(name),
-        Value::DateTime(ticks) => types::date_string(*ticks)?,
+        Value::DateTime(date) => types::date_string(*date)?,
         Value::Comparer(mode) => types::comparer_type(mode).into(),
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Rune(c) => c.to_string(),

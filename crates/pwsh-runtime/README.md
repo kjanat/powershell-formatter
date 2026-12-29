@@ -45,6 +45,10 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
+- `DateTime::new` checks the range of 100 ns ticks. The execution host
+  uses UTC for local time. An explicit offset or `Z` converts to local time
+  and retains `DateTimeKind::Local`. A missing zone stays unspecified.
+  Storage preserves the kind. CLR equality and hashing use ticks alone.
 - Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
   prints handles at edges, so a cycle never triggers recursive formatting.

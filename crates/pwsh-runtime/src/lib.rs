@@ -47,6 +47,40 @@ use std::sync::atomic::Ordering;
 /// One record or no emission. An emitted null is `Some(Value::Null)`.
 pub type Output = Option<Value>;
 
+/// A timestamp with a validated count of 100 ns ticks since 0001-01-01.
+/// The execution host uses UTC for its local timezone. Kind still matters
+/// when formatting round-trip strings and reading the Kind property.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DateTime {
+    ticks: i64,
+    kind: DateTimeKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum DateTimeKind {
+    Unspecified = 0,
+    Utc = 1,
+    Local = 2,
+}
+
+impl DateTime {
+    pub const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
+
+    pub fn new(ticks: i64, kind: DateTimeKind) -> Option<Self> {
+        (0..=Self::MAX_TICKS)
+            .contains(&ticks)
+            .then_some(Self { ticks, kind })
+    }
+
+    pub fn ticks(self) -> i64 {
+        self.ticks
+    }
+    pub fn kind(self) -> DateTimeKind {
+        self.kind
+    }
+}
+
 /// Storage equality compares tags and payloads, with identity for objects.
 /// PowerShell operators will supply their own conversions and case semantics.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +92,7 @@ pub enum Value {
     /// converts to an empty string when a string parameter is selected.
     NullString,
     TypeCode(u8),
-    DateTime(i64),
+    DateTime(DateTime),
     Rune(char),
     Culture(Rc<str>),
     Enum(&'static str, i32),
@@ -101,6 +135,7 @@ impl Value {
             (Self::String(s), Self::Utf16(units)) | (Self::Utf16(units), Self::String(s)) => {
                 s.encode_utf16().eq(units.iter().copied())
             }
+            (Self::DateTime(a), Self::DateTime(b)) => a.ticks == b.ticks,
             (Self::Single(x), Self::Single(y)) if x.is_nan() && y.is_nan() => true,
             (Self::Double(x), Self::Double(y)) if x.is_nan() && y.is_nan() => true,
             (Self::Decimal(x), Self::Decimal(y)) => x.normalized() == y.normalized(),

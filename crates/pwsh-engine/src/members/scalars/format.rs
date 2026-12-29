@@ -54,8 +54,8 @@ pub(super) fn to_string(
         None => ClrString::Null,
         Some(v) => data::bind_string(frame, v, call.span).ok_or_else(missing)?,
     };
-    if let Value::DateTime(ticks) = value {
-        return date::date_text(*ticks, &format, provider, args.len(), call);
+    if let Value::DateTime(date) = value {
+        return date::date_text(*date, &format, provider, args.len(), call);
     }
     let culture = Culture::provider(provider).ok_or_else(missing)?;
     // Borrow ordinary formats. In a CLR format string every unpaired unit

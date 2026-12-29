@@ -49,7 +49,8 @@ pub(super) fn property(receiver: &Value, key: &str) -> Option<Value> {
             Value::Int32(if *kind == MemberKind::Method { 64 } else { 512 })
         }
         (Value::Enum(_, code), "VALUE__") => Value::Int32(*code),
-        (Value::DateTime(ticks), "TICKS") => Value::Int64(*ticks),
+        (Value::DateTime(d), "TICKS") => Value::Int64(d.ticks()),
+        (Value::DateTime(d), "KIND") => Value::Enum("DateTimeKind", d.kind() as i32),
         (Value::Culture(s), "NAME") => string(s.clone()),
         _ => return None,
     })
@@ -98,7 +99,7 @@ pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
         Value::Enum(_, n) | Value::StreamingContext(n) => return *n,
         Value::Rune(c) => return *c as i32,
         Value::Comparer(mode) => mode.hash(&mut hasher),
-        Value::DateTime(n) => return (*n ^ (*n >> 32)) as i32,
+        Value::DateTime(d) => return (d.ticks() ^ (d.ticks() >> 32)) as i32,
         Value::Culture(s) | Value::Type(s) => s.hash(&mut hasher),
         _ => std::mem::discriminant(v).hash(&mut hasher),
     }

@@ -6,6 +6,8 @@ use super::invoke::integer_format;
 use super::invoke::integer_width;
 use super::*;
 use crate::data;
+use pwsh_runtime::DateTime;
+use pwsh_runtime::DateTimeKind;
 use pwsh_runtime::Output;
 
 mod conversion;
@@ -51,15 +53,10 @@ impl Call<'_> {
     }
 }
 
-const DATE_TICKS: std::ops::RangeInclusive<i64> = 0..=3_155_378_975_999_999_999;
-
 /// Implicit PowerShell conversion uses the invariant general pattern
 /// (Gregorian MM/dd/yyyy HH:mm:ss) regardless of the current culture.
-pub(crate) fn date_string(ticks: i64) -> Option<String> {
-    if !DATE_TICKS.contains(&ticks) {
-        return None;
-    }
-    let seconds = ticks / 10_000_000;
+pub(crate) fn date_string(date: DateTime) -> Option<String> {
+    let seconds = date.ticks() / 10_000_000;
     let (year, month, day) = format::Culture::lookup("", 'N')?
         .calendar
         .components(seconds / 86400)?;
@@ -437,7 +434,9 @@ mod tests {
 
     #[test]
     fn implicit_dates_check_host_ticks_before_truncating_seconds() {
-        let max = *DATE_TICKS.end();
+        let max = DateTime::MAX_TICKS;
+        let date_string =
+            |ticks| DateTime::new(ticks, DateTimeKind::Unspecified).and_then(super::date_string);
         assert_eq!(date_string(-1), None);
         assert_eq!(date_string(0).as_deref(), Some("01/01/0001 00:00:00"));
         assert_eq!(date_string(max).as_deref(), Some("12/31/9999 23:59:59"));

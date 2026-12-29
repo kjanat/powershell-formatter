@@ -151,6 +151,24 @@ passes a CLR null string. This is a PowerShell binding distinction. The
 [regression](../crates/pwsh-engine/tests/string_methods.rs) covers both call
 paths and verifies that invalid comparison modes still raise a binding error.
 
+## 8. An offset before the first calendar day wraps forward
+
+On a UTC host, run the following in PowerShell 7.7.1.
+
+```powershell
+'0001-01-01T00:00:00+00:01'.ToDateTime($null).ToString('O')
+'9999-12-31T23:59:59-00:01'.ToDateTime($null).ToString('O')
+```
+
+The first conversion returns `0001-01-01T23:59:00.0000000+00:00`.
+The actual instant falls one minute before the minimum representable date.
+The second conversion throws `FormatException` for exceeding the maximum.
+
+**We reject both out-of-range dates.** Wrapping would silently move the
+first instant forward by a day. Valid zoned timestamps keep the local kind
+after conversion. [Date regressions](../crates/pwsh-engine/tests/scalar_methods.rs)
+cover the boundary and round-trip formats.
+
 ## Maintaining the parser record
 
 Keep the raw SDK output unchanged. Record the exact upstream and native

@@ -3,20 +3,13 @@ use pwsh_runtime::ClrString;
 use std::borrow::Cow;
 
 pub(super) fn date_text(
-    ticks: i64,
+    timestamp: DateTime,
     fmt: &ClrString,
     provider: &Value,
     argc: usize,
     call: &Call<'_>,
 ) -> Result<Value, Error> {
-    // Hosts can construct a DateTime receiver directly. Reject impossible
-    // dates before using the day of the week as a table index.
-    if !DATE_TICKS.contains(&ticks) {
-        return Err((call.exception)(
-            "ArgumentOutOfRangeException",
-            "Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks. (Parameter 'ticks')".into(),
-        ));
-    }
+    let ticks = timestamp.ticks();
     let error = || {
         (call.exception)(
             "FormatException",
@@ -240,7 +233,16 @@ pub(super) fn date_text(
                 }
                 out.extend(text.encode_utf16())
             }
-            'K' => {}
+            'K' => {
+                let suffix = match timestamp.kind() {
+                    DateTimeKind::Unspecified => "",
+                    DateTimeKind::Utc => "Z",
+                    DateTimeKind::Local => "+00:00",
+                };
+                for _ in 0..n {
+                    out.extend(suffix.encode_utf16());
+                }
+            }
             'g' => {
                 components()?;
                 out.extend(profile.era.encode_utf16())

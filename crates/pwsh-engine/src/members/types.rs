@@ -96,6 +96,7 @@ fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
         "stringsplitoptions" => ("StringSplitOptions", OPTIONS),
         "text.normalizationform" | "normalizationform" => ("NormalizationForm", FORMS),
         "typecode" => ("TypeCode", CODES),
+        "datetimekind" => ("DateTimeKind", &["Unspecified", "Utc", "Local"]),
         "management.automation.actionpreference" => {
             (crate::commands::ACTION_TYPE, crate::commands::ACTION_NAMES)
         }
@@ -144,6 +145,7 @@ pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
         }
         "array" => "Array".into(),
         "datetime" => "DateTime".into(),
+        "datetimekind" => "DateTimeKind".into(),
         "cultureinfo" | "globalization.cultureinfo" => "Globalization.CultureInfo".into(),
         "stringcomparison" => "StringComparison".into(),
         "management.automation.actionpreference" => "Management.Automation.ActionPreference".into(),

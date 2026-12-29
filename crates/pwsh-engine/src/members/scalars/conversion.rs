@@ -177,14 +177,35 @@ fn parse_string(
                 .map_err(|_| error("String must be exactly one character long.".into()));
         }
         "DateTime" => {
-            return date_ticks(text, culture).map(Value::DateTime).ok_or_else(|| {
-                let message = if text.starts_with(char::is_alphabetic) {
-                    format!("The string '{original}' was not recognized as a valid DateTime. There is an unknown word starting at index '0'.")
+            let invalid_date = || {
+                error(if text.starts_with(char::is_alphabetic) {
+                    format!(
+                        "The string '{original}' was not recognized as a valid DateTime. There is an unknown word starting at index '0'."
+                    )
                 } else {
                     format!("String '{original}' was not recognized as a valid DateTime.")
-                };
-                error(message)
-            });
+                })
+            };
+            let iso = text.as_bytes().get(4) == Some(&b'-')
+                && matches!(text.as_bytes().get(10), Some(b'T' | b't'));
+            let (wall_time, offset) = split_zone(text, iso).ok_or_else(invalid_date)?;
+            let ticks = date_ticks(wall_time, culture, iso).ok_or_else(invalid_date)?;
+            let (ticks, kind) = match offset {
+                None => (ticks, DateTimeKind::Unspecified),
+                Some(seconds) if seconds.abs() > 14 * 3600 => {
+                    return Err(error(format!(
+                        "The time zone offset of string '{original}' must be within plus or minus 14 hours."
+                    )));
+                }
+                Some(seconds) => (ticks - seconds * 10_000_000, DateTimeKind::Local),
+            };
+            return DateTime::new(ticks, kind)
+                .map(Value::DateTime)
+                .ok_or_else(|| {
+                    error(format!(
+                        "The DateTime represented by the string '{original}' is out of range."
+                    ))
+                });
         }
         _ => {}
     }
@@ -273,21 +294,56 @@ fn parse_string(
     data::convert(frame, to, value, call.span).map_err(|_| overflow(call, to))
 }
 
-// DateTime stores 100 ns ticks since 0001-01-01. Normalize the offset before
-// checking the representable year range (the oracle runs in UTC).
-fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
-    // A provider accepts localized month and weekday names as well as
-    // invariant English. Literal connecting words come from its date pattern.
-    let invariant = Culture::lookup("", 'N')?;
-    // ISO 8601 date-times are Gregorian even when a provider was supplied.
-    let text = text.trim();
-    let culture = if text.as_bytes().get(4) == Some(&b'-')
-        && matches!(text.as_bytes().get(10), Some(b'T' | b't'))
+// A zero offset is still a zone. ToDateTime converts zoned input to
+// local time, while an absent suffix leaves the kind unspecified.
+fn split_zone(text: &str, iso: bool) -> Option<(&str, Option<i64>)> {
+    if let Some(prefix) = text.strip_suffix(['Z', 'z']) {
+        return Some((prefix.trim_end(), Some(0)));
+    }
+    if !iso
+        && let Some((prefix, word)) = text.split_at_checked(text.len().saturating_sub(3))
+        && word.eq_ignore_ascii_case("GMT")
     {
-        &invariant
-    } else {
-        culture
+        return Some((prefix.trim_end(), Some(0)));
+    }
+    let Some(i) = text.rfind(['+', '-']) else {
+        return Some((text, None));
     };
+    let prefix = text[..i].trim_end();
+    // A dash in the date itself cannot follow a complete calendar date.
+    if text.as_bytes()[i] == b'-'
+        && !prefix.contains(':')
+        && prefix.matches(['-', '/', '.', ' ']).count() < 2
+    {
+        return Some((text, None));
+    }
+    let zone = &text[i + 1..];
+    let (hours, minutes) = if let Some(pair) = zone.split_once(':') {
+        pair
+    } else if zone.len() <= 2 {
+        (zone, "0")
+    } else {
+        zone.split_at_checked(zone.len() - 2)?
+    };
+    let component = |s: &str| {
+        if s.len() > 2 || !s.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<i64>().ok()
+    };
+    let (h, m) = (component(hours)?, component(minutes)?);
+    if m >= 60 {
+        return None;
+    }
+    let sign = if text.as_bytes()[i] == b'+' { 1 } else { -1 };
+    Some((prefix, Some(sign * (h * 3600 + m * 60))))
+}
+
+// Round the input to 100 ns ticks before applying the zone. ISO
+// date-times use Gregorian dates regardless of the supplied provider.
+fn date_ticks(text: &str, culture: &Culture, iso: bool) -> Option<i64> {
+    let invariant = Culture::lookup("", 'N')?;
+    let culture = if iso { &invariant } else { culture };
     let text = text
         .strip_prefix(culture.era)
         .or_else(|| text.strip_suffix(culture.era))
@@ -386,22 +442,11 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
     }
     let mut seconds = days * 86400;
     let mut fraction = 0;
+    let time = time.trim();
+    if iso && time.is_empty() {
+        return None;
+    }
     if !time.is_empty() {
-        let mut time = time.trim().trim_end_matches(['Z', 'z']);
-        if let Some(i) = time.find(['+', '-']) {
-            let offset = &time[i + 1..];
-            let (h, m) = offset
-                .split_once(':')
-                .or_else(|| offset.split_at_checked(2))?;
-            let h: u8 = h.parse().ok()?;
-            let m: u8 = m.parse().ok()?;
-            if h > 14 || m >= 60 || (h == 14 && m != 0) {
-                return None;
-            }
-            let sign = if time.as_bytes()[i] == b'+' { -1 } else { 1 };
-            seconds += sign * (i64::from(h) * 3600 + i64::from(m) * 60);
-            time = &time[..i];
-        }
         let (clock, ampm) = time.split_once(char::is_whitespace).unwrap_or((time, ""));
         let (clock, sub) = clock.split_once('.').unwrap_or((clock, ""));
         if !sub.bytes().all(|b| b.is_ascii_digit()) {
@@ -437,5 +482,5 @@ fn date_ticks(text: &str, culture: &Culture) -> Option<i64> {
         seconds += i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s);
     }
     let ticks = seconds * 10_000_000 + fraction;
-    DATE_TICKS.contains(&ticks).then_some(ticks)
+    (ticks <= DateTime::MAX_TICKS).then_some(ticks)
 }

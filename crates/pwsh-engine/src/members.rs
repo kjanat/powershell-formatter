@@ -87,8 +87,10 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Comparer(_) => Receiver::Comparer,
         Value::StreamingContext(_) => Receiver::Context,
         Value::NullString => Receiver::NullString,
-        // Both enums expose the same CLR enum adapter and overload metadata.
-        Value::Enum("StringComparison" | crate::commands::ACTION_TYPE, _) => Receiver::Comparison,
+        // These enums expose the same CLR enum adapter and overload metadata.
+        Value::Enum("DateTimeKind" | "StringComparison" | crate::commands::ACTION_TYPE, _) => {
+            Receiver::Comparison
+        }
         Value::Enum("StringSplitOptions", _) => Receiver::Options,
         Value::Enum("NormalizationForm", _) => Receiver::Normalization,
         Value::Enum("System.Management.Automation.PSMemberTypes", _) => Receiver::MemberType,
