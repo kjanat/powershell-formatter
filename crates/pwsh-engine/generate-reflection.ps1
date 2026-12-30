@@ -130,8 +130,8 @@ function Add-TypeMetadata([type] $t) {
 		$required = $parameters.Count - [int]$variadic
 		while ($required -gt 0 -and $parameters[$required - 1].IsOptional) { $required-- }
 		# Open return types have a null FullName. Keep the type template for
-		# substitution on runtime-constructed receivers, just like parameters.
-		$resultName = if ($t.IsGenericTypeDefinition -and $result -and !$result.FullName) {
+		# substitution of both declaring-type and method parameters.
+		$resultName = if (($t.IsGenericTypeDefinition -or $generic) -and $result -and !$result.FullName) {
 			'@open:' + $result.ToString()
 		}
 		else { $result.FullName }

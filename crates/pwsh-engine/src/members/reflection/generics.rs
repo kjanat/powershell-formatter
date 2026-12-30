@@ -2,6 +2,9 @@
 //! Catalogue constraints and variance flags belong to the generic definition.
 use super::*;
 
+use pwsh_runtime::GenericArgument;
+use pwsh_runtime::TypeRef;
+use pwsh_runtime::TypeSignature;
 use pwsh_runtime::enums::GenericParameterAttributes as Attributes;
 
 // Split at commas outside nested argument lists and array ranks.
@@ -107,30 +110,21 @@ fn satisfies(param: &catalog::GenericParameter, arg: &str, definition: &str, res
 
 // Branching constructions can refer to the same previous type in several
 // positions. Keep typed edges, including through subsequent unary wrappers.
-fn signature(definition: &str, args: Vec<Value>, suffix: &str) -> Option<Value> {
-    let mut open = false;
-    let mut assemblies = Vec::with_capacity(args.len());
-    for v in &args {
-        let name = match v {
-            Value::Type(name) => {
-                open |= contains_parameters(name);
-                name
-            }
-            Value::TypeSignature(s) => {
-                open |= s.open();
-                s.definition()?
-            }
-            _ => return None,
-        };
-        assemblies.push(assembly(name));
-    }
-    let sig = pwsh_runtime::TypeSignature::generic(definition.into(), args, assemblies, open)?;
-    Some(Value::TypeSignature(sig.with_suffix(suffix)))
+pub(super) fn signature(definition: &str, args: Vec<TypeRef>, suffix: &str) -> TypeRef {
+    let args = args
+        .into_iter()
+        .map(signature_child)
+        .map(|ty| GenericArgument {
+            assembly: assembly(ty.defining_name()),
+            ty,
+        })
+        .collect();
+    TypeRef::Signature(TypeSignature::generic(definition.into(), args).with_suffix(suffix))
 }
 
 // Normalize literal and reflected closed types to the same representation
 // as MakeGenericType. Existing catalogue entries are already interned.
-pub(super) fn shared(name: &str) -> Option<Value> {
+pub(super) fn shared(name: &str) -> Option<TypeRef> {
     if !name.contains("],[") || catalog::lookup(root(name)).is_some() {
         return None;
     }
@@ -141,19 +135,19 @@ pub(super) fn shared(name: &str) -> Option<Value> {
         let definition = generic(inner);
         let args = type_arguments(inner);
         if args.is_empty() || catalog::lookup(inner).is_some() {
-            values.push(Value::Type(expand_type(text).into()));
+            values.push(TypeRef::Named(expand_type(text).into()));
         } else if finish {
             let start = values.len().checked_sub(args.len())?;
             if args.len() > 1
                 || values[start..]
                     .iter()
-                    .any(|v| matches!(v, Value::TypeSignature(_)))
+                    .any(|v| matches!(v, TypeRef::Signature(_)))
             {
                 let children = values.split_off(start);
-                values.push(signature(definition, children, &text[inner.len()..])?);
+                values.push(signature(definition, children, &text[inner.len()..]));
             } else {
                 values.truncate(start);
-                values.push(Value::Type(expand_type(text).into()));
+                values.push(TypeRef::Named(expand_type(text).into()));
             }
         } else {
             work.push((text, true));
@@ -166,20 +160,20 @@ pub(super) fn shared(name: &str) -> Option<Value> {
 // Interface templates come from the catalogue. Their arguments are
 // definition parameters or concrete types, e.g. TSelf,TSelf,System.Boolean.
 // Substitute the actual values directly so shared children stay shared.
-fn inherited(s: &pwsh_runtime::TypeSignature, template: &str) -> Option<Value> {
+fn inherited(s: &TypeSignature, template: &str) -> Option<TypeRef> {
     if s.suffix().is_empty()
         && let Some(d) = catalog::lookup(s.definition()?)
         && let Some(i) = d.parameters.iter().position(|p| p.name == template)
     {
-        return s.parameters().get(i).cloned();
+        return s.parameter(i).cloned();
     }
     let (family, params) = template.strip_suffix(']')?.split_once('[')?;
     if let Some(element) = s.suffix().strip_suffix("[]") {
-        return signature(
+        return Some(signature(
             family,
-            vec![Value::TypeSignature(s.with_suffix(element))],
+            vec![TypeRef::Signature(s.with_suffix(element))],
             "",
-        );
+        ));
     }
     let def = catalog::lookup(s.definition()?)?;
     let args = arguments(params)
@@ -187,26 +181,26 @@ fn inherited(s: &pwsh_runtime::TypeSignature, template: &str) -> Option<Value> {
             def.parameters
                 .iter()
                 .position(|p| p.name == name)
-                .and_then(|i| s.parameters().get(i))
+                .and_then(|i| s.parameter(i))
                 .cloned()
-                .unwrap_or_else(|| ty(name))
+                .or_else(|| type_ref(name))
         })
-        .collect();
-    signature(family, args, "")
+        .collect::<Option<_>>()?;
+    Some(signature(family, args, ""))
 }
 
 pub(super) fn inherited_type(receiver: &Value, template: &str) -> Value {
     if let Value::TypeSignature(s) = receiver
         && let Some(value) = inherited(s, template)
     {
-        return value;
+        return value.into();
     }
     ty(template)
 }
 
 // Peel only the array shape. Expanding the underlying signature here
 // would duplicate shared generic arguments just to compare ranks.
-fn named_target(s: &pwsh_runtime::TypeSignature, mut target: &str) -> bool {
+fn named_target(s: &TypeSignature, mut target: &str) -> bool {
     let mut suffix = s.suffix();
     while rank(suffix).is_some() {
         if target == "System.Array" || assignable("System.Array", target) {
@@ -241,45 +235,43 @@ fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
     true
 }
 
-pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
-    let mut pending = vec![(source.clone(), target.clone())];
+pub(super) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
+    let mut pending = vec![(source, target)];
     while let Some((source, target)) = pending.pop() {
         if source == target {
             continue;
         }
         match (&source, &target) {
-            (Value::Type(a), Value::Type(b)) if assignable(&encode(a), &encode(b)) => {}
-            (Value::TypeSignature(s), Value::Type(t)) if named_target(s, &encode(t)) => {}
+            (TypeRef::Named(a), TypeRef::Named(b)) if assignable(&encode(a), &encode(b)) => {}
+            (TypeRef::Signature(s), TypeRef::Named(t)) if named_target(s, &encode(t)) => {}
             // A named target such as IEnumerable<object> can be variant
             // with an interface closed over a shared argument.
-            (Value::TypeSignature(_), Value::Type(t)) => {
+            (TypeRef::Signature(_), TypeRef::Named(t)) => {
                 let name = encode(t);
                 let inner = root(&name);
                 if generic(inner) == inner {
                     return false;
                 }
-                let Some(closed) = signature(
-                    generic(inner),
-                    generic_arguments(inner),
-                    &name[inner.len()..],
-                ) else {
+                let Some(args) = generic_argument_refs(inner) else {
                     return false;
                 };
+                let closed = signature(generic(inner), args, &name[inner.len()..]);
                 pending.push((source, closed));
             }
-            (Value::TypeSignature(a), Value::TypeSignature(b))
+            (TypeRef::Signature(a), TypeRef::Signature(b))
                 if b.suffix().is_empty()
                     && b.definition()
                         .is_some_and(|d| VECTOR_INTERFACES.contains(&d))
-                    && let [parameter] = b.parameters()
+                    && b.parameters().len() == 1
+                    && let Some(parameter) = b.parameter(0)
                     && let Some(element) = a.suffix().strip_suffix("[]") =>
             {
                 pending.push((
-                    Value::TypeSignature(a.with_suffix(element)),
+                    TypeRef::Signature(a.with_suffix(element)),
                     parameter.clone(),
                 ));
             }
-            (Value::TypeSignature(a), Value::TypeSignature(b))
+            (TypeRef::Signature(a), TypeRef::Signature(b))
                 if matching_modifiers(a.suffix(), b.suffix()) =>
             {
                 if a.with_suffix("") == b.with_suffix("") {
@@ -298,7 +290,7 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
                     else {
                         return false;
                     };
-                    pending.push((interface, Value::TypeSignature(b.with_suffix(""))));
+                    pending.push((interface, TypeRef::Signature(b.with_suffix(""))));
                     continue;
                 }
                 if a.parameters().len() != def.parameters.len()
@@ -306,18 +298,13 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
                 {
                     return false;
                 }
-                for ((left, right), p) in a
-                    .parameters()
-                    .iter()
-                    .zip(b.parameters())
-                    .zip(def.parameters)
-                {
+                for ((left, right), p) in a.parameters().zip(b.parameters()).zip(def.parameters) {
                     if left == right {
                         continue;
                     }
                     if [left, right]
                         .iter()
-                        .any(|v| matches!(v,Value::Type(name) if value_type(name)))
+                        .any(|v| matches!(v, TypeRef::Named(name) if value_type(name)))
                     {
                         return false;
                     }
@@ -342,7 +329,7 @@ pub(super) fn invoke(
     definition: Option<&Type>,
 ) -> Result<Value, Error> {
     let args = call.args;
-    if args == [Value::Null] {
+    if matches!(args, [Value::Null | Value::AutomationNull]) {
         return Err(call.null("typeArguments"));
     }
     let elements = match args {
@@ -360,98 +347,111 @@ pub(super) fn invoke(
         }
         _ => None,
     };
-    let mut names = Vec::new();
+    let values = elements.unwrap_or(args);
+    let mut children = Vec::new();
     if null_count.is_none() {
-        for value in elements.unwrap_or(args) {
-            if *value == Value::Null {
-                names.push(None);
+        for value in values {
+            if matches!(value, Value::Null | Value::AutomationNull) {
                 continue;
             }
-            if let Value::TypeSignature(signature) = value {
-                if let Some(def) = signature.definition() {
-                    names.push(Some(format!("{def}{}", signature.suffix())));
-                } else {
-                    crate::limits::materialized_string(frame, signature.units(), call.span)?;
-                    names.push(Some(signature.to_string()));
-                }
-                continue;
-            }
-            let arg = type_arg(value).ok_or_else(|| {
-                let (v, target) = if elements.is_some() {
-                    (&args[0], "System.Type[]")
-                } else {
-                    (value, "System.Type")
-                };
-                call.conversion(frame, v, "typeArguments", target)
-            })?;
-            names.push(Some(arg));
+            let converted =
+                types::convert_type(frame, value.clone(), call.span).map_err(|err| {
+                    let params = if elements.is_some() { &args[0] } else { value };
+                    call.parameter_conversion(frame, params, elements.is_some(), err)
+                })?;
+            let arg = TypeRef::try_from(converted).map_err(|_| call.null("typeArguments"))?;
+            children.push(arg);
         }
     }
     let Some(def) = definition.filter(|t| t.name == t.definition) else {
         return Err(call.error("InvalidOperationException",format!("{} is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.", call.name)));
     };
-    let count = null_count.map_or(names.len(), |n| n as usize);
+    let count = null_count.map_or(values.len(), |n| n as usize);
     if count != def.parameters.len() {
         return Err(call.error("ArgumentException", ARITY));
     }
-    if null_count.is_some() || names.iter().any(Option::is_none) {
+    if null_count.is_some() || children.len() != count {
         return Err(call.error("ArgumentNullException", "Value cannot be null."));
     }
-    let names = names.into_iter().flatten().collect::<Vec<_>>();
-    let name = make(def, &names).map_err(|detail| call.error("ArgumentException", detail))?;
-    let values = elements.unwrap_or(args);
-    if values
-        .iter()
-        .any(|v| matches!(v, Value::TypeSignature(s) if s.definition().is_some()))
-    {
-        let children = values
-            .iter()
-            .zip(names)
-            .map(|(value, name)| match value {
-                Value::TypeSignature(_) => value.clone(),
-                _ => ty(&name),
-            })
-            .collect();
-        return signature(def.name, children, "").ok_or_else(|| call.missing());
-    }
-    Ok(ty(&name))
+    crate::limits::materialized_items::<GenericArgument>(frame, count, call.span)?;
+    let invalid = match make(def, children, "") {
+        Ok(ty) => return Ok(ty.into()),
+        Err(invalid) => invalid,
+    };
+    // Only the rejected argument needs its expanded display text. A valid
+    // function pointer array can contain an arbitrarily large shared DAG.
+    let display = match &invalid.ty {
+        TypeRef::Named(name) => display_type(name),
+        TypeRef::Signature(s) => {
+            crate::limits::materialized_string(frame, s.units(), call.span)?;
+            s.to_string()
+        }
+    };
+    let detail = if let Some(index) = invalid.constraint {
+        let names = parts(def.arguments).collect::<Vec<_>>().join(",");
+        let kind = if matches!(&invalid.ty, TypeRef::Named(name) if parameter(name).is_some()) {
+            "type parameter"
+        } else {
+            "type"
+        };
+        format!(
+            "GenericArguments[{index}], '{display}', on '{}[{names}]' violates the constraint of {kind} '{}'.",
+            def.name, def.parameters[index].name
+        )
+    } else {
+        format!("The type '{display}' may not be used as a type argument.")
+    };
+    Err(call.error("ArgumentException", detail))
 }
 
-pub(super) fn make(def: &Type, args: &[String]) -> Result<String, String> {
-    if args.len() != def.parameters.len() {
-        return Err(ARITY.into());
-    }
-    for arg in args {
-        if arg == "System.Void" || arg.ends_with(['*', '&', ')']) {
-            return Err(format!(
-                "The type '{}' may not be used as a type argument.",
-                display_type(&expand_type(arg))
-            ));
+struct InvalidArgument {
+    ty: TypeRef,
+    constraint: Option<usize>,
+}
+
+// Both callers check arity before construction. Catalogue constraints use
+// the outer name and modifiers, while graph edges retain the exact child.
+fn make(def: &Type, args: Vec<TypeRef>, suffix: &str) -> Result<TypeRef, InvalidArgument> {
+    let mut names = Vec::with_capacity(args.len());
+    for ty in &args {
+        let name = match ty {
+            TypeRef::Named(name) => encode(name),
+            TypeRef::Signature(s) => match s.definition() {
+                Some(def) => Cow::Owned(format!("{def}{}", s.suffix())),
+                // A function pointer has no CLR FullName. Its array shape
+                // is a valid argument, but the bare function pointer is not.
+                None => Cow::Borrowed(s.suffix()),
+            },
+        };
+        if name.is_empty() || name == "System.Void" || name.ends_with(['*', '&', ')']) {
+            return Err(InvalidArgument {
+                ty: ty.clone(),
+                constraint: None,
+            });
         }
+        names.push(name);
     }
-    if args.iter().enumerate().all(|(index, name)| {
+    if names.iter().enumerate().all(|(index, name)| {
         parameter(name).is_some_and(|p| p.index == index && p.owner.name == def.name)
     }) {
-        return Ok(def.name.to_owned());
+        return Ok(TypeRef::Named(format!("{}{suffix}", def.name).into()));
     }
-    let result = constructed(def.name, args);
-    for (index, (arg, param)) in args.iter().zip(def.parameters).enumerate() {
+    let mut result = constructed(def.name, &names);
+    for (index, (arg, param)) in names.iter().zip(def.parameters).enumerate() {
         if !satisfies(param, arg, def.name, &result) {
-            let names = parts(def.arguments).collect::<Vec<_>>().join(",");
-            let kind = if parameter(arg).is_some() {
-                "type parameter"
-            } else {
-                "type"
-            };
-            return Err(format!(
-                "GenericArguments[{index}], '{}', on '{}[{names}]' violates the constraint of {kind} '{}'.",
-                display_type(&expand_type(arg)),
-                def.name,
-                param.name
-            ));
+            return Err(InvalidArgument {
+                ty: args[index].clone(),
+                constraint: Some(index),
+            });
         }
     }
-    Ok(result)
+    if args.iter().any(|arg| matches!(arg, TypeRef::Signature(_)))
+        || args.len() > 1 && catalog::lookup(&result).is_none()
+    {
+        return Ok(signature(def.name, args, suffix));
+    }
+    result.push_str(suffix);
+    Ok(TypeRef::Named(expand_type(&result).into()))
 }
 
 // Resolve script forms such as Nullable[int] against the same catalogue
@@ -476,7 +476,7 @@ pub(super) fn literal(name: &str) -> Option<Value> {
                         return None;
                     }
                     let value = types::literal(text, Span::default()).ok()?;
-                    results.push(type_arg(&value)?);
+                    results.push(TypeRef::try_from(value).ok()?);
                     continue;
                 };
                 let params: Vec<_> = arguments(body).collect();
@@ -489,14 +489,12 @@ pub(super) fn literal(name: &str) -> Option<Value> {
             }
             Step::Construct(def, suffix) => {
                 let start = results.len().checked_sub(def.parameters.len())?;
-                let mut result = make(def, &results[start..]).ok()?;
-                result.push_str(suffix);
-                results.truncate(start);
-                results.push(result);
+                let arguments = results.split_off(start);
+                results.push(make(def, arguments, suffix).ok()?);
             }
         }
     }
-    Some(ty(&results.pop()?))
+    results.pop().map(Value::from)
 }
 
 // Generic definitions list inherited interfaces in terms of T, TSelf,

@@ -45,6 +45,32 @@ metadata at compile time. The binder caches argument types for one invocation.
 String adapters borrow raw UTF-16, keep short conversions inline and reuse
 larger temporary buffers on the current thread.
 
+### Type signatures
+
+A `TypeRef` is a named type or a shared `TypeSignature`. The Rust constructors
+accept only type references. Each `GenericArgument` pairs its type with its
+assembly. Function pointers carry a return type and a calling convention.
+Neither kind of signature can own a session handle.
+
+Use `TypeRef::try_from(value)` to extract a type from a dynamic `Value`.
+Conversion rejects ordinary strings, numbers, nulls and objects. The engine
+resolves PowerShell type names and checks CLR constraints such as arity and
+the use of `System.Void` in a parameter list. For open named types the engine
+uses `NamedType::with_parameters` to preserve the canonical identity alongside
+the displayed parameter names. The signature derives its open state from
+its children.
+
+```rust
+use pwsh_runtime::{TypeRef, TypeSignature, Value};
+
+let result = TypeRef::Named("System.Void".into());
+let parameter = TypeRef::try_from(Value::Type("System.Int32".into())).unwrap();
+let signature = TypeSignature::function_pointer(result, vec![parameter], false);
+assert_eq!(signature.to_string(), "System.Void(System.Int32)");
+assert_eq!(signature.parameters().len(), 1);
+assert!(TypeRef::try_from(Value::Null).is_err());
+```
+
 ## Equality and identity
 
 - `Output` models one emission opportunity. `None` emits nothing and

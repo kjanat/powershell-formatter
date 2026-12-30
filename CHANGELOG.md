@@ -13,6 +13,8 @@
 
 ### pwsh-runtime
 
+- **Breaking change** — `TypeSignature` constructors take `TypeRef` children and return a signature directly. Pass a `GenericArgument` for each type and assembly pair. Use `return_type()` for function pointers, `definition()` for generics and `parameters()` to iterate over typed arguments.
+
 - Add per-session `ExecutionLimits` for aggregate native heap bytes, collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.
 - **Breaking change** — Add `Metadata::closed_owner` to preserve shared generic arguments in interface maps. Use `closed_owner: None` for other metadata literals.
 - Measure native storage with `Session::heap_bytes()` and `Frame::heap_bytes()`, including retained results and shared type graphs.

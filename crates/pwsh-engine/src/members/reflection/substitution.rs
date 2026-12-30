@@ -40,21 +40,6 @@ impl<'a> Substitution<'a> {
     }
 
     pub fn result(&self, member: &catalog::Member) -> Cow<'static, str> {
-        // A closed catalogue row has no FullName for a method-owned
-        // parameter. Consult its definition's open result template.
-        if member.generic != 0
-            && member.result.is_empty()
-            && let Some(def) = catalog::lookup(generic(self.owner))
-            && let Some(origin) = def.member(member.token)
-            && !origin.result.is_empty()
-        {
-            let bindings = Self {
-                owner: self.owner,
-                definition: Some(def),
-                args: generics::type_arguments(self.owner),
-            };
-            return bindings.resolve_member(origin.result, Some(origin));
-        }
         self.resolve_member(member.result, Some(member))
     }
 
@@ -63,7 +48,10 @@ impl<'a> Substitution<'a> {
         template: &'b str,
         method: Option<&catalog::Member>,
     ) -> Cow<'b, str> {
-        if self.definition.is_none() || template.is_empty() || template.contains("[[") {
+        if template.is_empty()
+            || template.contains("[[")
+            || (self.definition.is_none() && method.is_none_or(|m| m.generic == 0))
+        {
             return Cow::Borrowed(template);
         }
         let base = root(template);
@@ -76,7 +64,10 @@ impl<'a> Substitution<'a> {
         if let Some(m) = method
             && let Some(index) = method_parameters(m).position(|name| name == base)
         {
-            return Cow::Owned(format!("!!{index}:{}:{}{suffix}", m.token, m.declaring));
+            // The method parameter belongs to the open declaration, even
+            // when reflected through two different closed receivers.
+            let owner = generic(m.declaring);
+            return Cow::Owned(format!("!!{index}:{}:{owner}{suffix}", m.token));
         }
         if let Some(arg) = self.argument(base) {
             return Cow::Owned(format!("{arg}{suffix}"));
@@ -102,6 +93,66 @@ impl<'a> Substitution<'a> {
                 .collect::<Vec<_>>()
                 .join("|"),
         )
+    }
+
+    pub fn result_type(
+        &self,
+        member: &catalog::Member,
+        closed: Option<&TypeSignature>,
+    ) -> Option<TypeRef> {
+        if closed.is_none() || member.result.is_empty() {
+            return type_ref(&self.result(member));
+        }
+        self.member_type(member.result, member, closed)
+    }
+
+    // Recurse only into catalogue templates. A substituted parameter stays
+    // opaque even when its signature contains an arbitrarily large graph.
+    pub fn member_type(
+        &self,
+        template: &str,
+        member: &catalog::Member,
+        closed: Option<&TypeSignature>,
+    ) -> Option<TypeRef> {
+        let Some(sig) = closed.filter(|s| s.suffix().is_empty()) else {
+            return type_ref(&self.resolve_member(template, Some(member)));
+        };
+        let base = root(template);
+        let suffix = &template[base.len()..];
+        if Some(base) == sig.definition() {
+            return Some(TypeRef::Signature(sig.with_suffix(suffix)));
+        }
+        if let Some(def) = self.definition
+            && let Some(i) = def.parameters.iter().position(|p| p.name == base)
+            && !method_parameters(member).any(|p| p == base)
+        {
+            let arg = sig.parameter(i)?;
+            return Some(match arg {
+                _ if suffix.is_empty() => arg.clone(),
+                TypeRef::Named(n) => TypeRef::Named(format!("{}{suffix}", n.as_ref()).into()),
+                TypeRef::Signature(s) => {
+                    TypeRef::Signature(s.with_suffix(&format!("{}{suffix}", s.suffix())))
+                }
+            });
+        }
+        if !base.contains("[[")
+            && let Some((family, params)) = base.strip_suffix(']').and_then(|b| b.split_once('['))
+        {
+            let args = generics::arguments(params)
+                .map(|p| self.member_type(p, member, closed))
+                .collect::<Option<Vec<_>>>()?;
+            if args.iter().any(|a| matches!(a, TypeRef::Signature(_))) {
+                return Some(generics::signature(family, args, suffix));
+            }
+            let names = args
+                .iter()
+                .map(|a| encode(a.defining_name()))
+                .collect::<Vec<_>>();
+            let mut name = generics::constructed(family, &names);
+            name.push_str(suffix);
+            return type_ref(&name);
+        }
+        type_ref(&self.resolve_member(template, Some(member)))
     }
 
     pub fn signature(&self, member: &catalog::Member) -> Cow<'static, str> {
@@ -148,7 +199,8 @@ pub(super) fn signature_parts(
         let token = &text[offset..i];
         let substitute = !identifier
             .as_ref()
-            .is_some_and(|range| range.contains(&offset));
+            .is_some_and(|range| range.contains(&offset))
+            && !method_parameters(member).any(|p| p == token);
         emit(token, substitute.then_some(depth))?;
         match c {
             '[' => depth += 1,

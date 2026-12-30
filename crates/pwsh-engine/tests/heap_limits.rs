@@ -203,23 +203,27 @@ fn bound_calls_check_arguments_together_and_release_rejected_results() {
 
 #[test]
 fn signature_graphs_are_charged_by_unique_node_without_expansion() {
+    use pwsh_runtime::TypeRef;
     use pwsh_runtime::TypeSignature;
-    let mut v = Value::Type("System.Int32".into());
+    let mut v = TypeRef::Named("System.Int32".into());
     let mut prior = 0;
     for i in 1..=64 {
-        v = Value::TypeSignature(
-            TypeSignature::function_pointer(v.clone(), vec![v.clone(), v], false).unwrap(),
-        );
+        v = TypeRef::Signature(TypeSignature::function_pointer(
+            v.clone(),
+            vec![v.clone(), v],
+            false,
+        ));
         let mut usage = HeapUsage::default();
-        usage.value(&v);
+        let value = Value::from(v.clone());
+        usage.value(&value);
         let once = usage.bytes();
-        usage.value(&v);
+        usage.value(&value);
         assert_eq!(usage.bytes(), once);
         assert!(once > prior && once < i * 1024);
         prior = once;
     }
     let mut s = Session::default();
-    let r = s.frame().retain(v).unwrap();
+    let r = s.frame().retain(v.into()).unwrap();
     assert_eq!(s.heap_bytes(), prior);
     set(&mut s, prior - 1);
     rejected(eval(&mut s, "1"), prior - 1);

@@ -631,21 +631,18 @@ pub(crate) fn signature_text(
     fn base(s: &TypeSignature) -> &str {
         s.definition().unwrap().split('`').next().unwrap()
     }
-    // Signature clones share the same immutable result field. Wrappers
-    // can differ while referring to the same underlying signature.
-    fn key(sig: &TypeSignature) -> (*const Value, &str) {
-        (std::ptr::from_ref(sig.result()), sig.suffix())
-    }
+    use pwsh_runtime::TypeRef;
+    // Cached structural hashes make lookup independent of expanded size.
     let mut sizes = std::collections::HashMap::new();
     let mut stack = vec![(root, false)];
     while let Some((sig, visited)) = stack.pop() {
-        if sizes.contains_key(&key(sig)) {
+        if sizes.contains_key(sig) {
             continue;
         }
         if !visited {
             stack.push((sig, true));
             for value in sig.parameters() {
-                if let Value::TypeSignature(child) = value {
+                if let TypeRef::Signature(child) = value {
                     if child.definition().is_none() {
                         return Ok(None);
                     }
@@ -660,24 +657,23 @@ pub(crate) fn signature_text(
             + 1;
         for value in sig.parameters() {
             let count = match value {
-                Value::TypeSignature(child) => sizes[&key(child)],
-                Value::Type(name) => type_text(name).encode_utf16().count(),
-                _ => unreachable!(),
+                TypeRef::Signature(child) => sizes[child],
+                TypeRef::Named(name) => type_text(name).encode_utf16().count(),
             };
             units = units.saturating_add(count);
         }
         crate::limits::string(frame, units, span)?;
-        sizes.insert(key(sig), units);
+        sizes.insert(sig, units);
     }
-    crate::limits::heap_text(frame, sizes[&key(root)], span)?;
-    let mut out = String::with_capacity(sizes[&key(root)]);
+    crate::limits::heap_text(frame, sizes[root], span)?;
+    let mut out = String::with_capacity(sizes[root]);
     let mut stack = vec![(root, 0)];
     while let Some((sig, i)) = stack.pop() {
         if i == 0 {
             out.push_str(base(sig));
             out.push('[');
         }
-        let Some(arg) = sig.parameters().get(i) else {
+        let Some(arg) = sig.parameter(i) else {
             out.push(']');
             out.push_str(sig.suffix());
             continue;
@@ -687,9 +683,8 @@ pub(crate) fn signature_text(
         }
         stack.push((sig, i + 1));
         match arg {
-            Value::TypeSignature(child) => stack.push((child, 0)),
-            Value::Type(name) => out.push_str(&type_text(name)),
-            _ => unreachable!(),
+            TypeRef::Signature(child) => stack.push((child, 0)),
+            TypeRef::Named(name) => out.push_str(&type_text(name)),
         }
     }
     Ok(Some(out))

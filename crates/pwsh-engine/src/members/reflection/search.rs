@@ -3,6 +3,7 @@
 use super::*;
 use crate::members::catalog::Operation as Op;
 
+use pwsh_runtime::TypeRef;
 use pwsh_runtime::enums::BindingFlags as Binding;
 use pwsh_runtime::enums::CallingConventions;
 use pwsh_runtime::enums::MemberTypes as MemberMask;
@@ -45,7 +46,7 @@ struct Query<'a> {
     kinds: MemberMask,
     flags: Binding,
     name: Option<&'a str>,
-    types: Option<&'a [String]>,
+    types: Option<&'a [TypeRef]>,
     generic: Option<i32>,
     wildcard: bool,
 }
@@ -71,7 +72,12 @@ impl Query<'_> {
             actual == request
         }
     }
-    fn synthesized(&self, owner: &str, filter_attr: Option<i32>) -> Vec<Value> {
+    fn synthesized(
+        &self,
+        owner: &str,
+        closed: Option<&TypeSignature>,
+        filter_attr: Option<i32>,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(rank) = rank(owner) else { return out };
         if !self.flags.contains(Binding::PUBLIC | Binding::INSTANCE)
@@ -80,7 +86,9 @@ impl Query<'_> {
             return out;
         }
         let inner = element(owner).unwrap();
-        let display = if const_flag(inner, Property::IsPrimitive) == Some(true) {
+        let display = if closed.is_some() {
+            "{element}"
+        } else if const_flag(inner, Property::IsPrimitive) == Some(true) {
             simple(inner)
         } else {
             inner
@@ -98,12 +106,25 @@ impl Query<'_> {
                 return;
             }
             let set = name == "Set";
-            if let Some(types) = self.types
-                && (types.len() != count + usize::from(set)
-                    || types[..count].iter().any(|t| t != "System.Int32")
-                    || set && types[count] != inner)
-            {
-                return;
+            if let Some(types) = self.types {
+                if types.len() != count + usize::from(set)
+                    || types[..count]
+                        .iter()
+                        .any(|t| !matches!(t, TypeRef::Named(n) if n.as_ref() == "System.Int32"))
+                {
+                    return;
+                }
+                if set {
+                    let expected = match closed {
+                        Some(sig) => {
+                            element(sig.suffix()).map(|s| TypeRef::Signature(sig.with_suffix(s)))
+                        }
+                        None => type_ref(inner),
+                    };
+                    if types.get(count) != expected.as_ref() {
+                        return;
+                    }
+                }
             }
             let mut params = vec!["Int32"; count];
             if set {
@@ -115,13 +136,14 @@ impl Query<'_> {
             } else {
                 "System.Reflection.RuntimeMethodInfo"
             };
-            out.push(metadata(
-                class,
-                &signature,
-                Some(name),
-                Some(owner),
-                ARRAY_TOKEN,
-            ));
+            out.push(Value::Metadata(Rc::new(Metadata {
+                type_name: class.into(),
+                text: signature.into(),
+                name: Some(name.into()),
+                owner: Some(owner.into()),
+                closed_owner: closed.cloned(),
+                token: ARRAY_TOKEN,
+            })));
         };
         add("Get", display, rank);
         add("Set", "Void", rank);
@@ -142,7 +164,11 @@ impl Query<'_> {
     }
 }
 
-pub(super) fn array_member(owner: &str, name: &str) -> Option<Value> {
+pub(super) fn array_member(
+    owner: &str,
+    closed: Option<&TypeSignature>,
+    name: &str,
+) -> Option<Value> {
     Query {
         kinds: MemberMask::CONSTRUCTOR | MemberMask::METHOD,
         flags: ALL_DECLARED,
@@ -151,7 +177,7 @@ pub(super) fn array_member(owner: &str, name: &str) -> Option<Value> {
         generic: None,
         wildcard: false,
     }
-    .synthesized(owner, None)
+    .synthesized(owner, closed, None)
     .into_iter()
     .next()
 }
@@ -161,6 +187,7 @@ pub(super) fn declared(
     name: &str,
     plural: Property,
     span: Span,
+    closed: Option<&TypeSignature>,
 ) -> Result<Value, Error> {
     let (kind, element) = match plural {
         Property::DeclaredConstructors => Category::Constructor,
@@ -181,13 +208,13 @@ pub(super) fn declared(
         generic: None,
         wildcard: false,
     }
-    .synthesized(name, None);
+    .synthesized(name, closed, None);
     entries.extend(
         member_table(name)
             .into_iter()
             .flat_map(Type::members)
             .filter(|m| m.kind & kind.bits() != 0 && declared_on(m, name))
-            .map(|m| member_value(name, m)),
+            .map(|m| bound_member_value(name, closed, m)),
     );
     if kind == MemberMask::NESTED_TYPE {
         sequence(frame, MetadataSequence::DeclaredNestedTypes, entries, span)
@@ -263,6 +290,7 @@ pub(super) fn find(
     frame: &mut Frame<'_>,
     call: &Call<'_>,
     params: &[Param],
+    closed: Option<&TypeSignature>,
 ) -> Result<Value, Error> {
     let name = call.name;
     let method = call.method;
@@ -316,7 +344,7 @@ pub(super) fn find(
                 requested = Some(name);
             }
             Param::TypeArray => {
-                types = Some(names(frame, v).ok_or_else(|| {
+                types = Some(type_operands(frame, v, call.span).ok_or_else(|| {
                     if arguments(frame, v).contains(&Value::Null) || *v == Value::Null {
                         call.null("types")
                     } else {
@@ -326,7 +354,7 @@ pub(super) fn find(
             }
             Param::Type if *v != Value::Null => {
                 expected = Some(
-                    type_arg(v)
+                    type_operand(v, call.span)
                         .ok_or_else(|| call.conversion(frame, v, "returnType", "System.Type"))?,
                 )
             }
@@ -399,7 +427,7 @@ pub(super) fn find(
     let mut generated = if method == Op::GetDefaultMembers {
         Vec::new()
     } else {
-        query.synthesized(name, filter_attr)
+        query.synthesized(name, closed, filter_attr)
     };
     let mut best = usize::MAX;
     let mut found = Vec::new();
@@ -415,8 +443,8 @@ pub(super) fn find(
             || method == Op::GetDefaultMembers && m.mask & 64 == 0
             || generic.is_some_and(|n| m.generic != n)
             || expected
-                .as_deref()
-                .is_some_and(|n| n != substitution.result(m))
+                .as_ref()
+                .is_some_and(|n| substitution.result_type(m, closed).as_ref() != Some(n))
         {
             continue;
         }
@@ -424,26 +452,35 @@ pub(super) fn find(
             continue;
         }
         if let Some(types) = &types {
-            let parameters = substitution.parameters(m);
-            if parts(&parameters).count() != types.len() {
+            if parts(m.parameters).count() != types.len() {
                 continue;
             }
             let mut score = 0;
-            let good = types.iter().zip(parts(&parameters)).all(|(input, target)| {
-                if input == target {
+            let good = types.iter().zip(parts(m.parameters)).all(|(input, name)| {
+                // Compare the shared argument directly. Its expanded name can
+                // be exponentially larger than the catalogue parameter.
+                let Some(target) = substitution.member_type(name, m, closed) else {
+                    return false;
+                };
+                if *input == target {
                     return true;
                 }
                 if flags_mask.contains(Binding::EXACT_BINDING) {
                     return false;
                 }
-                if can_widen(input, target) {
+                if let (TypeRef::Named(input), TypeRef::Named(expected)) = (input, &target)
+                    && can_widen(input, expected)
+                {
                     score += 1;
                     true
-                } else if assignable(input, target) {
-                    score += if target == "System.Object" { 3 } else { 2 };
-                    true
                 } else {
-                    false
+                    let object =
+                        matches!(&target, TypeRef::Named(n) if n.as_ref() == "System.Object");
+                    if !generics::type_assignable(input.clone(), target) {
+                        return false;
+                    }
+                    score += if object { 3 } else { 2 };
+                    true
                 }
             });
             if !good || score > best {
@@ -462,9 +499,17 @@ pub(super) fn find(
             |v| matches!(v,Value::Metadata(m) if m.name.as_deref()!=Some(".ctor")),
         ));
         let methods = found.partition_point(|m| m.kind == 8);
-        generated.extend(found[..methods].iter().map(|m| member_value(name, m)));
+        generated.extend(
+            found[..methods]
+                .iter()
+                .map(|m| bound_member_value(name, closed, m)),
+        );
         generated.append(&mut constructors);
-        generated.extend(found[methods..].iter().map(|m| member_value(name, m)));
+        generated.extend(
+            found[methods..]
+                .iter()
+                .map(|m| bound_member_value(name, closed, m)),
+        );
         if method == Op::GetDeclaredMethods {
             return sequence(
                 frame,
@@ -486,18 +531,24 @@ pub(super) fn find(
     }
     match found.as_slice() {
         [] => Ok(Value::Null),
-        [m] => Ok(member_value(name, m)),
-        [first, ..] => Err(call.error(
-            "AmbiguousMatchException",
-            format!(
-                "Ambiguous match found for '{} {}'.",
-                if declared_on(first, name) {
-                    display_type(&expand_type(name))
-                } else {
-                    first.declaring.to_owned()
-                },
-                substitution.signature(first)
-            ),
-        )),
+        [m] => Ok(bound_member_value(name, closed, m)),
+        [first, ..] => {
+            let owner = if !declared_on(first, name) {
+                first.declaring.to_owned()
+            } else if let Some(sig) = closed {
+                crate::limits::materialized_string(frame, sig.units(), call.span)?;
+                sig.to_string()
+            } else {
+                display_type(&expand_type(name))
+            };
+            let signature = match bound_member_value(name, closed, first) {
+                Value::Metadata(m) => metadata_text(frame, &m, call.span)?,
+                _ => substitution.signature(first).into_owned(),
+            };
+            Err(call.error(
+                "AmbiguousMatchException",
+                format!("Ambiguous match found for '{owner} {signature}'."),
+            ))
+        }
     }
 }

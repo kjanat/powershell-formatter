@@ -826,7 +826,7 @@ M	8	100663733	get_ElementMethodTable	#279	164	System.Runtime.CompilerServices.Me
 M	8	100663734	IsValueOfElementType	#279	164	Boolean IsValueOfElementType(System.Object)	#48	#25	0	#42	value	1	0	129
 M	8	100663735	Initialize	#279	20	Void Initialize()	#43		0	#42		0	0	134
 S	AsReadOnly
-M	8	100663736	#423	#279	24	System.Collections.ObjectModel.ReadOnlyCollection`1[T] AsReadOnly[T](T[])		T[]	1	#42	array	1	0	150
+M	8	100663736	#423	#279	24	System.Collections.ObjectModel.ReadOnlyCollection`1[T] AsReadOnly[T](T[])	System.Collections.ObjectModel.ReadOnlyCollection`1[T]	T[]	1	#42	array	1	0	150
 M	8	100663737	Resize	#279	24	Void Resize[T](T[] ByRef, Int32)	#43	T[]&|System.Int32	1	#42	array|newSize	2	0	150
 S	CreateInstance
 S	System.Type|System.Int32
@@ -969,13 +969,13 @@ M	8	100663807	#304	#279	24	Int32 BinarySearch[T](T[], T, System.Collections.Gene
 M	8	100663808	#304	#279	24	Int32 BinarySearch[T](T[], Int32, Int32, T)	#53	T[]|System.Int32|System.Int32|T	1	#42	#489	4	0	150
 M	8	100663809	#304	#279	24	Int32 BinarySearch[T](T[], Int32, Int32, T, System.Collections.Generic.IComparer`1[T])	#53	T[]|System.Int32|System.Int32|T|System.Collections.Generic.IComparer`1[T]	1	#42	#491	5	0	150
 S	ConvertAll
-M	8	100663810	#492	#279	24	TOutput[] ConvertAll[TInput,TOutput](TInput[], System.Converter`2[TInput,TOutput])		TInput[]|System.Converter`2[TInput,TOutput]	2	#42	array|converter	2	0	150
+M	8	100663810	#492	#279	24	TOutput[] ConvertAll[TInput,TOutput](TInput[], System.Converter`2[TInput,TOutput])	TOutput[]	TInput[]|System.Converter`2[TInput,TOutput]	2	#42	array|converter	2	0	150
 S	Void CopyTo(System.Array, Int32)
 S	System.Array|System.Int32
 S	array|index
 M	8	100663811	CopyTo	#279	20	#493	#43	#494	0	#42	#495	2	0	486
 M	8	100663812	CopyTo	#279	20	Void CopyTo(System.Array, Int64)	#43	System.Array|System.Int64	0	#42	#495	2	0	134
-M	8	100663813	Empty	#279	24	T[] Empty[T]()			1	#42		0	0	150
+M	8	100663813	Empty	#279	24	T[] Empty[T]()	T[]		1	#42		0	0	150
 S	T[]|System.Predicate`1[T]
 S	array|match
 M	8	100663814	Exists	#279	24	Boolean Exists[T](T[], System.Predicate`1[T])	#48	#496	1	#42	#497	2	0	150
@@ -983,8 +983,8 @@ M	8	100663815	Fill	#279	24	Void Fill[T](T[], T)	#43	T[]|T	1	#42	#307	2	0	150
 S	T[]|T|System.Int32|System.Int32
 S	array|value|startIndex|count
 M	8	100663816	Fill	#279	24	Void Fill[T](T[], T, Int32, Int32)	#43	#498	1	#42	#499	4	0	150
-M	8	100663817	Find	#279	24	T Find[T](T[], System.Predicate`1[T])		#496	1	#42	#497	2	0	150
-M	8	100663818	FindAll	#279	24	T[] FindAll[T](T[], System.Predicate`1[T])		#496	1	#42	#497	2	0	150
+M	8	100663817	Find	#279	24	T Find[T](T[], System.Predicate`1[T])	T	#496	1	#42	#497	2	0	150
+M	8	100663818	FindAll	#279	24	T[] FindAll[T](T[], System.Predicate`1[T])	T[]	#496	1	#42	#497	2	0	150
 S	FindIndex
 M	8	100663819	#500	#279	24	Int32 FindIndex[T](T[], System.Predicate`1[T])	#53	#496	1	#42	#497	2	0	150
 S	T[]|System.Int32|System.Predicate`1[T]
@@ -993,7 +993,7 @@ M	8	100663820	#500	#279	24	Int32 FindIndex[T](T[], Int32, System.Predicate`1[T])
 S	T[]|System.Int32|System.Int32|System.Predicate`1[T]
 S	array|startIndex|count|match
 M	8	100663821	#500	#279	24	Int32 FindIndex[T](T[], Int32, Int32, System.Predicate`1[T])	#53	#503	1	#42	#504	4	0	150
-M	8	100663822	FindLast	#279	24	T FindLast[T](T[], System.Predicate`1[T])		#496	1	#42	#497	2	0	150
+M	8	100663822	FindLast	#279	24	T FindLast[T](T[], System.Predicate`1[T])	T	#496	1	#42	#497	2	0	150
 S	FindLastIndex
 M	8	100663823	#505	#279	24	Int32 FindLastIndex[T](T[], System.Predicate`1[T])	#53	#496	1	#42	#497	2	0	150
 M	8	100663824	#505	#279	24	Int32 FindLastIndex[T](T[], Int32, System.Predicate`1[T])	#53	#501	1	#42	#502	3	0	150
@@ -1048,7 +1048,7 @@ M	8	100663859	Sort	#279	24	Void Sort[T](T[], System.Comparison`1[T])	#43	T[]|Sys
 S	TrueForAll
 M	8	100663860	#519	#279	24	Boolean TrueForAll[T](T[], System.Predicate`1[T])	#48	#496	1	#42	#497	2	0	150
 M	8	100663861	get_MaxLength	#279	24	Int32 get_MaxLength()	#53		0	#42		0	0	2198
-M	8	100663862	UnsafeArrayAsSpan	#279	168	System.Span`1[T] UnsafeArrayAsSpan[T](System.Array, Int32, Int32)		#435	1	#42	array|adjustedIndex|length	3	0	145
+M	8	100663862	UnsafeArrayAsSpan	#279	168	System.Span`1[T] UnsafeArrayAsSpan[T](System.Array, Int32, Int32)	System.Span`1[T]	#435	1	#42	array|adjustedIndex|length	3	0	145
 S	GetEnumerator
 S	System.Collections.IEnumerator GetEnumerator()
 S	System.Collections.IEnumerator
@@ -4674,10 +4674,10 @@ S	Single Ceiling(Single)
 M	8	100671156	#1688	#648	24	#1689	#648	#648	0	#42	x	1	0	150
 S	ConvertToInteger
 S	TInteger ConvertToInteger[TInteger](Single)
-M	8	100671157	#1690	#648	24	#1691		#648	1	#42	value	1	0	150
+M	8	100671157	#1690	#648	24	#1691	TInteger	#648	1	#42	value	1	0	150
 S	ConvertToIntegerNative
 S	TInteger ConvertToIntegerNative[TInteger](Single)
-M	8	100671158	#1692	#648	24	#1693		#648	1	#42	value	1	0	150
+M	8	100671158	#1692	#648	24	#1693	TInteger	#648	1	#42	value	1	0	150
 S	Single Floor(Single)
 M	8	100671159	Floor	#648	24	#1694	#648	#648	0	#42	x	1	0	150
 S	Single Round(Single)
@@ -5233,9 +5233,9 @@ M	8	100667789	Exp10M1	#651	24	#1907	#651	#651	0	#42	x	1	0	150
 S	Double Ceiling(Double)
 M	8	100667790	#1688	#651	24	#1908	#651	#651	0	#42	x	1	0	150
 S	TInteger ConvertToInteger[TInteger](Double)
-M	8	100667791	#1690	#651	24	#1909		#651	1	#42	value	1	0	150
+M	8	100667791	#1690	#651	24	#1909	TInteger	#651	1	#42	value	1	0	150
 S	TInteger ConvertToIntegerNative[TInteger](Double)
-M	8	100667792	#1692	#651	24	#1910		#651	1	#42	value	1	0	150
+M	8	100667792	#1692	#651	24	#1910	TInteger	#651	1	#42	value	1	0	150
 S	Double Floor(Double)
 M	8	100667793	Floor	#651	24	#1911	#651	#651	0	#42	x	1	0	150
 S	Double Round(Double)
@@ -5804,9 +5804,9 @@ M	8	100664136	#655	#654	36	#656	#657	#611	0	#42	#612	1	0	481
 M	8	100664137	#658	#654	36	#659	#25	#660	0	#42	#661	2	0	481
 M	8	100664138	System.Numerics.IAdditiveIdentity<System.Decimal,System.Decimal>.get_AdditiveIdentity	#654	168	System.Decimal System.Numerics.IAdditiveIdentity<System.Decimal,System.Decimal>.get_AdditiveIdentity()	#654		0	#42		0	0	2193
 S	TInteger ConvertToInteger[TInteger](System.Decimal)
-M	8	100664139	#1690	#654	24	#2105		#654	1	#42	value	1	0	150
+M	8	100664139	#1690	#654	24	#2105	TInteger	#654	1	#42	value	1	0	150
 S	TInteger ConvertToIntegerNative[TInteger](System.Decimal)
-M	8	100664140	#1692	#654	24	#2106		#654	1	#42	value	1	0	150
+M	8	100664140	#1692	#654	24	#2106	TInteger	#654	1	#42	value	1	0	150
 M	8	100664141	System.Numerics.IFloatingPoint<System.Decimal>.GetExponentByteCount	#654	36	Int32 System.Numerics.IFloatingPoint<System.Decimal>.GetExponentByteCount()	#53		0	#42		0	0	481
 M	8	100664142	System.Numerics.IFloatingPoint<System.Decimal>.GetExponentShortestBitLength	#654	36	Int32 System.Numerics.IFloatingPoint<System.Decimal>.GetExponentShortestBitLength()	#53		0	#42		0	0	481
 M	8	100664143	System.Numerics.IFloatingPoint<System.Decimal>.GetSignificandByteCount	#654	36	Int32 System.Numerics.IFloatingPoint<System.Decimal>.GetSignificandByteCount()	#53		0	#42		0	0	481
@@ -6586,7 +6586,7 @@ M	8	100664379	GetNames	#2299	24	System.String[] GetNames[TEnum]()	#303		1	#42		0
 M	8	100664380	GetNames	#2299	24	System.String[] GetNames(System.Type)	#303	#41	0	#42	#2307	1	0	150
 M	8	100664381	GetNamesNoCopy	#2299	40	System.String[] GetNamesNoCopy(System.RuntimeType)	#303	#251	0	#42	#2307	1	0	147
 M	8	100664382	GetUnderlyingType	#2299	24	System.Type GetUnderlyingType(System.Type)	#41	#41	0	#42	#2307	1	0	150
-M	8	100664383	GetValues	#2299	24	TEnum[] GetValues[TEnum]()			1	#42		0	0	150
+M	8	100664383	GetValues	#2299	24	TEnum[] GetValues[TEnum]()	TEnum[]		1	#42		0	0	150
 M	8	100664384	GetValues	#2299	24	System.Array GetValues(System.Type)	#279	#41	0	#42	#2307	1	0	150
 S	GetValuesAsUnderlyingType
 M	8	100664385	#2311	#2299	24	System.Array GetValuesAsUnderlyingType[TEnum]()	#279		1	#42		0	0	150
@@ -6603,11 +6603,11 @@ M	8	100664395	Parse	#2299	24	System.Object Parse(System.Type, System.ReadOnlySpa
 S	enumType|value|ignoreCase
 M	8	100664396	Parse	#2299	24	System.Object Parse(System.Type, System.String, Boolean)	#25	System.Type|System.String|System.Boolean	0	#42	#2313	3	0	150
 M	8	100664397	Parse	#2299	24	System.Object Parse(System.Type, System.ReadOnlySpan`1[System.Char], Boolean)	#25	System.Type|System.ReadOnlySpan`1[[System.Char@C]]|System.Boolean	0	#42	#2313	3	0	150
-M	8	100664398	Parse	#2299	24	TEnum Parse[TEnum](System.String)		#46	1	#42	value	1	0	150
-M	8	100664399	Parse	#2299	24	TEnum Parse[TEnum](System.ReadOnlySpan`1[System.Char])		#590	1	#42	value	1	0	150
+M	8	100664398	Parse	#2299	24	TEnum Parse[TEnum](System.String)	TEnum	#46	1	#42	value	1	0	150
+M	8	100664399	Parse	#2299	24	TEnum Parse[TEnum](System.ReadOnlySpan`1[System.Char])	TEnum	#590	1	#42	value	1	0	150
 S	value|ignoreCase
-M	8	100664400	Parse	#2299	24	TEnum Parse[TEnum](System.String, Boolean)		#73	1	#42	#2314	2	0	150
-M	8	100664401	Parse	#2299	24	TEnum Parse[TEnum](System.ReadOnlySpan`1[System.Char], Boolean)		System.ReadOnlySpan`1[[System.Char@C]]|System.Boolean	1	#42	#2314	2	0	150
+M	8	100664400	Parse	#2299	24	TEnum Parse[TEnum](System.String, Boolean)	TEnum	#73	1	#42	#2314	2	0	150
+M	8	100664401	Parse	#2299	24	TEnum Parse[TEnum](System.ReadOnlySpan`1[System.Char], Boolean)	TEnum	System.ReadOnlySpan`1[[System.Char@C]]|System.Boolean	1	#42	#2314	2	0	150
 S	enumType|value|result
 M	8	100664402	#753	#2299	24	Boolean TryParse(System.Type, System.String, System.Object ByRef)	#48	System.Type|System.String|System.Object&	0	#42	#2315	3	0	150
 M	8	100664403	#753	#2299	24	Boolean TryParse(System.Type, System.ReadOnlySpan`1[System.Char], System.Object ByRef)	#48	System.Type|System.ReadOnlySpan`1[[System.Char@C]]|System.Object&	0	#42	#2315	3	0	150
@@ -6665,7 +6665,7 @@ M	8	100664473	AreSequentialFromZero	#2299	40	Boolean AreSequentialFromZero[TStor
 M	8	100664474	AreSorted	#2299	40	Boolean AreSorted[TStorage](TStorage[])	#48	TStorage[]	1	#42	values	1	0	147
 S	System.RuntimeType|System.Boolean
 S	enumType|getNames
-M	8	100664478	<GetEnumInfo>g__InitializeEnumInfo|5_0	#2299	40	EnumInfo`1 <GetEnumInfo>g__InitializeEnumInfo|5_0[TStorage](System.RuntimeType, Boolean)		#2322	1	#42	#2323	2	0	147
+M	8	100664478	<GetEnumInfo>g__InitializeEnumInfo|5_0	#2299	40	EnumInfo`1 <GetEnumInfo>g__InitializeEnumInfo|5_0[TStorage](System.RuntimeType, Boolean)	System.Enum+EnumInfo`1[TStorage]	#2322	1	#42	#2323	2	0	147
 M	8	100664479	<TryParse>g__TryParseRareTypes|40_0	#2299	40	Boolean <TryParse>g__TryParseRareTypes|40_0(System.RuntimeType, System.ReadOnlySpan`1[System.Char], Boolean, Boolean, Int64 ByRef)	#48	System.RuntimeType|System.ReadOnlySpan`1[[System.Char@C]]|System.Boolean|System.Boolean|System.Int64&	0	#42	rt|value|ignoreCase|throwOnFailure|result	5	0	147
 S	System.RuntimeType|System.Byte&
 S	enumType|rawData
@@ -6698,7 +6698,7 @@ M	8	100664369	GetEnumValuesAndNames	#2299	168	Void GetEnumValuesAndNames(System.
 S	InternalGetCorElementType
 M	8	100664370	#2329	#2299	168	System.Reflection.CorElementType InternalGetCorElementType(System.RuntimeType)	#417	#251	0	#42	rt	1	0	145
 M	8	100664371	#2329	#2299	164	System.Reflection.CorElementType InternalGetCorElementType()	#417		0	#42		0	0	129
-M	8	100664373	GetEnumInfo	#2299	168	EnumInfo`1 GetEnumInfo[TStorage](System.RuntimeType, Boolean)		#2322	1	#42	#2323	1	0	145
+M	8	100664373	GetEnumInfo	#2299	168	EnumInfo`1 GetEnumInfo[TStorage](System.RuntimeType, Boolean)	System.Enum+EnumInfo`1[TStorage]	#2322	1	#42	#2323	1	0	145
 S	System.Enum+EnumInfo`1[TStorage]|TStorage
 M	8	100664377	#2308	#2299	168	System.String GetName[TStorage](EnumInfo`1, TStorage)	#46	#2330	1	#42	enumInfo|value	2	0	145
 M	8	100664378	GetNameInlined	#2299	168	System.String GetNameInlined[TStorage](EnumInfo`1, TStorage)	#46	#2330	1	#42	enumInfo|value	2	0	145
@@ -6794,7 +6794,7 @@ S	guidString|result|overflow
 M	8	100668291	#2345	#255	168	Boolean TryParseHex[TChar](System.ReadOnlySpan`1[TChar], UInt16 ByRef, Boolean ByRef)	#48	System.ReadOnlySpan`1[TChar]|System.UInt16&|System.Boolean&	1	#42	#2346	3	0	145
 M	8	100668292	#2345	#255	168	Boolean TryParseHex[TChar](System.ReadOnlySpan`1[TChar], UInt32 ByRef)	#48	System.ReadOnlySpan`1[TChar]|System.UInt32&	1	#42	#2344	2	0	145
 M	8	100668293	#2345	#255	168	Boolean TryParseHex[TChar](System.ReadOnlySpan`1[TChar], UInt32 ByRef, Boolean ByRef)	#48	System.ReadOnlySpan`1[TChar]|System.UInt32&|System.Boolean&	1	#42	#2346	3	0	145
-M	8	100668294	EatAllWhitespace	#255	168	System.ReadOnlySpan`1[TChar] EatAllWhitespace[TChar](System.ReadOnlySpan`1[TChar], GuidResult ByRef)		#2343	1	#42	str|result	2	0	145
+M	8	100668294	EatAllWhitespace	#255	168	System.ReadOnlySpan`1[TChar] EatAllWhitespace[TChar](System.ReadOnlySpan`1[TChar], GuidResult ByRef)	System.ReadOnlySpan`1[TChar]	#2343	1	#42	str|result	2	0	145
 M	8	100668295	IsHexPrefix	#255	168	Boolean IsHexPrefix[TChar](System.ReadOnlySpan`1[TChar], Int32)	#48	System.ReadOnlySpan`1[TChar]|System.Int32	1	#42	str|i	2	0	145
 S	System.Byte[]
 M	8	100668296	ToByteArray	#255	20	Byte[] ToByteArray()	#2347		0	#42		0	0	134
@@ -8668,7 +8668,7 @@ M	8	100675725	#2414	#2418	20	#2415	#25	#41	0	#42	#2416	1	0	486
 M	8	100675726	Clone	#2418	20	#482	#25		0	#42		0	0	486
 M	8	100675727	get_AMDesignator	#2418	20	System.String get_AMDesignator()	#46		0	#42		0	0	2182
 M	8	100675728	set_AMDesignator	#2418	20	Void set_AMDesignator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100675729	AMDesignatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] AMDesignatorTChar[TChar]()			1	#42		0	0	131
+M	8	100675729	AMDesignatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] AMDesignatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100675730	get_Calendar	#2418	20	#2421	#2419		0	#42		0	0	2182
 M	8	100675731	set_Calendar	#2418	20	Void set_Calendar(System.Globalization.Calendar)	#43	#2419	0	#42	value	1	0	2182
 S	System.Globalization.CalendarId[]
@@ -8681,7 +8681,7 @@ M	8	100675737	GetAbbreviatedEraName	#2418	20	System.String GetAbbreviatedEraName
 M	8	100675738	get_AbbreviatedEnglishEraNames	#2418	36	System.String[] get_AbbreviatedEnglishEraNames()	#303		0	#42		0	0	2179
 M	8	100675739	get_DateSeparator	#2418	20	System.String get_DateSeparator()	#46		0	#42		0	0	2182
 M	8	100675740	set_DateSeparator	#2418	20	Void set_DateSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100675741	DateSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] DateSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100675741	DateSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] DateSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100675742	get_FirstDayOfWeek	#2418	20	System.DayOfWeek get_FirstDayOfWeek()	#2192		0	#42		0	0	2182
 M	8	100675743	set_FirstDayOfWeek	#2418	20	Void set_FirstDayOfWeek(System.DayOfWeek)	#43	#2192	0	#42	value	1	0	2182
 S	System.Globalization.CalendarWeekRule
@@ -8699,7 +8699,7 @@ M	8	100675754	get_MonthDayPattern	#2418	20	System.String get_MonthDayPattern()	#
 M	8	100675755	set_MonthDayPattern	#2418	20	Void set_MonthDayPattern(System.String)	#43	#46	0	#42	value	1	0	2182
 M	8	100675756	get_PMDesignator	#2418	20	System.String get_PMDesignator()	#46		0	#42		0	0	2182
 M	8	100675757	set_PMDesignator	#2418	20	Void set_PMDesignator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100675758	PMDesignatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] PMDesignatorTChar[TChar]()			1	#42		0	0	131
+M	8	100675758	PMDesignatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] PMDesignatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100675759	get_RFC1123Pattern	#2418	20	System.String get_RFC1123Pattern()	#46		0	#42		0	0	2182
 M	8	100675760	get_ShortDatePattern	#2418	20	System.String get_ShortDatePattern()	#46		0	#42		0	0	2182
 M	8	100675761	set_ShortDatePattern	#2418	20	Void set_ShortDatePattern(System.String)	#43	#46	0	#42	value	1	0	2182
@@ -8713,7 +8713,7 @@ M	8	100675768	get_GeneralLongTimePattern	#2418	36	System.String get_GeneralLongT
 M	8	100675769	get_DateTimeOffsetPattern	#2418	36	System.String get_DateTimeOffsetPattern()	#46		0	#42		0	0	2179
 M	8	100675770	get_TimeSeparator	#2418	20	System.String get_TimeSeparator()	#46		0	#42		0	0	2182
 M	8	100675771	set_TimeSeparator	#2418	20	Void set_TimeSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100675772	TimeSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] TimeSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100675772	TimeSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] TimeSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100675773	get_UniversalSortableDateTimePattern	#2418	20	System.String get_UniversalSortableDateTimePattern()	#46		0	#42		0	0	2182
 M	8	100675774	get_YearMonthPattern	#2418	20	System.String get_YearMonthPattern()	#46		0	#42		0	0	2182
 M	8	100675775	set_YearMonthPattern	#2418	20	Void set_YearMonthPattern(System.String)	#43	#46	0	#42	value	1	0	2182
@@ -8764,7 +8764,7 @@ M	8	100675817	set_AbbreviatedMonthGenitiveNames	#2418	20	Void set_AbbreviatedMon
 M	8	100675818	get_MonthGenitiveNames	#2418	20	System.String[] get_MonthGenitiveNames()	#303		0	#42		0	0	2182
 M	8	100675819	set_MonthGenitiveNames	#2418	20	Void set_MonthGenitiveNames(System.String[])	#43	#303	0	#42	value	1	0	2182
 M	8	100675820	get_DecimalSeparator	#2418	36	System.String get_DecimalSeparator()	#46		0	#42		0	0	2179
-M	8	100675821	DecimalSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] DecimalSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100675821	DecimalSeparatorTChar	#2418	36	System.ReadOnlySpan`1[TChar] DecimalSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100675822	get_FullTimeSpanPositivePattern	#2418	36	System.String get_FullTimeSpanPositivePattern()	#46		0	#42		0	0	2179
 M	8	100675823	get_FullTimeSpanNegativePattern	#2418	36	System.String get_FullTimeSpanNegativePattern()	#46		0	#42		0	0	2179
 M	8	100675824	#2410	#2418	36	#2411	#2412		0	#42		0	0	2179
@@ -8929,7 +8929,7 @@ M	8	100676305	get_CurrencyDecimalDigits	#2417	20	Int32 get_CurrencyDecimalDigits
 M	8	100676306	set_CurrencyDecimalDigits	#2417	20	Void set_CurrencyDecimalDigits(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676307	get_CurrencyDecimalSeparator	#2417	20	System.String get_CurrencyDecimalSeparator()	#46		0	#42		0	0	2182
 M	8	100676308	set_CurrencyDecimalSeparator	#2417	20	Void set_CurrencyDecimalSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676309	CurrencyDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencyDecimalSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676309	CurrencyDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencyDecimalSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676310	#456	#2417	20	#457	#48		0	#42		0	0	2182
 M	8	100676311	CheckGroupSize	#2417	40	Void CheckGroupSize(System.String, Int32[])	#43	System.String|System.Int32[]	0	#42	propName|groupSize	2	0	147
 M	8	100676312	get_CurrencyGroupSizes	#2417	20	Int32[] get_CurrencyGroupSizes()	#441		0	#42		0	0	2182
@@ -8940,14 +8940,14 @@ M	8	100676316	get_PercentGroupSizes	#2417	20	Int32[] get_PercentGroupSizes()	#44
 M	8	100676317	set_PercentGroupSizes	#2417	20	Void set_PercentGroupSizes(Int32[])	#43	#441	0	#42	value	1	0	2182
 M	8	100676318	get_CurrencyGroupSeparator	#2417	20	System.String get_CurrencyGroupSeparator()	#46		0	#42		0	0	2182
 M	8	100676319	set_CurrencyGroupSeparator	#2417	20	Void set_CurrencyGroupSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676320	CurrencyGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencyGroupSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676320	CurrencyGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencyGroupSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676321	get_CurrencySymbol	#2417	20	System.String get_CurrencySymbol()	#46		0	#42		0	0	2182
 M	8	100676322	set_CurrencySymbol	#2417	20	Void set_CurrencySymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676323	CurrencySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencySymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676323	CurrencySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] CurrencySymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676324	#2762	#2417	24	System.Globalization.NumberFormatInfo get_CurrentInfo()	#2417		0	#42		0	0	2198
 M	8	100676325	get_NaNSymbol	#2417	20	System.String get_NaNSymbol()	#46		0	#42		0	0	2182
 M	8	100676326	set_NaNSymbol	#2417	20	Void set_NaNSymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676327	NaNSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] NaNSymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676327	NaNSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] NaNSymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676328	get_CurrencyNegativePattern	#2417	20	Int32 get_CurrencyNegativePattern()	#53		0	#42		0	0	2182
 M	8	100676329	set_CurrencyNegativePattern	#2417	20	Void set_CurrencyNegativePattern(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676330	get_NumberNegativePattern	#2417	20	Int32 get_NumberNegativePattern()	#53		0	#42		0	0	2182
@@ -8958,40 +8958,40 @@ M	8	100676334	get_PercentNegativePattern	#2417	20	Int32 get_PercentNegativePatte
 M	8	100676335	set_PercentNegativePattern	#2417	20	Void set_PercentNegativePattern(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676336	get_NegativeInfinitySymbol	#2417	20	System.String get_NegativeInfinitySymbol()	#46		0	#42		0	0	2182
 M	8	100676337	set_NegativeInfinitySymbol	#2417	20	Void set_NegativeInfinitySymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676338	NegativeInfinitySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] NegativeInfinitySymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676338	NegativeInfinitySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] NegativeInfinitySymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676339	get_NegativeSign	#2417	20	System.String get_NegativeSign()	#46		0	#42		0	0	2182
 M	8	100676340	set_NegativeSign	#2417	20	Void set_NegativeSign(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676341	NegativeSignTChar	#2417	36	System.ReadOnlySpan`1[TChar] NegativeSignTChar[TChar]()			1	#42		0	0	131
+M	8	100676341	NegativeSignTChar	#2417	36	System.ReadOnlySpan`1[TChar] NegativeSignTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676342	get_NumberDecimalDigits	#2417	20	Int32 get_NumberDecimalDigits()	#53		0	#42		0	0	2182
 M	8	100676343	set_NumberDecimalDigits	#2417	20	Void set_NumberDecimalDigits(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676344	get_NumberDecimalSeparator	#2417	20	System.String get_NumberDecimalSeparator()	#46		0	#42		0	0	2182
 M	8	100676345	set_NumberDecimalSeparator	#2417	20	Void set_NumberDecimalSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676346	NumberDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] NumberDecimalSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676346	NumberDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] NumberDecimalSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676347	get_NumberGroupSeparator	#2417	20	System.String get_NumberGroupSeparator()	#46		0	#42		0	0	2182
 M	8	100676348	set_NumberGroupSeparator	#2417	20	Void set_NumberGroupSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676349	NumberGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] NumberGroupSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676349	NumberGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] NumberGroupSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676350	get_CurrencyPositivePattern	#2417	20	Int32 get_CurrencyPositivePattern()	#53		0	#42		0	0	2182
 M	8	100676351	set_CurrencyPositivePattern	#2417	20	Void set_CurrencyPositivePattern(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676352	get_PositiveInfinitySymbol	#2417	20	System.String get_PositiveInfinitySymbol()	#46		0	#42		0	0	2182
 M	8	100676353	set_PositiveInfinitySymbol	#2417	20	Void set_PositiveInfinitySymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676354	PositiveInfinitySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PositiveInfinitySymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676354	PositiveInfinitySymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PositiveInfinitySymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676355	get_PositiveSign	#2417	20	System.String get_PositiveSign()	#46		0	#42		0	0	2182
 M	8	100676356	set_PositiveSign	#2417	20	Void set_PositiveSign(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676357	PositiveSignTChar	#2417	36	System.ReadOnlySpan`1[TChar] PositiveSignTChar[TChar]()			1	#42		0	0	131
+M	8	100676357	PositiveSignTChar	#2417	36	System.ReadOnlySpan`1[TChar] PositiveSignTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676358	get_PercentDecimalDigits	#2417	20	Int32 get_PercentDecimalDigits()	#53		0	#42		0	0	2182
 M	8	100676359	set_PercentDecimalDigits	#2417	20	Void set_PercentDecimalDigits(Int32)	#43	#53	0	#42	value	1	0	2182
 M	8	100676360	get_PercentDecimalSeparator	#2417	20	System.String get_PercentDecimalSeparator()	#46		0	#42		0	0	2182
 M	8	100676361	set_PercentDecimalSeparator	#2417	20	Void set_PercentDecimalSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676362	PercentDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentDecimalSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676362	PercentDecimalSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentDecimalSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676363	get_PercentGroupSeparator	#2417	20	System.String get_PercentGroupSeparator()	#46		0	#42		0	0	2182
 M	8	100676364	set_PercentGroupSeparator	#2417	20	Void set_PercentGroupSeparator(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676365	PercentGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentGroupSeparatorTChar[TChar]()			1	#42		0	0	131
+M	8	100676365	PercentGroupSeparatorTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentGroupSeparatorTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676366	get_PercentSymbol	#2417	20	System.String get_PercentSymbol()	#46		0	#42		0	0	2182
 M	8	100676367	set_PercentSymbol	#2417	20	Void set_PercentSymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676368	PercentSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentSymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676368	PercentSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PercentSymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676369	get_PerMilleSymbol	#2417	20	System.String get_PerMilleSymbol()	#46		0	#42		0	0	2182
 M	8	100676370	set_PerMilleSymbol	#2417	20	Void set_PerMilleSymbol(System.String)	#43	#46	0	#42	value	1	0	2182
-M	8	100676371	PerMilleSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PerMilleSymbolTChar[TChar]()			1	#42		0	0	131
+M	8	100676371	PerMilleSymbolTChar	#2417	36	System.ReadOnlySpan`1[TChar] PerMilleSymbolTChar[TChar]()	System.ReadOnlySpan`1[TChar]		1	#42		0	0	131
 M	8	100676372	get_NativeDigits	#2417	20	System.String[] get_NativeDigits()	#303		0	#42		0	0	2182
 M	8	100676373	set_NativeDigits	#2417	20	Void set_NativeDigits(System.String[])	#43	#303	0	#42	value	1	0	2182
 S	System.Globalization.DigitShapes
@@ -9660,8 +9660,8 @@ M	8	100698107	#2895	#209	20	#2896	#2897	#41	0	#42	delegateType	1	0	454
 S	System.Delegate CreateDelegate(System.Type, System.Object)
 S	delegateType|target
 M	8	100698108	#2895	#209	20	#2898	#2897	#2309	0	#42	#2899	2	0	454
-M	8	100698109	#2895	#209	20	T CreateDelegate[T]()			1	#42		0	0	134
-M	8	100698110	#2895	#209	20	T CreateDelegate[T](System.Object)		#25	1	#42	target	1	0	134
+M	8	100698109	#2895	#209	20	T CreateDelegate[T]()	T		1	#42		0	0	134
+M	8	100698110	#2895	#209	20	T CreateDelegate[T](System.Object)	T	#25	1	#42	target	1	0	134
 M	8	100698111	Equals	#209	20	#47	#48	#25	0	#42	obj	1	0	198
 M	8	100698112	#51	#209	20	#52	#53		0	#42		0	0	198
 S	System.Reflection.MethodInfo|System.Reflection.MethodInfo
@@ -10662,7 +10662,7 @@ M	8	100705395	Clear	#3199	20	#2476	#43		0	#42		0	0	486
 S	Boolean Contains(Int32)
 M	8	100705396	#708	#3199	20	#3222	#48	#53	0	#42	item	1	0	486
 M	8	100705397	#470	#3199	36	#471	#48	#25	0	#42	item	1	0	481
-M	8	100705398	#492	#3199	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[System.Int32,TOutput])		System.Converter`2[System.Int32,TOutput]	1	#42	converter	1	0	134
+M	8	100705398	#492	#3199	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[System.Int32,TOutput])	System.Collections.Generic.List`1[TOutput]	System.Converter`2[System.Int32,TOutput]	1	#42	converter	1	0	134
 M	8	100705399	CopyTo	#3199	20	Void CopyTo(Int32[])	#43	#441	0	#42	array	1	0	134
 M	8	100705400	#2604	#3199	36	#2605	#43	#494	0	#42	#2478	2	0	481
 M	8	100705401	CopyTo	#3199	20	Void CopyTo(Int32, Int32[], Int32, Int32)	#43	System.Int32|System.Int32[]|System.Int32|System.Int32	0	#42	#2542	4	0	134
@@ -10908,7 +10908,7 @@ M	8	100705394	#304	#3121	20	Int32 BinarySearch(System.String, System.Collections
 M	8	100705395	Clear	#3121	20	#2476	#43		0	#42		0	0	486
 M	8	100705396	#708	#3121	20	#709	#48	#46	0	#42	item	1	0	486
 M	8	100705397	#470	#3121	36	#471	#48	#25	0	#42	item	1	0	481
-M	8	100705398	#492	#3121	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[System.String,TOutput])		System.Converter`2[System.String,TOutput]	1	#42	converter	1	0	134
+M	8	100705398	#492	#3121	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[System.String,TOutput])	System.Collections.Generic.List`1[TOutput]	System.Converter`2[System.String,TOutput]	1	#42	converter	1	0	134
 M	8	100705399	CopyTo	#3121	20	Void CopyTo(System.String[])	#43	#303	0	#42	array	1	0	134
 M	8	100705400	#2604	#3121	36	#2605	#43	#494	0	#42	#2478	2	0	481
 M	8	100705401	CopyTo	#3121	20	Void CopyTo(Int32, System.String[], Int32, Int32)	#43	System.Int32|System.String[]|System.Int32|System.Int32	0	#42	#2542	4	0	134
@@ -11052,9 +11052,9 @@ M	8	100665222	#3276	#251	40	System.Reflection.MethodBase GetMethodBase(System.IR
 S	reflectedType|methodHandle
 M	8	100665223	#3276	#251	40	System.Reflection.MethodBase GetMethodBase(System.RuntimeType, System.IRuntimeMethodInfo)	#94	System.RuntimeType|System.IRuntimeMethodInfo	0	#42	#3278	2	0	147
 M	8	100665224	#3276	#251	40	System.Reflection.MethodBase GetMethodBase(System.RuntimeType, System.RuntimeMethodHandleInternal)	#94	System.RuntimeType|System.RuntimeMethodHandleInternal	0	#42	#3278	2	0	147
-M	8	100665225	GetOrCreateCacheEntry	#251	36	T GetOrCreateCacheEntry[T]()			1	#42		0	0	131
-M	8	100665226	FindCacheEntry	#251	36	T FindCacheEntry[T]()			1	#42		0	0	131
-M	8	100665227	ReplaceCacheEntry	#251	36	T ReplaceCacheEntry[T](T)		T	1	#42	entry	1	0	131
+M	8	100665225	GetOrCreateCacheEntry	#251	36	T GetOrCreateCacheEntry[T]()	T		1	#42		0	0	131
+M	8	100665226	FindCacheEntry	#251	36	T FindCacheEntry[T]()	T		1	#42		0	0	131
+M	8	100665227	ReplaceCacheEntry	#251	36	T ReplaceCacheEntry[T](T)	T	T	1	#42	entry	1	0	131
 S	System.IRuntimeFieldInfo
 M	8	100665228	GetFieldInfo	#251	40	System.Reflection.FieldInfo GetFieldInfo(System.IRuntimeFieldInfo)	#185	#3279	0	#42	fieldHandle	1	0	147
 M	8	100665229	GetFieldInfo	#251	40	System.Reflection.FieldInfo GetFieldInfo(System.RuntimeType, System.IRuntimeFieldInfo)	#185	System.RuntimeType|System.IRuntimeFieldInfo	0	#42	reflectedType|field	2	0	147
@@ -16097,9 +16097,9 @@ B	1	#33
 S	100707984
 M	8	#3822	#1688	#1622	24	#1689	#648	#648	0	#42	x	1	0	214
 S	100707985
-M	8	#3823	#1690	#1622	24	#1691		#648	1	#42	value	1	0	214
+M	8	#3823	#1690	#1622	24	#1691	TInteger	#648	1	#42	value	1	0	214
 S	100707986
-M	8	#3824	#1692	#1622	24	#1693		#648	1	#42	value	1	0	214
+M	8	#3824	#1692	#1622	24	#1693	TInteger	#648	1	#42	value	1	0	214
 S	100707987
 M	8	#3825	Floor	#1622	24	#1694	#648	#648	0	#42	x	1	0	214
 S	100707988
@@ -16822,8 +16822,8 @@ A	#33	#60
 B	0	#33
 B	1	#33
 M	8	#3822	#1688	#1866	24	#1908	#651	#651	0	#42	x	1	0	214
-M	8	#3823	#1690	#1866	24	#1909		#651	1	#42	value	1	0	214
-M	8	#3824	#1692	#1866	24	#1910		#651	1	#42	value	1	0	214
+M	8	#3823	#1690	#1866	24	#1909	TInteger	#651	1	#42	value	1	0	214
+M	8	#3824	#1692	#1866	24	#1910	TInteger	#651	1	#42	value	1	0	214
 M	8	#3825	Floor	#1866	24	#1911	#651	#651	0	#42	x	1	0	214
 M	8	#3826	Round	#1866	24	#1912	#651	#651	0	#42	x	1	0	214
 M	8	#3827	Round	#1866	24	#1913	#651	#1914	0	#42	#1698	2	0	214
@@ -17004,8 +17004,8 @@ A	#33	#60
 B	0	#33
 B	1	#33
 M	8	#3822	#1688	#2026	24	#2056	#654	#654	0	#42	x	1	0	214
-M	8	#3823	#1690	#2026	24	#2105		#654	1	#42	value	1	0	214
-M	8	#3824	#1692	#2026	24	#2106		#654	1	#42	value	1	0	214
+M	8	#3823	#1690	#2026	24	#2105	TInteger	#654	1	#42	value	1	0	214
+M	8	#3824	#1692	#2026	24	#2106	TInteger	#654	1	#42	value	1	0	214
 M	8	#3825	Floor	#2026	24	#2059	#654	#654	0	#42	x	1	0	214
 M	8	#3826	Round	#2026	24	#2069	#654	#654	0	#42	x	1	0	214
 M	8	#3827	Round	#2026	24	#2070	#654	#2071	0	#42	#1698	2	0	214
@@ -17763,7 +17763,7 @@ S	System.Nullable`1[T]|System.Nullable`1[T]
 M	8	100670576	#565	#4012	24	Int32 Compare[T](System.Nullable`1[T], System.Nullable`1[T])	#53	#4013	1	#42	n1|n2	2	0	150
 M	8	100670577	Equals	#4012	24	Boolean Equals[T](System.Nullable`1[T], System.Nullable`1[T])	#48	#4013	1	#42	n1|n2	2	0	150
 M	8	100670578	GetUnderlyingType	#4012	24	System.Type GetUnderlyingType(System.Type)	#41	#41	0	#42	nullableType	1	0	150
-M	8	100670579	GetValueRefOrDefaultRef	#4012	24	T& GetValueRefOrDefaultRef[T](System.Nullable`1[T] ByRef)		System.Nullable`1[T]&	1	#42	nullable	1	0	150
+M	8	100670579	GetValueRefOrDefaultRef	#4012	24	T& GetValueRefOrDefaultRef[T](System.Nullable`1[T] ByRef)	T&	System.Nullable`1[T]&	1	#42	nullable	1	0	150
 R	10093,10094,10095,10096,0,1,2,3,4,5,6,7
 S	System.Globalization.HebrewCalendar
 T	#4014	#2419	#26	#27	dacc68b6-4b34-3b04-83d4-af985d36e0dc	33555041	#2398	#2399	#2400		#406			Auto	Ansi	0	0

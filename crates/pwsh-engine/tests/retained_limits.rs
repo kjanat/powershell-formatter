@@ -107,7 +107,7 @@ fn open_self_constraints_include_the_other_type_arguments() {
 }
 
 #[test]
-fn shared_types_substitute_only_when_reflecting_members() {
+fn shared_members_expand_signatures_only_when_rendered() {
     let source = r#"
         $a=[Collections.Generic.IAlternateEqualityComparer[string,string]]
         $m=$a.GetMethods()[0]
@@ -150,14 +150,17 @@ fn shared_types_substitute_only_when_reflecting_members() {
     let mut counts = Vec::new();
     let err = run(
         &mut session,
-        &format!("{shared}$a.GetGenericArguments().Length; $a.GetMethods()"),
+        &format!(
+            "{shared}$a.GetGenericArguments().Length; $m=$a.GetMethods()[0]; \
+             $m.DeclaringType.Equals($a); $m.ToString()"
+        ),
         |record| {
             counts.push(record.value().clone());
             Continue(())
         },
     )
     .unwrap_err();
-    assert_eq!(counts, [Value::Int32(2)]);
+    assert_eq!(counts, [Value::Int32(2), Value::Boolean(true)]);
     assert!(matches!(
         err,
         Error::ResourceLimit {

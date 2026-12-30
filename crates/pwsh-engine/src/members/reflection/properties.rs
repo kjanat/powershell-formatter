@@ -62,12 +62,24 @@ pub(in crate::members) fn property(
             && let Some(inner) = element(owner)
         {
             let constructor = m.name.as_deref() == Some(".ctor");
+            let element_type = |suffix: &str| {
+                if let Some(sig) = &m.closed_owner
+                    && let Some(base) = element(sig.suffix())
+                {
+                    return Value::TypeSignature(sig.with_suffix(&format!("{base}{suffix}")));
+                }
+                ty(&format!("{inner}{suffix}"))
+            };
             let value = match key {
-                Property::DeclaringType => Some(ty(owner)),
+                Property::DeclaringType => Some(
+                    m.closed_owner
+                        .clone()
+                        .map_or_else(|| ty(owner), Value::TypeSignature),
+                ),
                 Property::ReturnType => Some(match m.name.as_deref() {
-                    Some("Get") => ty(inner),
+                    Some("Get") => element_type(""),
                     Some("Set") => ty("System.Void"),
-                    Some("Address") => ty(&format!("{inner}&")),
+                    Some("Address") => element_type("&"),
                     _ => Value::Null,
                 }),
                 Property::IsConstructor => Some(Value::Boolean(constructor)),
@@ -95,12 +107,6 @@ pub(in crate::members) fn property(
             {
                 Value::TypeSignature(sig.clone())
             }
-            Property::ReturnType
-                if let Some(sig) = &m.closed_owner
-                    && let Some(method) = member =>
-            {
-                generics::inherited_type(&Value::TypeSignature(sig.clone()), method.result)
-            }
             Property::MetadataToken | Property::EnumValue => Value::Int32(m.token),
             Property::TargetType if let Some(sig) = &m.closed_owner => {
                 Value::TypeSignature(sig.clone())
@@ -121,9 +127,11 @@ pub(in crate::members) fn property(
             Property::FieldType
             | Property::ReflectedPropertyType
             | Property::ReturnType
-            | Property::EventHandlerType => {
-                member.map_or(Value::Null, |m| ty(&Substitution::new(owner).result(m)))
-            }
+            | Property::EventHandlerType => member
+                .and_then(|method| {
+                    Substitution::new(owner).result_type(method, m.closed_owner.as_ref())
+                })
+                .map_or(Value::Null, Value::from),
             Property::MemberType => Value::from(
                 MemberTypes::try_from(member.map_or(0, |m| m.kind))
                     .map_err(|_| Error::Unsupported(span))?,
@@ -173,16 +181,7 @@ pub(in crate::members) fn property(
                     let Value::TypeSignature(closed) = actual else {
                         return member_value(name, method);
                     };
-                    // Preserve the template until the method's display text
-                    // is explicitly requested. Name and token are independent.
-                    Value::Metadata(Rc::new(Metadata {
-                        type_name: method.class.into(),
-                        text: method.text.into(),
-                        name: Some(method.name.into()),
-                        owner: closed.definition().map(Into::into),
-                        closed_owner: Some(closed),
-                        token: method.token,
-                    }))
+                    bound_member_value(closed.definition().unwrap_or(name), Some(&closed), method)
                 };
                 let methods = map[usize::from(target)]
                     .split(',')
@@ -237,7 +236,12 @@ pub(in crate::members) fn property(
                         signature.parameters().len(),
                         span,
                     )?;
-                    Some(array(frame, "Type", signature.parameters().to_vec(), span)?)
+                    Some(array(
+                        frame,
+                        "Type",
+                        signature.parameters().cloned().map(Value::from).collect(),
+                        span,
+                    )?)
                 }
                 Property::GenericTypeParameters => Some(array(frame, "Type", Vec::new(), span)?),
                 Property::ContainsGenericParameters => Some(Value::Boolean(signature.open())),
@@ -260,6 +264,36 @@ pub(in crate::members) fn property(
                 Property::Name => return Ok(Some(string(suffix))),
                 Property::FullName | Property::AssemblyQualifiedName | Property::Namespace => {
                     return Ok(Some(Value::Null));
+                }
+                Property::ContainsGenericParameters => Some(pointer.open()),
+                // PowerShell suppresses the failed interface enumeration on
+                // property access. Calling the getter explicitly still throws.
+                Property::ImplementedInterfaces if suffix == "[]" => {
+                    return Ok(Some(Value::Null));
+                }
+                Property::Assembly | Property::Module => {
+                    let defining = pointer
+                        .return_type()
+                        .ok_or(Error::Unsupported(span))?
+                        .defining_name();
+                    return Ok(Some(if key == Property::Assembly {
+                        metadata(
+                            "System.Reflection.RuntimeAssembly",
+                            assembly(defining),
+                            None,
+                            None,
+                            0,
+                        )
+                    } else {
+                        let module = module(defining);
+                        metadata(
+                            "System.Reflection.RuntimeModule",
+                            module,
+                            Some(module),
+                            None,
+                            0,
+                        )
+                    }));
                 }
                 Property::IsFunctionPointer => Some(suffix.is_empty()),
                 Property::IsUnmanagedFunctionPointer => {
@@ -407,8 +441,10 @@ pub(in crate::members) fn property(
         ),
         Property::TypeInitializer => t
             .and_then(|t| t.members().find(|m| m.name == ".cctor"))
-            .map_or(Value::Null, |m| member_value(name, m)),
-        Property::ImplementedInterfaces => types_array(frame, &interfaces(name), span)?,
+            .map_or(Value::Null, |m| {
+                bound_member_value(name, closed_owner(receiver), m)
+            }),
+        Property::ImplementedInterfaces => super::interface_array(frame, receiver, name, span)?,
         Property::GenericTypeArguments | Property::GenericTypeParameters => {
             let definition = t.is_some_and(|t| t.name == t.definition);
             let args = if (key == Property::GenericTypeParameters) == definition {
@@ -426,8 +462,7 @@ pub(in crate::members) fn property(
         | Property::DeclaredMethods
         | Property::DeclaredNestedTypes
         | Property::DeclaredProperties => {
-            let owner = metadata_owner(frame, receiver, name, span)?;
-            return search::declared(frame, &owner, key, span).map(Some);
+            return search::declared(frame, name, key, span, closed_owner(receiver)).map(Some);
         }
         _ => return Ok(None),
     }))

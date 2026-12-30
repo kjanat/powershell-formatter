@@ -79,15 +79,26 @@ pub(in crate::members) fn parameter_name(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn generic_arguments(name: &str) -> Vec<Value> {
+    collect_arguments(name, ty)
+}
+
+pub(super) fn generic_argument_refs(name: &str) -> Option<Vec<TypeRef>> {
+    collect_arguments(name, type_ref)
+}
+
+fn collect_arguments<T, C: FromIterator<T>>(name: &str, resolve: impl Fn(&str) -> T) -> C {
     if let Some(t) = catalog::lookup(name) {
         if t.name == t.definition {
             return (0..t.parameters.len())
-                .map(|i| ty(&format!("!{i}:{}", t.name)))
+                .map(|i| resolve(&format!("!{i}:{}", t.name)))
                 .collect();
         }
-        return parts(t.arguments).map(ty).collect();
+        return parts(t.arguments).map(resolve).collect();
     }
-    generics::type_arguments(name).into_iter().map(ty).collect()
+    generics::type_arguments(name)
+        .into_iter()
+        .map(resolve)
+        .collect()
 }
 pub(super) fn root(mut name: &str) -> &str {
     while let Some(inner) = element(name) {

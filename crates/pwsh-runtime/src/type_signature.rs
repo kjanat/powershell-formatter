@@ -24,21 +24,231 @@ struct Suffix {
     text: Box<str>,
 }
 
-#[derive(PartialEq, Eq, Hash)]
+/// A named type preserves its identity even when a generic parameter's
+/// display name omits its declaring type and position.
+#[derive(Clone, Debug)]
+pub struct NamedType(Name);
+
+#[derive(Clone, Debug)]
+enum Name {
+    Closed(Rc<str>),
+    Open(Rc<OpenName>),
+}
+
+#[derive(Debug)]
+struct OpenName {
+    identity: Rc<str>,
+    display: Rc<str>,
+}
+
+impl NamedType {
+    /// Mark this name as containing generic parameters, using the
+    /// declaring metadata to resolve their display names.
+    pub fn with_parameters(self, display: Rc<str>) -> Self {
+        Self(Name::Open(Rc::new(OpenName {
+            identity: self.into_identity(),
+            display,
+        })))
+    }
+    fn into_identity(self) -> Rc<str> {
+        match self.0 {
+            Name::Closed(name) => name,
+            Name::Open(name) => Rc::clone(&name.identity),
+        }
+    }
+    /// Whether this name contains a generic parameter. Identity and
+    /// hashing use the canonical name, independent of display metadata.
+    pub fn open(&self) -> bool {
+        matches!(self.0, Name::Open(_))
+    }
+
+    fn display(&self) -> Option<&str> {
+        match &self.0 {
+            Name::Closed(_) => None,
+            Name::Open(name) => Some(&name.display),
+        }
+    }
+    fn account(&self, usage: &mut crate::HeapUsage) {
+        match &self.0 {
+            Name::Closed(name) => {
+                usage.unique(name);
+            }
+            Name::Open(name) => {
+                if usage.unique(name) {
+                    usage.unique(&name.identity);
+                    usage.unique(&name.display);
+                }
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for NamedType {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match &self.0 {
+            Name::Closed(name) => name,
+            Name::Open(name) => &name.identity,
+        }
+    }
+}
+impl AsRef<str> for NamedType {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+impl PartialEq for NamedType {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+impl Eq for NamedType {}
+impl Hash for NamedType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_ref().hash(state);
+    }
+}
+impl From<Rc<str>> for NamedType {
+    fn from(name: Rc<str>) -> Self {
+        Self(Name::Closed(name))
+    }
+}
+impl From<&str> for NamedType {
+    fn from(name: &str) -> Self {
+        Rc::<str>::from(name).into()
+    }
+}
+impl From<String> for NamedType {
+    fn from(name: String) -> Self {
+        Rc::<str>::from(name).into()
+    }
+}
+
+/// A type-valued edge of a CLR signature. Only type objects cross the
+/// conversion boundary. Resolving a PowerShell string to a type is a
+/// separate operation that belongs to the engine.
+///
+/// ```
+/// use pwsh_runtime::{GenericArgument, TypeRef, TypeSignature, Value};
+/// let int = TypeRef::Named("System.Int32".into());
+/// let pointer = TypeSignature::function_pointer(int.clone(), vec![int.clone()], false);
+/// assert_eq!(pointer.return_type(), Some(&int));
+/// let argument = GenericArgument { ty: int, assembly: "System.Private.CoreLib" };
+/// let list = TypeSignature::generic("System.Collections.Generic.List`1".into(), vec![argument]);
+/// let ty = TypeRef::Signature(list);
+/// assert_eq!(TypeRef::try_from(Value::from(ty.clone())), Ok(ty));
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum TypeRef {
+    Named(NamedType),
+    Signature(TypeSignature),
+}
+
+impl TypeRef {
+    /// Name used for assembly lookup. A function pointer belongs to the
+    /// assembly of its return type, which can itself be a function pointer.
+    pub fn defining_name(&self) -> &str {
+        let mut current = self;
+        loop {
+            match current {
+                Self::Named(name) => return name,
+                Self::Signature(s) => match s.kind() {
+                    Kind::Generic { definition, .. } => return definition,
+                    Kind::FunctionPointer { result, .. } => current = result,
+                },
+            }
+        }
+    }
+}
+
+impl TryFrom<Value> for TypeRef {
+    type Error = Value;
+    fn try_from(value: Value) -> Result<Self, Value> {
+        match value {
+            Value::Type(name) => Ok(Self::Named(name.into())),
+            Value::TypeSignature(s) => Ok(Self::Signature(s)),
+            other => Err(other),
+        }
+    }
+}
+
+impl<'a> TryFrom<&'a Value> for TypeRef {
+    type Error = &'a Value;
+    fn try_from(value: &'a Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Type(name) => Ok(Self::Named(Rc::clone(name).into())),
+            Value::TypeSignature(s) => Ok(Self::Signature(s.clone())),
+            other => Err(other),
+        }
+    }
+}
+
+/// Named values store the canonical identity. The engine resolves open-name
+/// display metadata again when binding a named value into a signature.
+/// Constructed signatures retain their complete graph.
+impl From<TypeRef> for Value {
+    fn from(ty: TypeRef) -> Self {
+        match ty {
+            TypeRef::Named(name) => Self::Type(name.into_identity()),
+            TypeRef::Signature(s) => Self::TypeSignature(s),
+        }
+    }
+}
+
+/// A generic argument always travels with its assembly qualifier.
+///
+/// ```compile_fail,E0308
+/// use pwsh_runtime::{GenericArgument, Value};
+/// let _ = GenericArgument { ty: Value::Null, assembly: "Core" };
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct GenericArgument {
+    pub ty: TypeRef,
+    pub assembly: &'static str,
+}
+
+#[derive(Hash)]
 enum Kind {
     FunctionPointer {
+        result: TypeRef,
+        parameters: Vec<TypeRef>,
         unmanaged: bool,
     },
     Generic {
-        assembly_names: Vec<&'static str>,
-        open: bool,
+        definition: Rc<str>,
+        arguments: Vec<GenericArgument>,
     },
 }
 
+impl Kind {
+    fn parameters(&self) -> impl ExactSizeIterator<Item = &TypeRef> + DoubleEndedIterator {
+        let n = match self {
+            Self::Generic { arguments, .. } => arguments.len(),
+            Self::FunctionPointer { parameters, .. } => parameters.len(),
+        };
+        (0..n).map(|i| match self {
+            Self::Generic { arguments, .. } => &arguments[i].ty,
+            Self::FunctionPointer { parameters, .. } => &parameters[i],
+        })
+    }
+
+    fn result(&self) -> Option<&TypeRef> {
+        match self {
+            Self::FunctionPointer { result, .. } => Some(result),
+            Self::Generic { .. } => None,
+        }
+    }
+
+    fn children(&self) -> impl Iterator<Item = &TypeRef> {
+        self.result().into_iter().chain(self.parameters())
+    }
+}
+
 struct Node {
-    result: Value,
-    parameters: Vec<Value>,
-    kind: Kind,
+    // Taken only when the last Rc is being destroyed. This lets Drop
+    // own and dismantle all children without creating a dummy type.
+    kind: Option<Kind>,
+    open: bool,
     units: usize,
     full_name_units: usize,
     hash: u64,
@@ -91,6 +301,13 @@ impl TypeSignature {
         )
     }
 
+    fn kind(&self) -> &Kind {
+        self.node
+            .kind
+            .as_ref()
+            .expect("a live signature owns its type")
+    }
+
     pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
         let mut pending = vec![self];
         while let Some(sig) = pending.pop() {
@@ -102,81 +319,105 @@ impl TypeSignature {
             if !usage.unique(&sig.node) {
                 continue;
             }
-            usage.add_items::<Value>(sig.node.parameters.capacity());
-            if let Kind::Generic { assembly_names, .. } = &sig.node.kind {
-                usage.add_items::<&str>(assembly_names.capacity());
+            match sig.kind() {
+                Kind::FunctionPointer { parameters, .. } => {
+                    usage.add_items::<TypeRef>(parameters.capacity())
+                }
+                Kind::Generic {
+                    definition,
+                    arguments,
+                    ..
+                } => {
+                    usage.unique(definition);
+                    usage.add_items::<GenericArgument>(arguments.capacity());
+                }
             }
-            for child in std::iter::once(sig.result()).chain(sig.parameters()) {
+            for child in sig.kind().children() {
                 match child {
-                    Value::TypeSignature(nested) => pending.push(nested),
-                    Value::Type(name) => {
-                        usage.unique(name);
-                    }
-                    _ => unreachable!("validated type operand"),
+                    TypeRef::Named(name) => name.account(usage),
+                    TypeRef::Signature(s) => pending.push(s),
                 }
             }
         }
     }
 
-    /// Construct a function pointer from named types or other signatures.
-    pub fn function_pointer(
-        result: Value,
-        parameters: Vec<Value>,
-        unmanaged: bool,
-    ) -> Option<Self> {
-        Self::build(result, parameters, Kind::FunctionPointer { unmanaged })
-    }
-
-    /// Construct a generic type with the assembly of each type argument.
-    pub fn generic(
-        definition: Rc<str>,
-        parameters: Vec<Value>,
-        assembly_names: Vec<&'static str>,
-        open: bool,
-    ) -> Option<Self> {
-        if parameters.len() != assembly_names.len() {
-            return None;
-        }
-        Self::build(
-            Value::Type(definition),
+    /// Build a function pointer with a typed result and typed parameters.
+    /// A session object cannot be embedded in the signature.
+    ///
+    /// ```compile_fail,E0308
+    /// use pwsh_runtime::{Handle, TypeRef, TypeSignature, Value};
+    /// fn invalid(handle: Handle) -> TypeSignature {
+    ///     let result = TypeRef::Named("System.Void".into());
+    ///     TypeSignature::function_pointer(result, vec![Value::Object(handle)], false)
+    /// }
+    /// ```
+    ///
+    /// Even a dynamic type value must be converted at the boundary.
+    ///
+    /// ```compile_fail,E0308
+    /// use pwsh_runtime::{TypeSignature, Value};
+    /// TypeSignature::function_pointer(Value::Type("System.Int32".into()), vec![], false);
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use pwsh_runtime::{TypeRef, TypeSignature, Value};
+    /// let result = TypeRef::Named("System.Void".into());
+    /// TypeSignature::function_pointer(result, vec![Value::Int32(1)], false);
+    /// ```
+    pub fn function_pointer(result: TypeRef, parameters: Vec<TypeRef>, unmanaged: bool) -> Self {
+        Self::build(Kind::FunctionPointer {
+            result,
             parameters,
-            Kind::Generic {
-                assembly_names,
-                open,
-            },
-        )
+            unmanaged,
+        })
     }
 
-    fn build(result: Value, parameters: Vec<Value>, kind: Kind) -> Option<Self> {
+    /// Build a constructed type from a named definition and qualified arguments.
+    ///
+    /// ```compile_fail,E0308
+    /// use pwsh_runtime::{TypeSignature, Value};
+    /// TypeSignature::generic("List".into(), vec![Value::Boolean(true)]);
+    /// ```
+    pub fn generic(definition: Rc<str>, arguments: Vec<GenericArgument>) -> Self {
+        Self::build(Kind::Generic {
+            definition,
+            arguments,
+        })
+    }
+
+    fn build(kind: Kind) -> Self {
         let mut hash = DefaultHasher::new();
         kind.hash(&mut hash);
-        parameters.len().hash(&mut hash);
-        // Both forms have two delimiters. Only the function pointer
-        // inserts a space after the comma between adjacent arguments.
-        let separators = parameters.len().saturating_sub(1);
-        let mut units = 2usize.saturating_add(separators);
-        let mut full_name_units = units;
-        match &kind {
+        let separators = kind.parameters().len().saturating_sub(1);
+        let (mut units, mut full_name_units) = match &kind {
+            Kind::Generic {
+                definition,
+                arguments,
+                ..
+            } => {
+                let base = 2usize
+                    .saturating_add(separators)
+                    .saturating_add(definition.encode_utf16().count());
+                let full = arguments.iter().fold(base, |n, arg| {
+                    n.saturating_add(4)
+                        .saturating_add(arg.assembly.encode_utf16().count())
+                });
+                (base, full)
+            }
             Kind::FunctionPointer { .. } => {
-                units = units.saturating_add(separators);
-                full_name_units = units;
+                let base = 2usize.saturating_add(separators.saturating_mul(2));
+                (base, base)
             }
-            Kind::Generic { assembly_names, .. } => {
-                for name in assembly_names {
-                    // Each full argument is wrapped as "[type, assembly]".
-                    full_name_units = full_name_units
-                        .saturating_add(4)
-                        .saturating_add(name.encode_utf16().count());
-                }
-            }
-        }
-        for ty in std::iter::once(&result).chain(&parameters) {
-            mem::discriminant(ty).hash(&mut hash);
+        };
+        let mut open = false;
+        for ty in kind.children() {
             let (display, full) = match ty {
-                Value::Type(name) => {
-                    name.hash(&mut hash);
+                TypeRef::Named(name) => {
                     let full = name.encode_utf16().count();
-                    let display = if name.contains("[[") {
+                    let display = if let Some(text) = name.display() {
+                        open = true;
+                        text.encode_utf16().count()
+                    } else if name.contains("[[") {
                         display_parts(name)
                             .map(|part| part.encode_utf16().count())
                             .sum()
@@ -185,51 +426,58 @@ impl TypeSignature {
                     };
                     (display, full)
                 }
-                Value::TypeSignature(signature) => {
-                    signature.hash(&mut hash);
-                    (signature.units(), signature.full_name_units())
+                TypeRef::Signature(s) => {
+                    open |= s.open();
+                    (s.units(), s.full_name_units())
                 }
-                _ => return None,
             };
             units = units.saturating_add(display);
             full_name_units = full_name_units.saturating_add(full);
         }
-        Some(Self {
+        Self {
             node: Rc::new(Node {
-                result,
-                parameters,
-                kind,
+                kind: Some(kind),
+                open,
                 units,
                 full_name_units,
                 hash: hash.finish(),
             }),
             suffix: None,
-        })
-    }
-
-    /// The generic definition, or None for a function pointer.
-    pub fn definition(&self) -> Option<&str> {
-        match (&self.node.kind, self.result()) {
-            (Kind::Generic { .. }, Value::Type(name)) => Some(name),
-            _ => None,
         }
     }
 
+    /// The named definition of a generic type. Function pointers have none.
+    pub fn definition(&self) -> Option<&str> {
+        match self.kind() {
+            Kind::Generic { definition, .. } => Some(definition),
+            Kind::FunctionPointer { .. } => None,
+        }
+    }
     pub fn open(&self) -> bool {
-        matches!(self.node.kind, Kind::Generic { open: true, .. })
+        self.node.open
     }
-
-    /// The return type of a function pointer, or the generic definition.
-    pub fn result(&self) -> &Value {
-        &self.node.result
+    /// The result of a function pointer. Generic definitions have no return type.
+    pub fn return_type(&self) -> Option<&TypeRef> {
+        self.kind().result()
     }
-
-    pub fn parameters(&self) -> &[Value] {
-        &self.node.parameters
+    pub fn parameter(&self, index: usize) -> Option<&TypeRef> {
+        match self.kind() {
+            Kind::Generic { arguments, .. } => arguments.get(index).map(|a| &a.ty),
+            Kind::FunctionPointer { parameters, .. } => parameters.get(index),
+        }
     }
-
+    /// Borrow each function parameter or generic argument in declaration order.
+    pub fn parameters(&self) -> impl ExactSizeIterator<Item = &TypeRef> + DoubleEndedIterator {
+        self.kind().parameters()
+    }
     pub fn unmanaged(&self) -> bool {
-        matches!(self.node.kind, Kind::FunctionPointer { unmanaged: true })
+        matches!(
+            self.kind(),
+            Kind::FunctionPointer {
+                unmanaged: true,
+                ..
+            }
+        )
     }
 
     /// The UTF-16 length of the displayed signature, saturating at usize::MAX.
@@ -301,6 +549,9 @@ impl fmt::Debug for TypeSignature {
 
 impl PartialEq for TypeSignature {
     fn eq(&self, other: &Self) -> bool {
+        if Rc::ptr_eq(&self.node, &other.node) {
+            return self.suffix == other.suffix;
+        }
         let mut pending = vec![(self, other)];
         let mut seen = HashSet::new();
         while let Some((a, b)) = pending.pop() {
@@ -317,14 +568,27 @@ impl PartialEq for TypeSignature {
             if !seen.insert((Rc::as_ptr(&a.node), Rc::as_ptr(&b.node))) {
                 continue;
             }
-            if a.node.kind != b.node.kind {
-                return false;
+            match (a.kind(), b.kind()) {
+                (
+                    Kind::Generic {
+                        definition: x,
+                        arguments: l,
+                    },
+                    Kind::Generic {
+                        definition: y,
+                        arguments: r,
+                    },
+                ) if x == y && l.iter().zip(r).all(|(l, r)| l.assembly == r.assembly) => {}
+                (
+                    Kind::FunctionPointer { unmanaged: x, .. },
+                    Kind::FunctionPointer { unmanaged: y, .. },
+                ) if x == y => {}
+                _ => return false,
             }
-            let result = std::iter::once((a.result(), b.result()));
-            for pair in result.chain(a.parameters().iter().zip(b.parameters())) {
+            for pair in a.kind().children().zip(b.kind().children()) {
                 match pair {
-                    (Value::Type(x), Value::Type(y)) if x == y => {}
-                    (Value::TypeSignature(x), Value::TypeSignature(y)) => pending.push((x, y)),
+                    (TypeRef::Named(x), TypeRef::Named(y)) if x == y => {}
+                    (TypeRef::Signature(x), TypeRef::Signature(y)) => pending.push((x, y)),
                     _ => return false,
                 }
             }
@@ -348,11 +612,13 @@ impl TypeSignature {
             Name(&'a str),
             Signature(&'a TypeSignature),
         }
-        fn ty(value: &Value) -> Part<'_> {
+        fn ty(value: &TypeRef, full: bool) -> Part<'_> {
             match value {
-                Value::Type(name) => Part::Name(name),
-                Value::TypeSignature(signature) => Part::Signature(signature),
-                _ => unreachable!("validated signature type"),
+                TypeRef::Named(name) if !full && let Some(display) = name.display() => {
+                    Part::Text(display)
+                }
+                TypeRef::Named(name) => Part::Name(name),
+                TypeRef::Signature(signature) => Part::Signature(signature),
             }
         }
         let mut work = vec![Part::Signature(self)];
@@ -366,30 +632,45 @@ impl TypeSignature {
                 Part::Text(text) | Part::Name(text) => f.write_str(text)?,
                 Part::Signature(signature) => {
                     // The CLR display name omits the calling convention.
-                    let (left, right, separator, assemblies) = match &signature.node.kind {
-                        Kind::FunctionPointer { .. } => ("(", ")", ", ", None),
-                        Kind::Generic { assembly_names, .. } => {
-                            ("[", "]", ",", full.then_some(assembly_names))
-                        }
-                    };
                     work.push(Part::Text(signature.suffix()));
-                    work.push(Part::Text(right));
-                    for (i, parameter) in signature.parameters().iter().enumerate().rev() {
-                        if let Some(names) = assemblies {
-                            work.push(Part::Text("]"));
-                            work.push(Part::Text(names[i]));
-                            work.push(Part::Text(", "));
-                            work.push(ty(parameter));
-                            work.push(Part::Text("["));
-                        } else {
-                            work.push(ty(parameter));
+                    match signature.kind() {
+                        Kind::FunctionPointer {
+                            result, parameters, ..
+                        } => {
+                            work.push(Part::Text(")"));
+                            for (i, p) in parameters.iter().enumerate().rev() {
+                                work.push(ty(p, full));
+                                if i > 0 {
+                                    work.push(Part::Text(", "));
+                                }
+                            }
+                            work.push(Part::Text("("));
+                            work.push(ty(result, full));
                         }
-                        if i != 0 {
-                            work.push(Part::Text(separator));
+                        Kind::Generic {
+                            definition,
+                            arguments,
+                            ..
+                        } => {
+                            work.push(Part::Text("]"));
+                            for (i, arg) in arguments.iter().enumerate().rev() {
+                                if full {
+                                    work.push(Part::Text("]"));
+                                    work.push(Part::Text(arg.assembly));
+                                    work.push(Part::Text(", "));
+                                }
+                                work.push(ty(&arg.ty, full));
+                                if full {
+                                    work.push(Part::Text("["));
+                                }
+                                if i > 0 {
+                                    work.push(Part::Text(","));
+                                }
+                            }
+                            work.push(Part::Text("["));
+                            work.push(Part::Text(definition));
                         }
                     }
-                    work.push(Part::Text(left));
-                    work.push(ty(signature.result()));
                 }
             }
         }
@@ -399,19 +680,32 @@ impl TypeSignature {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        // Detach each uniquely owned child before dropping it. Shared
-        // children are visited only when their final reference is released.
-        let mut pending = mem::take(&mut self.parameters);
-        if matches!(self.result, Value::TypeSignature(_)) {
-            pending.push(mem::replace(&mut self.result, Value::Null));
-        }
-        while let Some(value) = pending.pop() {
-            if let Value::TypeSignature(ty) = value
-                && let Some(mut child) = Rc::into_inner(ty.node)
-            {
-                pending.append(&mut child.parameters);
-                pending.push(mem::replace(&mut child.result, Value::Null));
+        let Some(mut kind) = self.kind.take() else {
+            return;
+        };
+        let mut pending = Vec::new();
+        loop {
+            let mut detach = |child| {
+                if let TypeRef::Signature(ty) = child
+                    && let Some(mut node) = Rc::into_inner(ty.node)
+                    && let Some(next) = node.kind.take()
+                {
+                    pending.push(next);
+                }
+            };
+            match kind {
+                Kind::Generic { arguments, .. } => {
+                    arguments.into_iter().for_each(|arg| detach(arg.ty))
+                }
+                Kind::FunctionPointer {
+                    result, parameters, ..
+                } => {
+                    detach(result);
+                    parameters.into_iter().for_each(detach);
+                }
             }
+            let Some(next) = pending.pop() else { break };
+            kind = next;
         }
     }
 }
@@ -423,16 +717,16 @@ mod tests {
     use crate::Order;
     use crate::Session;
 
-    fn int() -> Value {
-        Value::Type("System.Int32".into())
+    fn int() -> TypeRef {
+        TypeRef::Named("System.Int32".into())
     }
 
     #[test]
     fn signatures_accept_only_types_and_display_nested_modifiers() {
-        assert!(TypeSignature::function_pointer(Value::Null, vec![], false).is_none());
-        assert!(TypeSignature::function_pointer(int(), vec![Value::Int32(1)], true).is_none());
-        let managed = TypeSignature::function_pointer(int(), vec![int(), int()], false).unwrap();
-        let other = TypeSignature::function_pointer(int(), vec![int(), int()], true).unwrap();
+        assert_eq!(TypeRef::try_from(Value::Null), Err(Value::Null));
+        assert_eq!(TypeRef::try_from(Value::Int32(1)), Err(Value::Int32(1)));
+        let managed = TypeSignature::function_pointer(int(), vec![int(), int()], false);
+        let other = TypeSignature::function_pointer(int(), vec![int(), int()], true);
         assert_ne!(managed, other);
         assert_eq!(
             managed.to_string(),
@@ -446,54 +740,87 @@ mod tests {
         assert_eq!(wrapped.with_suffix(""), other);
         assert!(Rc::ptr_eq(&wrapped.node, &other.node));
         let outer = TypeSignature::function_pointer(
-            Value::Type("A😀".into()),
-            vec![Value::TypeSignature(wrapped)],
+            TypeRef::Named("A😀".into()),
+            vec![TypeRef::Signature(wrapped)],
             true,
-        )
-        .unwrap();
+        );
         let text = "A😀(System.Int32(System.Int32, System.Int32)[]&)";
         assert_eq!(outer.to_string(), text);
         assert_eq!(outer.units(), text.encode_utf16().count());
     }
 
     #[test]
+    fn typed_edges_round_trip_without_capturing_session_handles() {
+        let mut session = Session::default();
+        let mut frame = session.frame();
+        let h = frame.dictionary(Order::Ordered);
+        for value in [
+            Value::Object(h),
+            Value::Null,
+            Value::AutomationNull,
+            Value::String("System.String".into()),
+        ] {
+            assert_eq!(TypeRef::try_from(&value), Err(&value));
+            assert_eq!(TypeRef::try_from(value.clone()), Err(value));
+        }
+        let ty = TypeSignature::function_pointer(int(), vec![int()], true);
+        let dynamic = Value::TypeSignature(ty.clone());
+        for child in [
+            TypeRef::try_from(&dynamic).unwrap(),
+            TypeRef::try_from(dynamic.clone()).unwrap(),
+        ] {
+            let TypeRef::Signature(ref child_sig) = child else {
+                panic!()
+            };
+            assert!(Rc::ptr_eq(&ty.node, &child_sig.node));
+            assert_eq!(Value::from(child), dynamic);
+        }
+    }
+
+    #[test]
     fn full_names_qualify_each_generic_argument_including_nested_types() {
-        let inner = TypeSignature::generic("List".into(), vec![int()], vec!["Core"], false)
-            .unwrap()
-            .with_suffix("[]");
+        let inner = TypeSignature::generic(
+            "List".into(),
+            vec![GenericArgument {
+                ty: int(),
+                assembly: "Core",
+            }],
+        )
+        .with_suffix("[]");
         let generic = TypeSignature::generic(
             "Pair".into(),
-            vec![Value::TypeSignature(inner), Value::Type("T😀".into())],
-            vec!["Collections", "Assembly, Version=1.0.0.0"],
-            true,
+            vec![
+                GenericArgument {
+                    ty: TypeRef::Signature(inner),
+                    assembly: "Collections",
+                },
+                GenericArgument {
+                    ty: TypeRef::Named(NamedType::from("!0:Owner").with_parameters("T😀".into())),
+                    assembly: "Assembly, Version=1.0.0.0",
+                },
+            ],
         )
-        .unwrap()
         .with_suffix("&");
         assert_eq!(generic.definition(), Some("Pair"));
-        assert_eq!(generic.result(), &Value::Type("Pair".into()));
+        assert!(generic.return_type().is_none());
         assert!(generic.open());
         assert!(!generic.unmanaged());
         let display = "Pair[List[System.Int32][],T😀]&";
-        let full =
-            "Pair[[List[[System.Int32, Core]][], Collections],[T😀, Assembly, Version=1.0.0.0]]&";
+        let full = "Pair[[List[[System.Int32, Core]][], Collections],[!0:Owner, Assembly, Version=1.0.0.0]]&";
         assert_eq!(generic.to_string(), display);
         assert_eq!(generic.units(), display.encode_utf16().count());
         assert_eq!(generic.full_name(), full);
         assert_eq!(generic.full_name_units(), full.encode_utf16().count());
-        assert!(TypeSignature::generic("T".into(), vec![int()], vec![], false).is_none());
-        assert!(
-            TypeSignature::generic("T".into(), vec![Value::Null], vec!["Core"], false).is_none()
-        );
     }
 
     #[test]
     fn named_leaves_hide_assemblies_only_in_display_names() {
         let list = "System.Collections.Generic.List`1[[System.Int32, System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]";
         let nested = format!("Pair`2[[{list}[], Lists],[X😀[,], Other]][]*");
-        let leaf = Value::Type(nested.clone().into());
-        let pointer = TypeSignature::function_pointer(leaf.clone(), vec![], false).unwrap();
+        let leaf = TypeRef::Named(nested.clone().into());
+        let pointer = TypeSignature::function_pointer(leaf.clone(), vec![], false);
         let display = "Pair`2[System.Collections.Generic.List`1[System.Int32][],X😀[,]][]*()";
-        assert_eq!(pointer.result(), &leaf);
+        assert_eq!(pointer.return_type(), Some(&leaf));
         assert_eq!(pointer.to_string(), display);
         assert_eq!(pointer.units(), display.encode_utf16().count());
         assert_eq!(pointer.full_name(), format!("{nested}()"));
@@ -510,12 +837,13 @@ mod tests {
                 } else {
                     vec![ty]
                 };
-                let names = vec!["A"; args.len()];
-                ty = Value::TypeSignature(
-                    TypeSignature::generic("G".into(), args, names, false).unwrap(),
-                );
+                let args = args
+                    .into_iter()
+                    .map(|ty| GenericArgument { ty, assembly: "A" })
+                    .collect();
+                ty = TypeRef::Signature(TypeSignature::generic("G".into(), args));
             }
-            let Value::TypeSignature(generic) = ty else {
+            let TypeRef::Signature(generic) = ty else {
                 unreachable!()
             };
             generic
@@ -547,9 +875,7 @@ mod tests {
     fn structural_keys_and_type_array_elements() {
         let pointer = || {
             Value::TypeSignature(
-                TypeSignature::function_pointer(int(), vec![], false)
-                    .unwrap()
-                    .with_suffix("*"),
+                TypeSignature::function_pointer(int(), vec![], false).with_suffix("*"),
             )
         };
         let mut session = Session::default();
@@ -576,9 +902,9 @@ mod tests {
             let mut ty = int();
             for _ in 0..10_000 {
                 let args = if aliases { vec![ty.clone()] } else { vec![] };
-                ty = Value::TypeSignature(TypeSignature::function_pointer(ty, args, true).unwrap());
+                ty = TypeRef::Signature(TypeSignature::function_pointer(ty, args, true));
             }
-            let Value::TypeSignature(pointer) = ty else {
+            let TypeRef::Signature(pointer) = ty else {
                 unreachable!()
             };
             pointer
