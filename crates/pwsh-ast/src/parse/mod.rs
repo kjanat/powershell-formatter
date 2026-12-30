@@ -292,7 +292,6 @@ impl Parser<'_> {
     }
 
     fn add(&mut self, span: Span, node: Node) -> NodeId {
-        self.check_type_depth(span, &node);
         self.tree.add(span, node).expect("fresh syntax children")
     }
 

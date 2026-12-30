@@ -424,6 +424,9 @@ bytes, open delimiters and retained diagnostics. They have no default cap.
   `Array::MAX_LENGTH` slots. Strings have at most `0x3fff_ffdf` UTF-16 units.
   Numeric format precision accepts at most 999,999,999. These checks are
   independent of the session policy.
+- For jagged arrays, each layer has its own rank. The source parser
+  [accepts types beyond PowerShell's 200-layer check](../../docs/powershell-quirks.md#jagged-array-depth).
+  The optional host type depth budget applies across layers.
 - The collection trigger and the UTF-16 scratch buffer cache affect reuse
   and retention. Values larger than a cache slot still work.
 - Managed calls have separate interpreter budgets configured below.
@@ -478,6 +481,15 @@ local offset, processor count, platform newline and random GUID bytes.
 `Session::set_managed_limits` controls instruction count, call depth, array
 length and interpreter allocation budget per call. The console buffer is
 capped at the configured heap byte limit.
+
+An assembly can also encode types directly in its metadata. The pinned
+dependencies have independent limits on that path. In a C# probe with
+`typeof(int[][]...).ToString()`, `hao-vm` 0.0.7 could name 32 vector layers
+and returned an unsupported operation at 33. A pass-through method still
+worked at 63. At 64 layers plus the element type, the `hao` 0.0.27 signature
+reader rejected the image with `Recursion limit reached.` These checks
+are internal to the dependencies. The session's binding budget controls
+the type names supplied by the host or script.
 
 Use trusted images. The interpreter limits do not sandbox the process.
 Native imports, filesystem access and installed framework probing are disabled.

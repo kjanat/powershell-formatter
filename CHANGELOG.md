@@ -9,6 +9,8 @@
 
 ### pwsh-ast
 
+- Accept jagged array types beyond PowerShell's 200-layer check. Hosts can set `ParseLimits::type_depth`. Report `ArrayHasTooManyDimensions` for a single array of rank greater than 32.
+
 - **Breaking change** — `TypeName` now exposes `components` for array element types, generic bases and type arguments.
   Add `components: None` to struct literals for simple names. Use `Some(Box::new(TypeComponents { base, arguments }))` for compound names.
 - Assembly qualifiers propagate through array and generic base types. Generic arguments retain their own qualifiers.

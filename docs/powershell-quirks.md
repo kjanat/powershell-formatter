@@ -236,6 +236,50 @@ forms and keep the distinction when a reference escapes the function.
 [Regression tests](../crates/pwsh-engine/tests/collection_methods.rs)
 cover both forms and an escaped local.
 
+## Jagged array depth
+
+**Intentional divergence.** Rust accepts `[int` followed by 201 `[]` suffixes
+and a closing `]`. PowerShell 7.7.1 reports `ScriptTooComplicated` over the
+entire expression. A host that needs a depth budget can set
+[`ParseLimits::type_depth`](../crates/pwsh-runtime/README.md#parsing-and-binding).
+It counts the leaf and each wrapper along a path. The default has no cap.
+
+[PowerShell's semantic check](https://github.com/PowerShell/PowerShell/blob/v7.7.1/src/System.Management.Automation/engine/parser/SemanticChecks.cs#L345-L369)
+walks the outer array layers of type expressions and constraints. A terminal
+generic counts as one more layer. The check stops before its arguments.
+For example, 200 suffixes pass on `int` and fail on `List[int]`.
+
+Run this probe in a profile-free session. It parses text, constructs CLR
+types directly and allocates one outer slot at each boundary.
+
+```powershell
+$type = [int]
+foreach ($n in 1..256) {
+  $type = $type.MakeArrayType()
+  if ($n -notin 200, 201, 256) { continue }
+  $source = '[int' + ('[]' * $n) + ']'
+  $errors = $null
+  $null = [System.Management.Automation.Language.Parser]::ParseInput(
+    $source, [ref]$null, [ref]$errors)
+  $array = [array]::CreateInstance($type.GetElementType(), 1)
+  [pscustomobject]@{
+    Layers      = $n
+    Diagnostics = ($errors | ForEach-Object ErrorId) -join ', '
+    ExactType   = $array.GetType() -eq $type
+    Rank        = $array.Rank
+  }
+}
+```
+
+On .NET 11.0.1 all three allocations have the requested type and rank one.
+Only the 201- and 256-layer scripts produce a diagnostic. The CLR restricts
+**each individual array** to 32 dimensions. Rust reports
+`ArrayHasTooManyDimensions` for rank 33 and keeps the surrounding type.
+
+[Raw SDK depth result](../tests/powershell-oracle/ast/fixtures/jagged-depth.json)
+· [Rank recovery](../tests/powershell-oracle/ast/fixtures/recovery-array-rank.json)
+· [Native boundary tests](../crates/pwsh-ast/tests/type_paths.rs)
+
 ## Maintaining the parser record
 
 Keep the raw SDK output unchanged. Record the exact upstream and native

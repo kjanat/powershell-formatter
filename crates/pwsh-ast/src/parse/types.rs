@@ -4,7 +4,6 @@ use super::Parser;
 use super::Span;
 use crate::AstText;
 use crate::Insertion;
-use crate::Node;
 use crate::TypeComponents;
 use crate::TypeName;
 use std::sync::Arc;
@@ -111,28 +110,6 @@ struct Arguments {
 }
 
 impl Parser<'_> {
-    // SemanticChecks.CheckArrayTypeNameDepth applies to type expressions
-    // and constraints. It visits only the outer arrays and one terminal
-    // generic type, never the arguments of that generic type.
-    pub(super) fn check_type_depth(&mut self, span: Span, node: &Node) {
-        let (Node::TypeExpression { type_name } | Node::TypeConstraint { type_name }) = node else {
-            return;
-        };
-        let mut ty = type_name;
-        let mut count = 0;
-        while let Some(parts) = &ty.components {
-            count += 1;
-            if count > 200 {
-                self.semantic_error("ScriptTooComplicated", span);
-                break;
-            }
-            if ty.array_rank.is_none() {
-                break;
-            }
-            ty = &parts.base;
-        }
-    }
-
     pub(super) async fn bracket_type(&mut self) -> (Span, TypeName) {
         let open = self.input.advance().unwrap().span;
         self.newlines();
@@ -149,7 +126,20 @@ impl Parser<'_> {
             }
         });
         self.newlines_before(K::RBracket);
-        let end = self.close(K::RBracket, "EndSquareBracketExpectedAtEndOfType");
+        let end = if let Some(close) = self.take(K::RBracket) {
+            close.span
+        } else {
+            // The error follows the last consumed token. The expression
+            // itself ends at the retained type, excluding dropped suffixes.
+            if !name.name.is_empty() {
+                let at = self.input.position();
+                self.error(
+                    "EndSquareBracketExpectedAtEndOfAttribute",
+                    Span::new(at, at),
+                );
+            }
+            name.extent
+        };
         (open.join(&end), name)
     }
 
@@ -242,6 +232,7 @@ impl Parser<'_> {
         let mut spelling = Spelling::default();
         let mut parents = Vec::<Arguments>::new();
         let mut current = self.type_leaf(&mut spelling, 0).await?;
+        let mut invalid_rank_on = None;
         loop {
             if let Some(open) = self.take(K::LBracket) {
                 self.newlines();
@@ -251,13 +242,23 @@ impl Parser<'_> {
                     // each unfinished generic ancestor in the host budget.
                     let height = base.height + 1;
                     self.type_budget(parents.len() + height, open.span).await;
-                    spelling.text.push('[');
                     let mut rank = 1;
-                    while self.take(K::Comma).is_some() {
-                        spelling.text.push(',');
+                    let mut commas = None;
+                    while let Some(comma) = self.take(K::Comma) {
+                        commas.get_or_insert(comma.span).end = comma.span.end;
                         rank += 1;
                     }
-                    let end = self.take(K::RBracket)?.span.end;
+                    let close = self.take(K::RBracket);
+                    // The CLR limits the rank of each array separately.
+                    // An invalid suffix leaves the preceding element intact.
+                    if rank > 32 {
+                        self.error("ArrayHasTooManyDimensions", commas.unwrap());
+                        invalid_rank_on = Some(current);
+                        continue;
+                    }
+                    let end = close?.span.end;
+                    spelling.text.push('[');
+                    spelling.text.extend(std::iter::repeat_n(',', rank - 1));
                     spelling.text.push(']');
                     current = spelling.push(Part {
                         extent: Span::new(base.extent.start, end),
@@ -297,7 +298,14 @@ impl Parser<'_> {
                 if end <= start {
                     return None;
                 }
-                spelling.qualify(current, self.source[start..end].into(), end);
+                // An assembly after a rejected suffix still qualifies the
+                // element, but the invalid suffix stays outside its extent.
+                let extent_end = if invalid_rank_on == Some(current) {
+                    spelling.parts[current].extent.end
+                } else {
+                    end
+                };
+                spelling.qualify(current, self.source[start..end].into(), extent_end);
             }
             let Some(parent) = parents.last_mut() else {
                 return Some(spelling.finish());

@@ -44,36 +44,79 @@ fn nested_qualifiers_apply_to_bases_but_arrays_use_the_unqualified_element() {
 }
 
 #[test]
-fn semantic_array_depth_counts_only_the_outer_chain_and_terminal_generic() {
-    let arrays = "[]".repeat(200);
-    for source in [
-        format!("[int{arrays}]"),
-        format!("[G[int]{}]", "[]".repeat(199)),
-        format!("[G[int{arrays}[]]]"),
-        format!("$a.M[int{arrays}[]]()"),
-        format!("[int{arrays}[]()]$a"),
-    ] {
-        let parsed = parse(&source);
-        assert!(parsed.is_valid(), "{source}: {:?}", parsed.errors);
+fn jagged_types_have_no_implicit_powershell_depth_limit() {
+    for n in [199, 200, 201, 256] {
+        let arrays = "[]".repeat(n);
+        for source in [
+            format!("[int{arrays}]"),
+            format!("[G[int]{arrays}]$x"),
+            format!("param([int{arrays}]$x)"),
+            format!("try {{}} catch [int{arrays}] {{}}"),
+            format!("[G[int{arrays}]]"),
+            format!("$a.M[int{arrays}]()"),
+            format!("[int{arrays}()]$a"),
+        ] {
+            let parsed = parse(&source);
+            assert!(parsed.is_valid(), "{source}: {:?}", parsed.errors);
+        }
     }
-    for (prefix, ty, suffix) in [
-        ("", format!("int{arrays}[]"), ""),
-        ("", format!("G[int]{arrays}"), "$x"),
-        ("param(", format!("int{arrays}[]"), "$x)"),
-        ("try {} catch ", format!("int{arrays}[]"), " {}"),
-    ] {
-        let source = format!("{prefix}[{ty}]{suffix}");
-        let parsed = parse(&source);
-        assert_eq!(parsed.errors.len(), 1, "{source}: {:?}", parsed.errors);
-        let err = &parsed.errors[0];
-        assert_eq!(err.id, "ScriptTooComplicated");
-        assert_eq!(err.phase, DiagnosticPhase::Semantic);
-        assert_eq!(
-            err.span,
-            Span::new(prefix.len(), prefix.len() + ty.len() + 2)
-        );
-        assert!(!err.incomplete_input);
-    }
+}
+
+#[test]
+fn deep_array_paths_retain_every_rank_and_respect_the_host_boundary() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let n = 32_768;
+            let name = format!("int{}", "[][,]".repeat(n / 2));
+            let source = format!("[{name}]");
+            let bounded = |limit| {
+                parse_with_limits(
+                    &source,
+                    ParseLimits {
+                        type_depth: Some(limit),
+                        ..Default::default()
+                    },
+                )
+            };
+            let parsed = bounded(n + 1).unwrap();
+            assert!(parsed.is_valid(), "{:?}", parsed.errors);
+            let mut ty = expression(&parsed.ast);
+            assert_eq!(ty.name, name);
+            for i in (0..n).rev() {
+                assert_eq!(ty.array_rank, Some(i % 2 + 1));
+                let parts = ty.components.as_ref().unwrap();
+                assert!(parts.arguments.is_empty());
+                ty = &parts.base;
+            }
+            assert_eq!(ty.name, "int");
+            assert!(ty.components.is_none());
+            let Err(limit) = bounded(n) else {
+                panic!("host type depth must include the leaf")
+            };
+            assert_eq!(limit.resource, ParseResource::TypeDepth);
+            assert_eq!(limit.limit, n);
+            assert_eq!(limit.span, Span::new(source.len() - 4, source.len() - 3));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn array_rank_checks_are_independent_of_jagged_depth() {
+    let commas = ",".repeat(31);
+    let valid = format!("[int[{commas}]{}]", "[]".repeat(201));
+    assert!(parse(&valid).is_valid());
+    let source = format!("[int[{commas},][]]");
+    let parsed = parse(&source);
+    assert_eq!(parsed.errors.len(), 1);
+    let error = &parsed.errors[0];
+    assert_eq!(error.id, "ArrayHasTooManyDimensions");
+    assert_eq!(error.phase, DiagnosticPhase::Syntax);
+    assert_eq!(error.span, Span::new(5, 37));
+    assert!(!error.incomplete_input);
+    assert_eq!(expression(&parsed.ast).name, "int[]");
 }
 
 #[test]

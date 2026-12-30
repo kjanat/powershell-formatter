@@ -187,21 +187,36 @@ fn member_flags(fields: &mut Value, key: &str, flags: crate::MemberAttributes) {
 fn type_name(tree: &Projection<'_>, t: &TypeName) -> Value {
     // The oracle contains the expanded spelling of each type component.
     // Build it bottom up without recursing on the Rust call stack.
-    let mut pending = vec![(t, false)];
+    let fields = |ty: &TypeName| {
+        json!({"name":ty.name.as_str(),"fullName":ty.full_name.as_str(),
+        "assemblyName":ty.assembly_name.as_deref(),"extent":extent(tree,ty.extent)})
+    };
+    let mut pending = vec![(t, None)];
     let mut values = Vec::new();
-    while let Some((ty, ready)) = pending.pop() {
+    while let Some((ty, layers)) = pending.pop() {
         if let Some(parts) = &ty.components
-            && !ready
+            && layers.is_none()
         {
-            pending.push((ty, true));
-            pending.extend(parts.arguments.iter().rev().map(|arg| (arg, false)));
-            pending.push((&parts.base, false));
+            let mut element = &parts.base;
+            let mut inner = Vec::new();
+            while let Some(rank) = element.array_rank {
+                let mut layer = fields(element);
+                layer["rank"] = json!(rank);
+                inner.push(layer);
+                element = &element.components.as_ref().unwrap().base;
+            }
+            pending.push((ty, Some(inner)));
+            pending.extend(parts.arguments.iter().rev().map(|arg| (arg, None)));
+            pending.push((element, None));
             continue;
         }
-        let mut value = json!({"name":ty.name.as_str(),"fullName":ty.full_name.as_str(),
-            "assemblyName":ty.assembly_name.as_deref(),"extent":extent(tree,ty.extent)});
+        let mut value = fields(ty);
         if let Some(parts) = &ty.components {
             if let Some(rank) = ty.array_rank {
+                let layers = layers.unwrap();
+                if !layers.is_empty() {
+                    value["layers"] = Value::Array(layers);
+                }
                 value["element"] = values.pop().unwrap();
                 value["rank"] = json!(rank);
             } else {

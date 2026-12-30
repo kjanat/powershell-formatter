@@ -68,10 +68,10 @@ Each type path counts one for the leaf and one for each array or generic
 wrapper. A budget violation returns a `ParseLimitError` with the original
 source span, including inside escaped strings.
 
-PowerShell also applies a [semantic check on type expressions and constraints](https://github.com/PowerShell/PowerShell/blob/v7.7.1/src/System.Management.Automation/engine/parser/SemanticChecks.cs#L345-L369).
-More than 200 outer array suffixes, counting a terminal generic as one,
-produce `ScriptTooComplicated`. Generic arguments do not add to this count.
-This check runs on the parsed type and is independent of host policy.
+We intentionally accept [jagged arrays beyond PowerShell's 200-layer check](powershell-quirks.md#jagged-array-depth).
+The host's type depth budget applies to generic arguments and array suffixes alike.
+Each individual array still has a maximum rank of 32. For higher ranks, the
+parser reports `ArrayHasTooManyDimensions` and discards the invalid suffix.
 
 A [1 MiB stack test](../crates/pwsh-ast/tests/standalone.rs)
 exercises 32,768 delimiter pairs and a chain of 32,768 additions.

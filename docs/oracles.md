@@ -133,8 +133,12 @@ covers all 63 public concrete AST classes, including kinds absent from the sampl
 - The projection omits cyclic `Parent` links and inferred `StaticType`.
   It keeps `ConvertExpressionAst.Type` for the shared `Attribute` child
   and the string specialization of `StringConstantExpressionAst.Value`.
-  Type names retain generic arguments and array ranks. Numbers carry a
-  CLR type name and invariant text. Dynamic keywords retain their name.
+  Type names retain generic arguments and array ranks. An array records
+  its outer rank, any intermediate arrays in `layers` from outside in,
+  and the innermost `element`. Each layer retains both names, assembly,
+  extent and rank. This keeps deeply nested arrays within the JSON
+  serializer's depth range. Numbers carry a CLR type name and invariant
+  text. Dynamic keywords retain their name.
 - Offsets are zero-based UTF-16 code units with an exclusive end.
   The generator and reader consume one leading UTF-8 BOM before measuring
   offsets. Recovery can emit multiple `EndOfInput` tokens, even inside

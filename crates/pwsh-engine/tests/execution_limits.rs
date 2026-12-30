@@ -571,3 +571,40 @@ fn parse_policy_precedes_execution_and_does_not_apply_to_already_compiled_code()
         Continue(())
     );
 }
+
+#[test]
+fn jagged_type_literals_reach_binding_unless_the_host_restricts_them() {
+    use pwsh_engine::ParseLimits;
+    use pwsh_engine::ParseResource;
+    let suffix = "[]".repeat(256);
+    let source = format!("[int{suffix}].GetElementType().MakeArrayType().FullName");
+    let expected = vec![Value::String(format!("System.Int32{suffix}").into())];
+    assert_eq!(
+        evaluate(&source, ExecutionLimits::default()).unwrap(),
+        expected
+    );
+    let mut session = Session::default();
+    let mut policy = ParseLimits {
+        type_depth: Some(256),
+        ..Default::default()
+    };
+    session.set_parse_limits(policy);
+    assert!(matches!(
+        run(&mut session, &source, |_| panic!("unexpected output")),
+        Err(Error::ResourceLimit {
+            resource: Resource::Parse(ParseResource::TypeDepth),
+            limit: 256,
+            ..
+        })
+    ));
+    policy.type_depth = Some(257);
+    session.set_parse_limits(policy);
+    let mut out = vec![];
+    let result = run(&mut session, &source, |r| {
+        out.push(r.value().clone());
+        Continue(())
+    })
+    .unwrap();
+    assert_eq!(result, Continue(()));
+    assert_eq!(out, expected);
+}

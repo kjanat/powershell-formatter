@@ -305,5 +305,25 @@
 			"upstream": true,
 			"native": false
 		}
+	],
+	"jagged-depth": [
+		{
+			"path": "/errors",
+			"upstream": [
+				{
+					"id": "ScriptTooComplicated",
+					"extent": {
+						"start": 0,
+						"end": 407,
+						"startLine": 1,
+						"startColumn": 1,
+						"endLine": 1,
+						"endColumn": 408
+					},
+					"incompleteInput": false
+				}
+			],
+			"native": []
+		}
 	]
 }
