@@ -5,9 +5,11 @@ use super::Frame;
 use super::LexOutput;
 use super::Lexer;
 use super::Mode;
+use super::ScanContext;
 use super::Span;
 use super::Token;
 use super::TokenKind;
+use super::context::DiagnosticState;
 
 /// Reversible delimiter-stack edits. Copying every enclosing frame on each
 /// peek would make scanning deeply nested expressions quadratic.
@@ -23,6 +25,7 @@ struct Mark {
     mode: Mode,
     tokens: usize,
     diagnostics: usize,
+    diagnostic_state: DiagnosticState,
     undo: usize,
     signature: bool,
     verbatim: bool,
@@ -50,12 +53,12 @@ pub struct Cursor<'src> {
 impl<'src> Cursor<'src> {
     #[must_use]
     pub fn new(source: &'src str) -> Self {
-        Self::at(source, 0)
+        Self::at(source, 0, ScanContext::new(source, None))
     }
 
-    fn at(source: &'src str, start: usize) -> Self {
+    fn at(source: &'src str, start: usize, context: ScanContext<'src>) -> Self {
         Self {
-            lexer: Lexer::new(source, start),
+            lexer: Lexer::new(source, start, context, None),
             start,
             checkpoints: Vec::new(),
             lookahead: None,
@@ -71,7 +74,28 @@ impl<'src> Cursor<'src> {
             return None;
         }
         self.lexer.src.get(span.start..span.end)?;
-        Some(Self::at(&self.lexer.src[..span.end], span.start))
+        Some(Self::at(
+            &self.lexer.src[..span.end],
+            span.start,
+            self.lexer.context.nested(),
+        ))
+    }
+
+    /// Locate an interpolated `$(...)` at the start of a range within this
+    /// cursor. Nested cursors share the delimiter and quote index. Building
+    /// the index takes one linear pass, then each lookup is logarithmic.
+    #[must_use]
+    pub fn subexpression(&self, remaining: Span) -> Option<crate::Subexpression<'_>> {
+        if remaining.start < self.start
+            || !self
+                .lexer
+                .src
+                .get(remaining.start..remaining.end)?
+                .starts_with("$(")
+        {
+            return None;
+        }
+        self.lexer.context.subexpression(remaining)
     }
 
     /// Exclusive byte limit of this scanner, including for nested input.
@@ -100,8 +124,10 @@ impl<'src> Cursor<'src> {
     pub fn diagnostics(&self) -> &[Diagnostic] {
         let end = self
             .lookahead
-            .map_or(self.lexer.diagnostics.len(), |(mark, _)| mark.diagnostics);
-        &self.lexer.diagnostics[..end]
+            .map_or(self.lexer.context.diagnostics.len(), |(mark, _)| {
+                mark.diagnostics
+            });
+        &self.lexer.context.diagnostics[..end]
     }
 
     #[must_use]
@@ -197,7 +223,8 @@ impl<'src> Cursor<'src> {
     #[must_use]
     pub fn finish(mut self) -> LexOutput {
         self.lexer.tracking = false;
-        self.lexer.run()
+        let (tokens, context) = self.lexer.run();
+        LexOutput::new(tokens, context)
     }
 
     fn mark(&mut self) -> Mark {
@@ -207,7 +234,8 @@ impl<'src> Cursor<'src> {
             pos: lex.pos,
             mode: lex.mode(),
             tokens: lex.tokens.len(),
-            diagnostics: lex.diagnostics.len(),
+            diagnostics: lex.context.diagnostics.len(),
+            diagnostic_state: lex.context.state,
             undo: lex.undo.len(),
             signature: lex.pending_signature_body,
             verbatim: lex.verbatim,
@@ -233,7 +261,8 @@ impl<'src> Cursor<'src> {
         }
         lex.pos = mark.pos;
         lex.tokens.truncate(mark.tokens);
-        lex.diagnostics.truncate(mark.diagnostics);
+        lex.context.diagnostics.truncate(mark.diagnostics);
+        lex.context.state = mark.diagnostic_state;
         lex.pending_signature_body = mark.signature;
         lex.verbatim = mark.verbatim;
         self.release();

@@ -26,12 +26,13 @@ pub use options::FormatOptions;
 pub use options::PipelineIndentation;
 pub use pwsh_parser::Diagnostic;
 pub use pwsh_parser::DiagnosticCode;
+pub use pwsh_parser::ParseLimits;
 pub use pwsh_parser::Position;
 pub use pwsh_parser::Severity;
 pub use pwsh_parser::Span;
 
 use pwsh_parser::LineIndex;
-use pwsh_parser::parse;
+use pwsh_parser::parse_with_limits;
 
 /// The outcome of a formatting request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct FormatResult {
     pub text: String,
     /// Diagnostics collected during scanning/analysis.
     pub diagnostics: Vec<Diagnostic>,
+    /// The host diagnostic budget suppressed one or more messages.
+    pub diagnostics_truncated: bool,
     /// False when structural/lexical problems made formatting unsafe and
     /// the input was preserved unchanged.
     pub formatted: bool,
@@ -62,7 +65,19 @@ pub struct FormatRange {
 /// options and no command catalog.
 #[must_use]
 pub fn format(source: &str, options: &FormatOptions) -> FormatResult {
-    format_impl(source, options, None, None)
+    format_with_limits(source, options, ParseLimits::default())
+}
+
+/// Format a complete source file with host-selected parser limits. The
+/// diagnostic budget includes formatter notices. If scanning stops early,
+/// the original text is preserved even when the diagnostic budget is zero.
+#[must_use]
+pub fn format_with_limits(
+    source: &str,
+    options: &FormatOptions,
+    limits: ParseLimits,
+) -> FormatResult {
+    format_with_context(source, options, None, None, limits)
 }
 
 /// Format with an injected command catalog for command/parameter casing.
@@ -72,7 +87,7 @@ pub fn format_with_catalog(
     options: &FormatOptions,
     catalog: &dyn CommandCatalog,
 ) -> FormatResult {
-    format_impl(source, options, Some(catalog), None)
+    format_with_context(source, options, Some(catalog), None, ParseLimits::default())
 }
 
 /// Format only the given line/column range, leaving the rest byte-identical.
@@ -81,7 +96,7 @@ pub fn format_with_catalog(
 /// range are applied; the range does not expand beyond what is needed.
 #[must_use]
 pub fn format_range(source: &str, options: &FormatOptions, range: FormatRange) -> FormatResult {
-    format_impl(source, options, None, Some(range))
+    format_with_context(source, options, None, Some(range), ParseLimits::default())
 }
 
 /// Range formatting with a catalog.
@@ -92,16 +107,27 @@ pub fn format_range_with_catalog(
     catalog: &dyn CommandCatalog,
     range: FormatRange,
 ) -> FormatResult {
-    format_impl(source, options, Some(catalog), Some(range))
+    format_with_context(
+        source,
+        options,
+        Some(catalog),
+        Some(range),
+        ParseLimits::default(),
+    )
 }
 
-fn format_impl(
+/// Combine a command catalog, an optional edit range and parser budgets.
+/// The complete source is analyzed even for a range request. The source
+/// byte and nesting limits also apply when verifying the formatted text.
+#[must_use]
+pub fn format_with_context(
     source: &str,
     options: &FormatOptions,
     catalog: Option<&dyn CommandCatalog>,
     range: Option<FormatRange>,
+    limits: ParseLimits,
 ) -> FormatResult {
-    let mut result = format_once(source, options, catalog, range);
+    let mut result = format_once(source, options, catalog, range, limits);
     // Idempotence is a hard invariant, but moving tokens across lines can
     // change mode-dependent token classes (`=` after a command name is an
     // argument; at statement start it is an operator), which later phases
@@ -113,7 +139,7 @@ fn format_impl(
         return result;
     }
     for _ in 0..2 {
-        let next = format_once(&result.text, options, catalog, None);
+        let next = format_once(&result.text, options, catalog, None, limits);
         if next.formatted && next.text == result.text {
             return result;
         }
@@ -124,18 +150,44 @@ fn format_impl(
     }
     // No stable layout within the pass budget (or an intermediate result
     // stopped formatting cleanly): preserve the input.
-    let index = LineIndex::new(source);
-    let mut diagnostics = result.diagnostics;
-    diagnostics.push(Diagnostic::new(
+    skipped(
+        source,
+        result.diagnostics,
+        result.diagnostics_truncated,
+        limits,
         DiagnosticCode::FormattingSkipped,
         Severity::Warning,
         "formatting did not reach a stable result; input preserved unchanged",
-        Span::new(0, 0),
-        index.position(source, 0),
-    ));
+    )
+}
+
+fn skipped(
+    source: &str,
+    mut diagnostics: Vec<Diagnostic>,
+    mut diagnostics_truncated: bool,
+    limits: ParseLimits,
+    code: DiagnosticCode,
+    severity: Severity,
+    message: &str,
+) -> FormatResult {
+    if limits
+        .diagnostics
+        .is_some_and(|max| diagnostics.len() >= max)
+    {
+        diagnostics_truncated = true;
+    } else {
+        diagnostics.push(Diagnostic::new(
+            code,
+            severity,
+            message,
+            Span::new(0, 0),
+            Position { line: 1, column: 1 },
+        ));
+    }
     FormatResult {
         text: source.to_owned(),
         diagnostics,
+        diagnostics_truncated,
         formatted: false,
     }
 }
@@ -145,25 +197,21 @@ fn format_once(
     options: &FormatOptions,
     catalog: Option<&dyn CommandCatalog>,
     range: Option<FormatRange>,
+    limits: ParseLimits,
 ) -> FormatResult {
-    let analysis = parse(source);
+    let analysis = parse_with_limits(source, limits);
 
     // Safety policy: structurally uncertain input is preserved untouched.
     if analysis.is_incomplete {
-        let mut diagnostics = analysis.diagnostics;
-        let index = LineIndex::new(source);
-        diagnostics.push(Diagnostic::new(
+        return skipped(
+            source,
+            analysis.diagnostics,
+            analysis.diagnostics_truncated,
+            limits,
             DiagnosticCode::FormattingSkipped,
             Severity::Info,
-            "input has unbalanced or unterminated syntax; formatting skipped to avoid corrupting it",
-            Span::new(0, 0),
-            index.position(source, 0),
-        ));
-        return FormatResult {
-            text: source.to_owned(),
-            diagnostics,
-            formatted: false,
-        };
+            "analysis is incomplete; formatting skipped to avoid corrupting the input",
+        );
     }
 
     let byte_range = range.map(|r| {
@@ -198,42 +246,51 @@ fn format_once(
     // flip mode-dependent lexing and swallow a comment or string into a
     // bare word; verify by re-scanning the output and preserve the input
     // when anything protected changed.
-    if text != source && !protected_content_matches(source, &text) {
-        let mut diagnostics = analysis.diagnostics;
-        let index = LineIndex::new(source);
-        diagnostics.push(Diagnostic::new(
+    if text != source && !protected_content_matches(source, &analysis.tokens, &text, limits) {
+        return skipped(
+            source,
+            analysis.diagnostics,
+            analysis.diagnostics_truncated,
+            limits,
             DiagnosticCode::PreservationCheckFailed,
             Severity::Warning,
-            "formatting would have altered protected content; input preserved unchanged",
-            Span::new(0, 0),
-            index.position(source, 0),
-        ));
-        return FormatResult {
-            text: source.to_owned(),
-            diagnostics,
-            formatted: false,
-        };
+            "could not verify protected content after formatting; input preserved unchanged",
+        );
     }
 
     FormatResult {
         text,
         diagnostics: analysis.diagnostics,
+        diagnostics_truncated: analysis.diagnostics_truncated,
         formatted: true,
     }
 }
 
 /// String, here-string, and comment token texts must survive formatting
 /// byte-for-byte, in order.
-fn protected_content_matches(source: &str, formatted: &str) -> bool {
-    let protected = |src: &str| -> Vec<String> {
-        pwsh_parser::tokenize(src)
-            .tokens
+fn protected_content_matches(
+    source: &str,
+    tokens: &[pwsh_parser::Token],
+    formatted: &str,
+    limits: ParseLimits,
+) -> bool {
+    fn protected<'a>(
+        src: &'a str,
+        tokens: &'a [pwsh_parser::Token],
+    ) -> impl Iterator<Item = &'a str> {
+        tokens
             .iter()
             .filter(|t| t.kind.is_string() || t.kind.is_comment())
-            .map(|t| t.text(src).to_owned())
-            .collect()
-    };
-    protected(source) == protected(formatted)
+            .map(|t| t.text(src))
+    }
+    let scan = pwsh_parser::tokenize_with_limits(
+        formatted,
+        ParseLimits {
+            diagnostics: Some(0),
+            ..limits
+        },
+    );
+    !scan.is_incomplete && protected(source, tokens).eq(protected(formatted, &scan.tokens))
 }
 
 fn apply_final_newline(text: &mut String, options: &FormatOptions, newline: &str) {
@@ -291,6 +348,40 @@ mod tests {
     fn here_string_untouched() {
         let src = "$x = @'\ncontent belongs exactly here\n'@";
         assert_eq!(fmt(src), src);
+    }
+
+    #[test]
+    fn catalog_and_range_formatting_honor_host_limits() {
+        let options = FormatOptions::default();
+        let mut catalog = JsonCatalog::default();
+        catalog.insert("Get-Item", &["Path"]);
+        let src = "get-item -path x\nget-item -path y\n((1))";
+        let range = FormatRange {
+            start_line: 2,
+            start_column: 1,
+            end_line: 3,
+            end_column: 1,
+        };
+        let request = |depth| {
+            format_with_context(
+                src,
+                &options,
+                Some(&catalog),
+                Some(range),
+                ParseLimits {
+                    nesting_depth: Some(depth),
+                    diagnostics: Some(1),
+                    input_bytes: Some(src.len()),
+                },
+            )
+        };
+        let result = request(2);
+        assert!(result.formatted);
+        assert_eq!(result.text, "get-item -path x\nGet-Item -Path y\n((1))");
+        let skipped = request(1);
+        assert!(!skipped.formatted && skipped.diagnostics_truncated);
+        assert_eq!(skipped.text, src);
+        assert_eq!(skipped.diagnostics[0].code, DiagnosticCode::NestingTooDeep);
     }
 
     #[test]

@@ -5,12 +5,11 @@
 //! where statements begin and end. This pass computes exactly that, in one
 //! linear walk, without ever re-lexing.
 
+use crate::ParseLimits;
 use crate::diag::Diagnostic;
 use crate::diag::DiagnosticCode;
 use crate::diag::Severity;
-use crate::lexer::tokenize;
-use crate::span::LineIndex;
-use crate::span::Span;
+use crate::lexer::ScanContext;
 use crate::token::Keyword;
 use crate::token::Token;
 use crate::token::TokenKind;
@@ -57,11 +56,8 @@ pub struct Statement {
 
 /// A node in the shallow structure tree.
 ///
-/// Parsing, [`Clone`], and [`Drop`] are all iterative and safe at any
-/// nesting depth (the tree can legitimately be tens of thousands of levels
-/// deep — see [`MAX_DEPTH`]). The derived `Debug` and `PartialEq` still
-/// recurse per level; they exist for tests over shallow trees.
-#[derive(Debug, PartialEq, Eq)]
+/// Parsing, cloning, comparison, debug formatting and destruction use
+/// explicit worklists, so nesting does not grow the call stack.
 #[non_exhaustive]
 pub struct Node {
     pub kind: NodeKind,
@@ -73,6 +69,53 @@ pub struct Node {
     pub children: Vec<Node>,
     /// Statements directly inside this node (not inside children).
     pub statements: Vec<Statement>,
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        let mut pending = vec![(self, other)];
+        while let Some((a, b)) = pending.pop() {
+            if a.kind != b.kind
+                || a.open != b.open
+                || a.close != b.close
+                || a.statements != b.statements
+                || a.children.len() != b.children.len()
+            {
+                return false;
+            }
+            pending.extend(a.children.iter().zip(&b.children));
+        }
+        true
+    }
+}
+impl Eq for Node {}
+
+impl core::fmt::Debug for Node {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Keep the compact nested representation even under {:#?}: adding
+        // indentation per level would make a deep tree's output quadratic.
+        let mut stack = vec![(self, 0)];
+        while let Some((node, next)) = stack.last_mut() {
+            if *next == 0 {
+                write!(
+                    f,
+                    "Node {{ kind: {:?}, open: {:?}, close: {:?}, children: [",
+                    node.kind, node.open, node.close
+                )?;
+            }
+            if let Some(child) = node.children.get(*next) {
+                if *next > 0 {
+                    f.write_str(", ")?;
+                }
+                *next += 1;
+                stack.push((child, 0));
+            } else {
+                write!(f, "], statements: {:?} }}", node.statements)?;
+                stack.pop();
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The derived drop glue frees `children` recursively — one call-stack
@@ -142,12 +185,14 @@ pub enum NodeKind {
 pub struct ParseResult {
     pub tokens: Vec<Token>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The diagnostic budget suppressed at least one message.
+    pub diagnostics_truncated: bool,
     /// For each token index: the index of its matching delimiter, if the
     /// token is a matched open/close delimiter.
     pub matches: Vec<Option<u32>>,
     pub root: Node,
-    /// True when the input had unbalanced delimiters or unterminated
-    /// protected spans; formatting policy treats this as "preserve input".
+    /// True on malformed input or if scanning stopped at a host limit.
+    /// Always preserve incomplete input, even without visible diagnostics.
     pub is_incomplete: bool,
 }
 
@@ -163,8 +208,29 @@ impl ParseResult {
 /// Run the scanner and structural analysis in one call.
 #[must_use]
 pub fn parse(source: &str) -> ParseResult {
-    let lex = tokenize(source);
-    build(source, lex.tokens, lex.diagnostics)
+    parse_with_limits(source, ParseLimits::default())
+}
+
+/// Analyze under optional host budgets. Scanning and structural analysis
+/// share one diagnostic allowance. Lexical diagnostics come first, then
+/// unclosed delimiters from innermost to outermost.
+#[must_use]
+pub fn parse_with_limits(source: &str, limits: ParseLimits) -> ParseResult {
+    let (tokens, mut context) = crate::lexer::scan(source, limits);
+    let mut builder = Builder {
+        tokens: &tokens,
+        context: &mut context,
+        matches: vec![None; tokens.len()],
+    };
+    let root = builder.build_tree();
+    ParseResult {
+        matches: builder.matches,
+        diagnostics: context.diagnostics,
+        diagnostics_truncated: context.state.truncated,
+        tokens,
+        root,
+        is_incomplete: context.state.incomplete,
+    }
 }
 
 fn closes(open: TokenKind, close: TokenKind) -> bool {
@@ -175,7 +241,11 @@ fn closes(open: TokenKind, close: TokenKind) -> bool {
                 TokenKind::LParen | TokenKind::AtParen | TokenKind::DollarParen,
                 TokenKind::RParen
             )
-            | (TokenKind::LBracket, TokenKind::RBracket)
+            | (
+                TokenKind::LBracket
+                    | TokenKind::Operator(crate::OperatorKind::NullConditionalIndex),
+                TokenKind::RBracket
+            )
     )
 }
 
@@ -188,34 +258,12 @@ fn block_kind(open: TokenKind) -> BlockKind {
         TokenKind::LParen => BlockKind::Paren,
         TokenKind::AtParen => BlockKind::ArrayExpression,
         TokenKind::DollarParen => BlockKind::SubExpression,
-        TokenKind::LBracket => BlockKind::Bracket,
+        TokenKind::LBracket | TokenKind::Operator(crate::OperatorKind::NullConditionalIndex) => {
+            BlockKind::Bracket
+        }
         _ => BlockKind::ScriptBlock,
     }
 }
-
-/// Maximum delimiter nesting the structural parser will descend into.
-///
-/// Depth is a heap question: each level is one [`Frame`] on an explicit
-/// worklist (roughly a hundred bytes), so the bound no longer protects the
-/// call stack. It survives as an allocation sanity cap — past it, opening
-/// delimiters are consumed as ordinary tokens and the parse is declined
-/// (`NestingTooDeep`, input preserved byte-for-byte), the same contract as
-/// always.
-///
-/// 131 072 is 4× the 32 000-level guarantee pinned by the deep-nesting
-/// tests — which itself out-tolerates PowerShell's own parser
-/// (`ScriptTooComplicated` lands between 10k and 20k levels on pwsh 7.5.2)
-/// — while capping frame memory for hostile input around a dozen MiB.
-const MAX_DEPTH: usize = 131_072;
-
-/// Cap on `UnbalancedOpenDelimiter` diagnostics per parse.
-///
-/// Diagnosing every unclosed open was fine under the old depth bound, but
-/// at worklist depths it is six figures of noise nobody can act on — and
-/// quadratic work, since each diagnostic's position scans its line. The
-/// outermost few are the actionable ones: a human fixes the first unclosed
-/// brace and reparses. `is_incomplete` covers the rest either way.
-const MAX_UNCLOSED_DIAGNOSTICS: usize = 32;
 
 /// One in-progress node plus the statement accumulator live inside it.
 /// Nesting pushes a `Frame`; a matching close pops it — the parse itself
@@ -239,8 +287,20 @@ impl Frame {
         }
     }
 
+    // A deeply nested expression typically has a single child and
+    // statement at each level. Avoid Vec's spare slots for those chains.
+    fn attach(&mut self, node: Node) {
+        if self.node.children.is_empty() {
+            self.node.children.reserve_exact(1);
+        }
+        self.node.children.push(node);
+    }
+
     fn flush_stmt(&mut self) {
         if let Some(first) = self.stmt_first.take() {
+            if self.node.statements.is_empty() {
+                self.node.statements.reserve_exact(1);
+            }
             self.node.statements.push(Statement {
                 first,
                 last: self.stmt_last,
@@ -250,30 +310,13 @@ impl Frame {
     }
 }
 
-struct Builder<'a> {
-    source: &'a str,
+struct Builder<'a, 'src> {
     tokens: &'a [Token],
-    diagnostics: Vec<Diagnostic>,
+    context: &'a mut ScanContext<'src>,
     matches: Vec<Option<u32>>,
-    incomplete: bool,
-    line_index: Option<LineIndex>,
 }
 
-impl<'a> Builder<'a> {
-    fn diag(&mut self, code: DiagnosticCode, message: &str, span: Span) {
-        let idx = self
-            .line_index
-            .get_or_insert_with(|| LineIndex::new(self.source));
-        let position = idx.position(self.source, span.start);
-        self.diagnostics.push(Diagnostic::new(
-            code,
-            Severity::Error,
-            message,
-            span,
-            position,
-        ));
-    }
-
+impl Builder<'_, '_> {
     /// Attach a finished child whose delimiter was matched: record the
     /// match pair and fold the child into the parent's statement
     /// accumulator as one significant unit ending at the close token.
@@ -285,15 +328,17 @@ impl<'a> Builder<'a> {
             parent.stmt_first = Some(open_idx);
         }
         parent.prev_significant = Some(self.tokens[close_idx as usize].kind);
-        parent.node.children.push(done);
+        parent.attach(done);
     }
 
     /// Attach a child that ran to end of input without its close.
-    fn attach_unclosed(&mut self, parent: &mut Frame, done: Node, open_idx: u32, diagnose: bool) {
-        self.incomplete = true;
-        if diagnose {
-            self.diag(
+    fn attach_unclosed(&mut self, parent: &mut Frame, done: Node, open_idx: u32) {
+        // An opaque tail might contain a matching close. Report only
+        // genuine unclosed delimiters when we reached the actual EOF.
+        if !self.context.state.stopped {
+            self.context.report(
                 DiagnosticCode::UnbalancedOpenDelimiter,
+                Severity::Error,
                 "delimiter is never closed",
                 self.tokens[open_idx as usize].span,
             );
@@ -304,7 +349,7 @@ impl<'a> Builder<'a> {
             parent.stmt_first = Some(open_idx);
         }
         parent.prev_significant = Some(self.tokens[last as usize].kind);
-        parent.node.children.push(done);
+        parent.attach(done);
     }
 
     /// Build the structure tree in one linear pass over the tokens, with an
@@ -326,7 +371,6 @@ impl<'a> Builder<'a> {
             let i = pos;
             let tok = self.tokens[i];
             let kind = tok.kind;
-            let depth = stack.len() - 1;
             let top = stack.last_mut().expect("the root frame is never popped");
 
             if kind.is_trivia() {
@@ -360,27 +404,6 @@ impl<'a> Builder<'a> {
             }
 
             if kind.is_open_delimiter() {
-                if depth >= MAX_DEPTH {
-                    // Past the sanity cap. Consume the delimiter as an
-                    // ordinary token so the scan still advances and stays
-                    // lossless, and mark the parse incomplete — the formatter
-                    // preserves incomplete input byte-for-byte.
-                    if !self.incomplete {
-                        self.diag(
-                            DiagnosticCode::NestingTooDeep,
-                            "delimiters nested too deeply to analyze; formatting skipped",
-                            tok.span,
-                        );
-                    }
-                    self.incomplete = true;
-                    if top.stmt_first.is_none() {
-                        top.stmt_first = Some(i as u32);
-                    }
-                    top.stmt_last = i as u32;
-                    pos += 1;
-                    top.prev_significant = Some(kind);
-                    continue;
-                }
                 pos += 1;
                 stack.push(Frame::new(Node {
                     kind: NodeKind::Delimited(block_kind(kind)),
@@ -414,7 +437,7 @@ impl<'a> Builder<'a> {
                 }
                 // Unbalanced close: recorded by the lexer already; treat it
                 // as an ordinary token so downstream stays lossless.
-                self.incomplete = true;
+                self.context.state.incomplete = true;
                 if top.stmt_first.is_none() {
                     top.stmt_first = Some(i as u32);
                 }
@@ -454,37 +477,13 @@ impl<'a> Builder<'a> {
         while stack.len() > 1 {
             let mut done = stack.pop().expect("the root frame is never popped");
             done.flush_stmt();
-            // The popped frame lived at depth `stack.len()`; only the
-            // outermost few unclosed opens get individual diagnostics.
-            let diagnose = stack.len() <= MAX_UNCLOSED_DIAGNOSTICS;
             let parent = stack.last_mut().expect("a Delimited frame has a parent");
             let open_idx = done.node.open.unwrap_or(0);
-            self.attach_unclosed(parent, done.node, open_idx, diagnose);
+            self.attach_unclosed(parent, done.node, open_idx);
         }
         let mut root = stack.pop().expect("the root frame is never popped");
         root.flush_stmt();
         root.node
-    }
-}
-
-fn build(source: &str, tokens: Vec<Token>, diagnostics: Vec<Diagnostic>) -> ParseResult {
-    let had_lex_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    let mut builder = Builder {
-        source,
-        tokens: &tokens,
-        diagnostics,
-        matches: vec![None; tokens.len()],
-        incomplete: had_lex_errors,
-        line_index: None,
-    };
-    let root = builder.build_tree();
-    let incomplete = builder.incomplete;
-    ParseResult {
-        matches: builder.matches,
-        diagnostics: builder.diagnostics,
-        tokens,
-        root,
-        is_incomplete: incomplete,
     }
 }
 
@@ -592,83 +591,5 @@ mod tests {
             r.root.statements[0].kind,
             StatementKind::KeywordConstruct(Keyword::If)
         ));
-    }
-
-    #[test]
-    fn nesting_within_the_limit_still_parses() {
-        let depth = MAX_DEPTH - 1;
-        let src = format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
-        let r = parse(&src);
-        assert!(!r.is_incomplete, "depth {depth} should parse normally");
-    }
-
-    /// Nesting past the sanity cap must degrade to an incomplete parse —
-    /// never a crash — and stay lossless.
-    #[test]
-    fn nesting_past_the_limit_is_reported_not_fatal() {
-        for depth in [MAX_DEPTH + 1, 500_000] {
-            for src in [
-                format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
-                "{".repeat(depth),
-                format!("{}1{}", "@(".repeat(depth), ")".repeat(depth)),
-            ] {
-                let r = parse(&src);
-                assert!(r.is_incomplete, "depth {depth} should be incomplete");
-                let spans: usize = r.tokens.iter().map(|t| t.span.end - t.span.start).sum();
-                assert_eq!(spans, src.len(), "scan stayed lossless at depth {depth}");
-            }
-        }
-    }
-
-    /// The point of the worklist parser: 32k levels — past PowerShell's own
-    /// `ScriptTooComplicated` ceiling — parse, match, clone, and drop on a
-    /// 1 MiB stack. A spawned thread makes the stack size explicit instead
-    /// of inheriting whatever the test runner happens to provide.
-    #[test]
-    fn deep_nesting_on_a_one_mib_stack() {
-        std::thread::Builder::new()
-            .stack_size(1 << 20)
-            .spawn(|| {
-                let depth = 32_768;
-                let src = format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
-                let r = parse(&src);
-                assert!(!r.is_incomplete, "32k levels are within tolerance");
-                let spans: usize = r.tokens.iter().map(|t| t.span.end - t.span.start).sum();
-                assert_eq!(spans, src.len(), "lossless at 32k levels");
-                // Outermost pair is matched end-to-end (one token per byte).
-                assert_eq!(r.matches[0], Some((src.len() - 1) as u32));
-                let deep_clone = r.root.clone();
-                drop(deep_clone);
-                drop(r);
-            })
-            .expect("spawn thread")
-            .join()
-            .expect("32k-deep parse must not overflow a 1 MiB stack");
-    }
-
-    /// Unbalanced input at the same depth: every unclosed open is
-    /// diagnosed, and tearing down the deep unclosed tree is just as
-    /// stack-safe as the balanced case.
-    #[test]
-    fn deep_unbalanced_nesting_on_a_one_mib_stack() {
-        std::thread::Builder::new()
-            .stack_size(1 << 20)
-            .spawn(|| {
-                let depth = 32_768;
-                let src = format!("{}1", "(".repeat(depth));
-                let r = parse(&src);
-                assert!(r.is_incomplete);
-                assert!(
-                    r.diagnostics
-                        .iter()
-                        .any(|d| d.code == DiagnosticCode::UnbalancedOpenDelimiter)
-                );
-                let spans: usize = r.tokens.iter().map(|t| t.span.end - t.span.start).sum();
-                assert_eq!(spans, src.len(), "lossless at 32k unbalanced levels");
-                drop(r);
-            })
-            .expect("spawn thread")
-            .join()
-            .expect("32k-deep unbalanced parse must not overflow a 1 MiB stack");
     }
 }

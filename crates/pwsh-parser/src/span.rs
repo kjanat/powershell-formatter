@@ -77,11 +77,19 @@ pub struct Position {
     pub column: u32,
 }
 
-/// Precomputed line-start table for O(log n) offset → line/column mapping.
+// A position lookup only counts UTF-16 units within one short block,
+// including when many diagnostics share a single, very long source line.
+const BLOCK: usize = 128;
+
+/// Precomputed line starts and sparse UTF-16 positions. Construction is
+/// linear in source bytes. Looking up a position takes bounded work.
 #[derive(Debug, Clone)]
 pub struct LineIndex {
     /// Byte offset of the first byte of each line. Always starts with 0.
     line_starts: Vec<usize>,
+    /// Zero-based line and UTF-16 column at each BLOCK-byte boundary,
+    /// rounded down to the start of a UTF-8 scalar.
+    checkpoints: Vec<(usize, usize)>,
 }
 
 impl LineIndex {
@@ -91,26 +99,25 @@ impl LineIndex {
     pub fn new(source: &str) -> Self {
         let bytes = source.as_bytes();
         let mut line_starts = vec![0];
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\n' => {
-                    line_starts.push(i + 1);
-                    i += 1;
-                }
-                b'\r' => {
-                    if bytes.get(i + 1) == Some(&b'\n') {
-                        line_starts.push(i + 2);
-                        i += 2;
-                    } else {
-                        line_starts.push(i + 1);
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
+        let mut checkpoints = Vec::with_capacity(source.len() / BLOCK + 1);
+        let mut column = 0;
+        let mut next = 0;
+        for (i, c) in source.char_indices() {
+            if i + c.len_utf8() > next {
+                checkpoints.push((line_starts.len() - 1, column));
+                next += BLOCK;
+            }
+            if c == '\n' || (c == '\r' && bytes.get(i + 1) != Some(&b'\n')) {
+                line_starts.push(i + 1);
+                column = 0;
+            } else {
+                column += c.len_utf16();
             }
         }
-        Self { line_starts }
+        Self {
+            line_starts,
+            checkpoints,
+        }
     }
 
     /// Number of lines (at least 1, even for empty input).
@@ -142,9 +149,20 @@ impl LineIndex {
     #[must_use]
     pub fn position(&self, source: &str, offset: usize) -> Position {
         let offset = offset.min(source.len());
-        let line = self.line_of(offset);
-        let start = self.line_starts[line];
-        let column: usize = source[start..offset].chars().map(char::len_utf16).sum();
+        let block = offset.saturating_sub(1) / BLOCK;
+        let (mut line, mut column) = self.checkpoints.get(block).copied().unwrap_or_default();
+        let mut start = source.floor_char_boundary(block * BLOCK);
+        while let Some(&next) = self.line_starts.get(line + 1)
+            && next <= offset
+        {
+            start = next;
+            line += 1;
+            column = 0;
+        }
+        column += source[start..offset]
+            .chars()
+            .map(char::len_utf16)
+            .sum::<usize>();
         Position {
             line: u32::try_from(line + 1).unwrap_or(u32::MAX),
             column: u32::try_from(column + 1).unwrap_or(u32::MAX),
@@ -170,8 +188,21 @@ impl LineIndex {
             .copied()
             .unwrap_or(source.len());
         let mut remaining = position.column.saturating_sub(1) as usize;
+        let block = self
+            .checkpoints
+            .partition_point(|&p| p <= (line, remaining));
         let mut offset = start;
-        for ch in source[start..end].chars() {
+        if let Some(i) = block.checked_sub(1)
+            && self.checkpoints[i].0 == line
+        {
+            remaining -= self.checkpoints[i].1;
+            offset = source.floor_char_boundary(i * BLOCK);
+            // A checkpoint can land between the halves of CRLF.
+            if offset > start && source.as_bytes()[offset - 1] == b'\r' {
+                return offset - 1;
+            }
+        }
+        for ch in source[offset..end].chars() {
             if remaining == 0 || ch == '\n' || ch == '\r' {
                 break;
             }

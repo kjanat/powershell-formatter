@@ -10,33 +10,77 @@
 //! (see `docs/oracles.md`) and is differential-tested against `pwsh` itself
 //! in `tests/powershell-oracle`; when in doubt, PowerShell wins.
 
+mod context;
 mod cursor;
+mod subexpression;
+use crate::ParseLimits;
 use crate::diag::Diagnostic;
 use crate::diag::DiagnosticCode;
 use crate::diag::Severity;
 use crate::operator::dash_word;
 use crate::operator::is_dash;
-use crate::span::LineIndex;
 use crate::span::Span;
 use crate::token::Keyword;
 use crate::token::OperatorKind;
 use crate::token::Token;
 use crate::token::TokenFlags;
 use crate::token::TokenKind;
+pub(crate) use context::ScanContext;
 pub use cursor::Cursor;
 use cursor::Undo;
+pub use subexpression::Subexpression;
+use subexpression::Subexpressions;
+pub use subexpression::quote_deletions;
 
 /// Result of scanning: the lossless token stream plus lexical diagnostics.
 #[derive(Debug, Clone)]
 pub struct LexOutput {
     pub tokens: Vec<Token>,
     pub diagnostics: Vec<Diagnostic>,
+    /// An error was encountered, even if its diagnostic was suppressed.
+    pub is_incomplete: bool,
+    /// The diagnostic budget suppressed at least one message.
+    pub diagnostics_truncated: bool,
 }
 
 /// Scan PowerShell source into a lossless, formatter-oriented token stream.
 #[must_use]
 pub fn tokenize(source: &str) -> LexOutput {
-    Lexer::<false>::new(source, 0).run()
+    tokenize_with_limits(source, ParseLimits::default())
+}
+
+/// Scan under optional host budgets. See [ParseLimits] for the lossless
+/// representation of over-budget source.
+#[must_use]
+pub fn tokenize_with_limits(source: &str, limits: ParseLimits) -> LexOutput {
+    let (tokens, context) = scan(source, limits);
+    LexOutput::new(tokens, context)
+}
+
+impl LexOutput {
+    fn new(tokens: Vec<Token>, context: ScanContext<'_>) -> Self {
+        Self {
+            tokens,
+            diagnostics: context.diagnostics,
+            is_incomplete: context.state.incomplete,
+            diagnostics_truncated: context.state.truncated,
+        }
+    }
+}
+
+pub(super) fn scan(source: &str, limits: ParseLimits) -> (Vec<Token>, ScanContext<'_>) {
+    let context = ScanContext::new(source, limits.diagnostics);
+    let mut lexer = Lexer::<false>::new(source, 0, context, limits.nesting_depth);
+    if limits.input_bytes.is_some_and(|max| source.len() > max) {
+        lexer.stop(
+            DiagnosticCode::InputTooLarge,
+            "input exceeds the configured byte limit",
+            Span::new(0, source.len()),
+        );
+    } else if limits.nesting_depth.is_none() {
+        lexer.tokens.reserve(source.len() / 6 + 8);
+    }
+    lexer.run()
 }
 
 /// What the lexer expects next inside the current frame.
@@ -114,9 +158,9 @@ struct Lexer<'src, const REWINDABLE: bool> {
     bytes: &'src [u8],
     pos: usize,
     tokens: Vec<Token>,
-    diagnostics: Vec<Diagnostic>,
+    context: ScanContext<'src>,
     frames: Vec<Frame>,
-    line_index: Option<LineIndex>,
+    nesting_depth: Option<usize>,
     /// Set after a `class`/`enum` keyword: the next `{` opens a signature
     /// body (member declarations), not a statement block.
     pending_signature_body: bool,
@@ -190,19 +234,24 @@ fn ends_number_expression(c: char, ternary: bool) -> bool {
 }
 
 impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
-    fn new(src: &'src str, start: usize) -> Self {
+    fn new(
+        src: &'src str,
+        start: usize,
+        context: ScanContext<'src>,
+        nesting_depth: Option<usize>,
+    ) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
             pos: start,
-            tokens: Vec::with_capacity((src.len() - start) / 6 + 8),
-            diagnostics: Vec::new(),
+            tokens: Vec::new(),
+            context,
             frames: vec![Frame {
                 kind: FrameKind::Block,
                 mode: Mode::StatementStart,
                 base: Mode::StatementStart,
             }],
-            line_index: None,
+            nesting_depth,
             pending_signature_body: false,
             verbatim: false,
             tracking: false,
@@ -230,14 +279,24 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
         }
     }
 
-    fn run(mut self) -> LexOutput {
+    fn run(mut self) -> (Vec<Token>, ScanContext<'src>) {
         while self.pos < self.src.len() {
             self.step();
+            // The lossless scanner may emit several tokens per step
+            // (e.g. after `--%`). Keep the last representable structural
+            // slot for a single opaque tail if any index would wrap.
+            if !REWINDABLE && self.tokens.len() - 1 > u32::MAX as usize {
+                let start = self.tokens[u32::MAX as usize].span.start;
+                self.tokens.truncate(u32::MAX as usize);
+                self.stop(
+                    DiagnosticCode::InputTooLarge,
+                    "token index range exhausted",
+                    Span::new(start, self.src.len()),
+                );
+                break;
+            }
         }
-        LexOutput {
-            tokens: self.tokens,
-            diagnostics: self.diagnostics,
-        }
+        (self.tokens, self.context)
     }
 
     // ── small utilities ──────────────────────────────────────────────
@@ -280,6 +339,20 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
     }
 
     fn push_frame(&mut self, kind: FrameKind, mode: Mode) {
+        // The root frame is not a delimiter. Check before allocating a
+        // new frame so both the scanner and the tree honor the same limit.
+        if self
+            .nesting_depth
+            .is_some_and(|max| self.frames.len() > max)
+        {
+            let open = self.tokens.pop().expect("opener was just emitted");
+            self.stop(
+                DiagnosticCode::NestingTooDeep,
+                "delimiter nesting exceeds the configured limit",
+                open.span,
+            );
+            return;
+        }
         if REWINDABLE && self.tracking {
             self.undo.push(Undo::Push);
         }
@@ -317,12 +390,14 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
     }
 
     fn diag(&mut self, code: DiagnosticCode, severity: Severity, message: &str, span: Span) {
-        let index = self
-            .line_index
-            .get_or_insert_with(|| LineIndex::new(self.src));
-        let position = index.position(self.src, span.start);
-        self.diagnostics
-            .push(Diagnostic::new(code, severity, message, span, position));
+        self.context.report(code, severity, message, span);
+    }
+
+    fn stop(&mut self, code: DiagnosticCode, message: &str, span: Span) {
+        self.context.state.stopped = true;
+        self.diag(code, Severity::Error, message, span);
+        self.pos = self.src.len();
+        self.emit(TokenKind::Unknown, span.start, TokenFlags::empty());
     }
 
     /// Mode to adopt after consuming a complete expression operand.
@@ -876,6 +951,16 @@ impl<'src, const REWINDABLE: bool> Lexer<'src, REWINDABLE> {
     /// braces inside are not understood. Escaped double quotes do not affect
     /// the count. The cursor is just past the opening `$(`.
     fn skip_subexpression_parens(&mut self) {
+        if REWINDABLE {
+            let span = Span::new(self.pos - 2, self.src.len());
+            self.pos = self
+                .context
+                .subexpression(span)
+                .expect("just scanned $(")
+                .span
+                .end;
+            return;
+        }
         let mut depth: usize = 1;
         while depth > 0 {
             let Some(c) = self.peek() else { return };

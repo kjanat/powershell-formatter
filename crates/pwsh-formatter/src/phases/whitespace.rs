@@ -25,7 +25,7 @@ fn plain_gap(engine: &Engine<'_>, pos: usize) -> bool {
 
 fn set_single_space(engine: &mut Engine<'_>, pos: usize) {
     if gap_width(engine, pos) != 1 || !matches!(engine.gaps[pos].line, LineState::AsIs) {
-        engine.gaps[pos].line = LineState::Join { spaces: 1 };
+        engine.set_line(pos, LineState::Join { spaces: 1 });
     }
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
                 // comments or continuations.
                 if engine.gaps[pos].breaks_line() {
                     if !engine.gaps[pos].has_comment && !engine.gaps[pos].has_continuation {
-                        engine.gaps[pos].line = LineState::Join { spaces: 1 };
+                        engine.set_line(pos, LineState::Join { spaces: 1 });
                     }
                 } else if plain_gap(engine, pos) {
                     set_single_space(engine, pos);
@@ -177,7 +177,7 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
                 let w = gap_width(engine, pos);
                 if (w == 0 && opts.space_around_pipe) || (w > 1 && opts.collapse_space_around_pipe)
                 {
-                    engine.gaps[pos].line = LineState::Join { spaces: 1 };
+                    engine.set_line(pos, LineState::Join { spaces: 1 });
                 }
             }
             // After.
@@ -189,7 +189,7 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
                 let w = gap_width(engine, pos + 1);
                 if (w == 0 && opts.space_around_pipe) || (w > 1 && opts.collapse_space_around_pipe)
                 {
-                    engine.gaps[pos + 1].line = LineState::Join { spaces: 1 };
+                    engine.set_line(pos + 1, LineState::Join { spaces: 1 });
                 }
             }
         }
@@ -211,7 +211,7 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
             && is_command_element(engine, pos)
             && is_command_element(engine, pos + 1)
         {
-            engine.gaps[pos + 1].line = LineState::Join { spaces: 1 };
+            engine.set_line(pos + 1, LineState::Join { spaces: 1 });
         }
     }
 }

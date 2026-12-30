@@ -47,22 +47,22 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
         *slot = line;
     }
 
+    // A delimiter frame ends each pipeline before the next one begins.
+    // The resulting intervals are either nested or disjoint, so the first
+    // and last active entries are the outermost and innermost pipelines.
     let mut pipelines = find_pipelines(engine);
-    // Sort by end so inner pipelines are restored before outer ones.
-    pipelines.sort_by_key(|p| (p.end, p.end - p.start));
-    // O(1) end-position lookup: scanning every pipeline per token would be
-    // quadratic on pipeline-heavy files.
-    let mut ends_at: std::collections::HashMap<usize, Vec<usize>> =
-        std::collections::HashMap::new();
-    for (i, p) in pipelines.iter().enumerate() {
-        ends_at.entry(p.end).or_default().push(i);
-    }
+    pipelines.sort_unstable_by_key(|p| p.start);
+    let mut starts = pipelines.into_iter().peekable();
+    let mut active = Vec::new();
 
     let mut level: u32 = 0;
     // For each tracked opener: whether it skipped its increment.
     let mut skip_stack: Vec<bool> = Vec::new();
 
     for pos in 0..len {
+        if let Some(pipeline) = starts.next_if(|p| p.start == pos) {
+            active.push(pipeline);
+        }
         let kind = engine.kind(pos);
         let line_start = pos == 0 || engine.gaps[pos].breaks_line();
         let continuation_start = engine.gaps[pos].has_continuation;
@@ -109,8 +109,8 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
                         PipelineIndentation::IncreaseIndentationForFirstPipeline => {
                             // Only when the element before this pipe ends on
                             // the pipeline's first line.
-                            innermost_pipeline(&pipelines, pos).is_some_and(|pi| {
-                                pos > 0 && line_of[pos - 1] == line_of[pipelines[pi].start]
+                            active.last().is_some_and(|pipeline| {
+                                pos > 0 && line_of[pos - 1] == line_of[pipeline.start]
                             })
                         }
                         _ => false,
@@ -121,8 +121,8 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
                         // the end of the *outermost* pipeline: increments
                         // from pipelines nested inside another pipeline's
                         // script blocks accumulate outward.
-                        if let Some(pi) = outermost_pipeline(&pipelines, pos) {
-                            pipelines[pi].increments += 1;
+                        if let Some(pipeline) = active.first_mut() {
+                            pipeline.increments += 1;
                         }
                     }
                 }
@@ -144,14 +144,8 @@ pub(crate) fn apply(engine: &mut Engine<'_>) {
             }
         }
 
-        // Restore levels at pipeline ends.
-        if style != PipelineIndentation::None
-            && let Some(indices) = ends_at.get(&pos)
-        {
-            for &i in indices {
-                level = level.saturating_sub(pipelines[i].increments);
-                pipelines[i].increments = 0;
-            }
+        while let Some(pipeline) = active.pop_if(|p| p.end == pos) {
+            level = level.saturating_sub(pipeline.increments);
         }
     }
 
@@ -174,28 +168,8 @@ fn normalize_after_leading_pipe(engine: &mut Engine<'_>, pipe_pos: usize) {
         && !engine.gaps[pipe_pos + 1].has_comment
         && !engine.gaps[pipe_pos + 1].has_continuation
     {
-        engine.gaps[pipe_pos + 1].line = LineState::Join { spaces: 1 };
+        engine.set_line(pipe_pos + 1, LineState::Join { spaces: 1 });
     }
-}
-
-fn innermost_pipeline(pipelines: &[Pipeline], pos: usize) -> Option<usize> {
-    pipelines
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.start <= pos && pos <= p.end)
-        .min_by_key(|(_, p)| p.end - p.start)
-        .map(|(i, _)| i)
-}
-
-/// The largest pipeline containing `pos` (the one whose end restores the
-/// indentation).
-fn outermost_pipeline(pipelines: &[Pipeline], pos: usize) -> Option<usize> {
-    pipelines
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.start <= pos && pos <= p.end)
-        .max_by_key(|(_, p)| p.end - p.start)
-        .map(|(i, _)| i)
 }
 
 /// Detect pipelines (≥ 2 elements) per nesting frame.

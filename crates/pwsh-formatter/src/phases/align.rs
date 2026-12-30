@@ -72,6 +72,14 @@ fn is_enum_body(engine: &Engine<'_>, open: usize) -> bool {
     false
 }
 
+// A nested pair cannot contribute sites to this group. Visit its
+// closing token next because a line break there can end the entry.
+fn next_in_group(engine: &Engine<'_>, pos: usize) -> usize {
+    engine.sig_match[pos]
+        .filter(|&close| close > pos)
+        .unwrap_or(pos + 1)
+}
+
 fn hashtable_sites(engine: &Engine<'_>, open: usize, close: usize) -> Vec<Site> {
     let mut sites = Vec::new();
     let mut p = open + 1;
@@ -112,13 +120,18 @@ fn hashtable_sites(engine: &Engine<'_>, open: usize, close: usize) -> Vec<Site> 
                     {
                         break;
                     }
-                    r += 1;
+                    r = next_in_group(engine, r);
                 }
                 p = r;
                 continue;
             }
+            // No assignment in this run. Do not retry every suffix
+            // of a long unfinished key while the user is typing.
+            if q > p {
+                p = q - 1;
+            }
         }
-        p += 1;
+        p = next_in_group(engine, p);
     }
     sites
 }
@@ -152,7 +165,7 @@ fn enum_sites(engine: &Engine<'_>, open: usize, close: usize) -> Vec<Site> {
                 });
             }
         }
-        p += 1;
+        p = next_in_group(engine, p);
     }
     sites
 }
@@ -183,17 +196,17 @@ fn align_group(engine: &mut Engine<'_>, cols: &Columns, sites: Vec<Site>) -> boo
         .max()
         .unwrap_or(0)
         + 1;
-    let updates: Vec<(usize, u16)> = kept
+    let updates: Vec<(usize, usize)> = kept
         .iter()
         .filter_map(|s| {
             let eq = s.eq?;
             let spaces = target.saturating_sub(cols.end_col[s.lhs_end]);
-            Some((eq, u16::try_from(spaces).unwrap_or(u16::MAX)))
+            Some((eq, spaces))
         })
         .collect();
     let mut changed = false;
     for (eq, spaces) in updates {
-        let want = usize::from(spaces.max(1));
+        let want = spaces.max(1);
         if matches!(engine.gaps[eq].line, LineState::AsIs) && engine.gaps[eq].orig_newline {
             // Should not happen (sites require same-line), defensive.
             continue;
@@ -203,7 +216,7 @@ fn align_group(engine: &mut Engine<'_>, cols: &Columns, sites: Vec<Site>) -> boo
         // (a lone tab before `=` survives alignment). Compare widths and
         // leave matching gaps untouched instead of stamping spaces.
         let current = match engine.gaps[eq].exact_spaces {
-            Some(e) => usize::from(e),
+            Some(e) => e,
             None => match engine.gaps[eq].line {
                 LineState::Join { spaces } => usize::from(spaces),
                 _ => engine.parse.tokens[engine.gaps[eq].trivia.clone()]
@@ -238,7 +251,7 @@ fn column_map(engine: &Engine<'_>) -> Columns {
         let gap = &engine.gaps[pos];
         match &gap.line {
             LineState::Join { spaces } => {
-                col += gap.exact_spaces.map_or(*spaces as usize, |e| e as usize);
+                col += gap.exact_spaces.unwrap_or(*spaces as usize);
                 if gap.has_comment {
                     // Approximate: comments re-emitted inline.
                     col += engine.parse.tokens[gap.trivia.clone()]
@@ -249,15 +262,12 @@ fn column_map(engine: &Engine<'_>) -> Columns {
                 }
             }
             LineState::AsIs if !gap.orig_newline && !gap.has_continuation => {
-                col += gap.exact_spaces.map_or_else(
-                    || {
-                        engine.parse.tokens[gap.trivia.clone()]
-                            .iter()
-                            .map(|t| t.text(engine.src).chars().count())
-                            .sum::<usize>()
-                    },
-                    |e| e as usize,
-                );
+                col += gap.exact_spaces.unwrap_or_else(|| {
+                    engine.parse.tokens[gap.trivia.clone()]
+                        .iter()
+                        .map(|t| t.text(engine.src).chars().count())
+                        .sum::<usize>()
+                });
             }
             _ => {
                 // Line break: new line starts at the decided indent (or the

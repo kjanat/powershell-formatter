@@ -106,14 +106,15 @@ Documented differences from `Invoke-Formatter`, all deliberate:
    left-hand side by the comment text; we leave such entries unaligned
    (their width still shapes the group). This avoids reordering comment and
    alignment padding.
-7. **Nesting depth.** PowerShell's own parser refuses scripts nested
-   deeper than roughly 10k–20k levels (`ScriptTooComplicated`); we parse
-   and format at least 32 000 levels on a 1 MiB stack — depth costs heap,
-   not call stack — with a 131 072-level sanity cap that declines the
-   usual way (input preserved, diagnostic emitted). Beyond pwsh's ceiling
-   there is no oracle to compare against, so those inputs are covered by
-   our own invariant tests — losslessness, idempotence, preservation —
-   rather than parity fixtures.
+7. **Nesting depth.** PowerShell's parser reports `ScriptTooComplicated`
+   for sufficiently deep input. The structural parser and formatter use
+   heap worklists and have no default nesting or diagnostic cap. Tests
+   cover 200 000 nested parentheses and deeply nested script blocks and
+   hashtables on a 1 MiB stack. Hosts can use
+   `pwsh_formatter::format_with_limits` to set byte, delimiter depth and
+   diagnostic budgets. If a byte or depth limit stops scanning, the formatter
+   preserves the input. Suppressing diagnostics never enables formatting
+   of incomplete input.
 
 ## Command and parameter casing
 

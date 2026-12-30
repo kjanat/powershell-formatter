@@ -17,8 +17,9 @@ pub enum DiagnosticCode {
     UnbalancedCloseDelimiter,
     /// An opening delimiter was never closed.
     UnbalancedOpenDelimiter,
-    /// Delimiters nested deeper than the structural parser will descend.
-    /// PowerShell itself rejects such input as `ScriptTooComplicated`.
+    /// The input exceeds the host byte budget or the token index range.
+    InputTooLarge,
+    /// Delimiters nested deeper than the host's configured depth budget.
     NestingTooDeep,
     /// A byte sequence could not be classified.
     UnrecognizedToken,
@@ -41,6 +42,7 @@ impl DiagnosticCode {
             DiagnosticCode::UnterminatedVariable => "unterminated-variable",
             DiagnosticCode::UnbalancedCloseDelimiter => "unbalanced-close-delimiter",
             DiagnosticCode::UnbalancedOpenDelimiter => "unbalanced-open-delimiter",
+            DiagnosticCode::InputTooLarge => "input-too-large",
             DiagnosticCode::NestingTooDeep => "nesting-too-deep",
             DiagnosticCode::UnrecognizedToken => "unrecognized-token",
             DiagnosticCode::FormattingSkipped => "formatting-skipped",

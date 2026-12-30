@@ -338,6 +338,7 @@ impl TokenKind {
                 | TokenKind::AtParen
                 | TokenKind::DollarParen
                 | TokenKind::LBracket
+                | TokenKind::Operator(OperatorKind::NullConditionalIndex)
         )
     }
 
