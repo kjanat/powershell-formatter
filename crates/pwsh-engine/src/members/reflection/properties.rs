@@ -55,6 +55,11 @@ pub(in crate::members) fn property(
     span: Span,
 ) -> Result<Option<Value>, Error> {
     if let Value::Metadata(m) = receiver {
+        // A RuntimeTypeHandle retains its owner for identity. It does
+        // not expose MemberInfo or InterfaceMapping properties.
+        if m.type_name.as_ref() == "System.RuntimeTypeHandle" {
+            return Ok(None);
+        }
         let owner = m.owner.as_deref().unwrap_or("");
         let t = catalog::lookup(owner);
         let member = reflected_member(m);
@@ -407,13 +412,14 @@ pub(in crate::members) fn property(
             None,
             0,
         ),
-        Property::TypeHandle => metadata(
-            "System.RuntimeTypeHandle",
-            "System.RuntimeTypeHandle",
-            None,
-            Some(name),
-            0,
-        ),
+        Property::TypeHandle => Value::Metadata(Rc::new(Metadata {
+            type_name: "System.RuntimeTypeHandle".into(),
+            text: "System.RuntimeTypeHandle".into(),
+            owner: Some(name.into()),
+            closed_owner: closed_owner(receiver).cloned(),
+            name: None,
+            token: 0,
+        })),
         Property::MemberType => Value::from(if t.is_some_and(|t| !t.declaring.is_empty()) {
             MemberTypes::NESTED_TYPE
         } else {

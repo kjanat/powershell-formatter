@@ -593,7 +593,6 @@ pub(super) fn invoke(
         _ => return Err(Error::Unsupported(span)),
     };
     let name = encoded.as_ref();
-    let t = catalog::lookup(name);
     // Bind type-valued string arguments once, retaining a constructed
     // signature for interface, assignability and metadata comparisons.
     let converted;
@@ -816,13 +815,15 @@ pub(super) fn invoke(
             ty(generic(name))
         }
         (Op::GetGenericTypeDefinition, []) => {
-            let Some(def) = t.map(|t| t.definition).filter(|s| !s.is_empty()) else {
+            let Some(def) =
+                pwsh_runtime::TypeId::lookup(name).and_then(pwsh_runtime::TypeId::definition)
+            else {
                 return Err(call.error(
                     "InvalidOperationException",
                     "This operation is only valid on generic types.",
                 ));
             };
-            ty(def)
+            ty(def.name())
         }
         (Op::GetNullableUnderlyingType, [])
             if generic(name) == "System.Nullable`1" && element(name).is_none() =>
@@ -837,7 +838,8 @@ pub(super) fn invoke(
         (Op::MakeGenericType, _) => generics::invoke(
             frame,
             &call,
-            t.filter(|_| !matches!(receiver, Value::TypeSignature(_))),
+            pwsh_runtime::DefinitionId::lookup(name)
+                .filter(|_| !matches!(receiver, Value::TypeSignature(_))),
         )?,
         (Op::GetGenericParameterConstraints, []) if let Some(p) = method_parameter(name) => {
             let subst = Substitution::new(p.member.declaring);

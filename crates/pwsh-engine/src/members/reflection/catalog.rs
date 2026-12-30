@@ -152,7 +152,13 @@ impl Type {
     }
 }
 pub(super) fn by_id(id: TypeId) -> Option<&'static Type> {
-    TYPES.get(id.index())
+    TYPES.get(id.index()).or_else(|| {
+        id.as_definition()?;
+        EXTRA_DEFINITIONS
+            .binary_search_by_key(&id, |t| t.id)
+            .ok()
+            .map(|i| &EXTRA_DEFINITIONS[i])
+    })
 }
 
 pub(super) fn lookup(name: &str) -> Option<&'static Type> {
@@ -230,9 +236,9 @@ mod tests {
     }
 
     #[test]
-    fn typed_lookup_preserves_member_owners_and_excludes_metadata_only_dependencies() {
+    fn typed_lookup_preserves_member_owners_and_generic_definitions() {
         for &id in TypeId::ALL {
-            if id.index() >= TypeId::MEMBER_COUNT {
+            if id.index() >= TypeId::MEMBER_COUNT && !id.is_generic_definition() {
                 assert!(by_id(id).is_none());
                 assert!(lookup(id.name()).is_none());
                 continue;

@@ -1185,3 +1185,99 @@ fn arrays_expose_generic_interfaces_but_reject_their_interface_maps() {
         ]
     );
 }
+
+#[test]
+fn shared_contravariant_siblings_are_checked_once_per_ordered_pair() {
+    // All three contravariant slots repeat the same child. Without
+    // memoization the successful direction needs 3^40 comparisons.
+    let source=format!(r#"
+        $d=[Func[string,string,string,object]].GetGenericTypeDefinition()
+        $d.IsGenericTypeDefinition
+        $d.GetGenericArguments().Length -eq 4
+        $a=[string]
+        $b=[object]
+        {}
+        $a.IsAssignableTo($b)
+        $b.IsAssignableTo($a)
+        $b.IsAssignableFrom($a)
+        $a.TypeHandle.Equals($b.TypeHandle)
+        $b.TypeHandle.Equals($b.TypeHandle)
+    "#, "$next=$d.MakeGenericType($b,$b,$b,[object]);$b=$d.MakeGenericType($a,$a,$a,[object]);$a=$next;".repeat(40));
+    assert_eq!(
+        events(&source),
+        [true, true, true, false, true, false, true].map(boolean)
+    );
+}
+
+#[test]
+fn type_handles_retain_arguments_modifiers_and_calling_conventions() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $b=[Collections.Generic.IAlternateEqualityComparer[int,int]]
+        $a.TypeHandle.Equals($b.TypeHandle)
+        $a.TypeHandle.Equals($a.get_TypeHandle())
+        $a.MakeArrayType().TypeHandle.Equals($b.MakeArrayType().TypeHandle)
+        $a.TypeHandle.Equals($a.MakeArrayType().TypeHandle)
+        $p=[int].MakeFunctionPointerType(@(),$true)
+        $q=[int].MakeFunctionPointerType(@(),$false)
+        $p.TypeHandle.Equals($q.TypeHandle)
+        $p.TypeHandle.Equals([int].MakeFunctionPointerType(@(),$true).TypeHandle)
+        $p.TypeHandle.ToString()
+    "#
+        ),
+        [
+            boolean(false),
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            text("System.RuntimeTypeHandle")
+        ]
+    );
+}
+
+#[test]
+fn variance_stops_at_a_pointer_used_as_an_element() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Func[string,string,string,uri]]
+        $b=[Func[string,string,string,object]]
+        $x=$a.MakePointerType()
+        $y=$b.MakePointerType()
+        $x.IsAssignableTo($y)
+        $x.MakeArrayType().IsAssignableTo($y.MakeArrayType())
+        $x.MakePointerType().IsAssignableTo($y.MakePointerType())
+        $x.MakeByRefType().IsAssignableTo($y.MakeByRefType())
+        $a.MakeArrayType().MakePointerType().IsAssignableTo($b.MakeArrayType().MakePointerType())
+        $x.MakeArrayType().IsAssignableTo($x.MakeArrayType())
+        $x.MakeArrayType().IsAssignableTo($x.MakeArrayType(1))
+        $v=$a.MakeArrayType().MakePointerType()
+        $r=$a.MakeArrayType(1).MakePointerType()
+        $v.MakeArrayType().IsAssignableTo($r.MakeArrayType())
+        $v.MakeByRefType().IsAssignableTo($r.MakeByRefType())
+    "#
+        ),
+        [true, false, false, false, true, true, true, false, false].map(boolean)
+    )
+}
+
+#[test]
+fn type_handle_owners_are_private_to_the_handle() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Func[string,string,string,uri]].TypeHandle
+        $b=[int].TypeHandle
+        $null -eq $a.ReflectedType
+        $null -eq $a.TargetType
+        $null -eq $b.ReflectedType
+        $null -eq $b.TargetType
+    "#
+        ),
+        vec![boolean(true); 4]
+    );
+}

@@ -169,7 +169,7 @@ pub struct Metadata {
     pub text: Rc<str>,
     pub name: Option<Rc<str>>,
     pub owner: Option<Rc<str>>,
-    /// Closed owner of a shared interface mapping or mapped method. The catalogue key in
+    /// Closed owner of a type handle, interface mapping or mapped method. The catalogue key in
     /// `owner` identifies the definition for looking up method tokens.
     pub closed_owner: Option<TypeSignature>,
     pub token: i32,

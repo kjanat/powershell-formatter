@@ -6,6 +6,7 @@ use pwsh_runtime::DefinitionId;
 use pwsh_runtime::GenericArgument;
 use pwsh_runtime::GenericBinding;
 use pwsh_runtime::SignatureError;
+use pwsh_runtime::TypeId;
 use pwsh_runtime::TypeRef;
 use pwsh_runtime::TypeSignature;
 use pwsh_runtime::enums::GenericParameterAttributes as Attributes;
@@ -125,8 +126,8 @@ pub(super) fn shared(name: &str) -> Option<TypeRef> {
 // Substitute the actual values directly so shared children stay shared.
 fn inherited(s: &TypeSignature, template: &str) -> Option<TypeRef> {
     if s.modifiers().is_empty()
-        && let Some(d) = catalog::lookup(s.definition()?)
-        && let Some(i) = d.parameters.iter().position(|p| p.name == template)
+        && let Some(d) = s.definition_id()
+        && let Some(i) = d.parameters().iter().position(|p| p.name == template)
     {
         return s.parameter(i).cloned();
     }
@@ -138,10 +139,10 @@ fn inherited(s: &TypeSignature, template: &str) -> Option<TypeRef> {
             TypeModifiers::default(),
         );
     }
-    let def = catalog::lookup(s.definition()?)?;
+    let def = s.definition_id()?;
     let args = arguments(params)
         .map(|name| {
-            def.parameters
+            def.parameters()
                 .iter()
                 .position(|p| p.name == name)
                 .and_then(|i| s.parameter(i))
@@ -226,9 +227,18 @@ fn vector_element(ty: &TypeRef) -> Option<TypeRef> {
 }
 
 pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
+    // Every queued obligation must hold. The same ordered pair can recur
+    // through several variant slots. Normalize names before memoizing so
+    // conversion of an interned name to its graph cannot discharge a check.
+    let mut seen = std::collections::HashSet::new();
     let mut pending = vec![(source, target)];
     while let Some((source, target)) = pending.pop() {
         if source == target {
+            continue;
+        }
+        if let (TypeRef::Signature(a), TypeRef::Signature(b)) = (&source, &target)
+            && !seen.insert((a.clone(), b.clone()))
+        {
             continue;
         }
         match (&source, &target) {
@@ -271,19 +281,34 @@ pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> b
             (TypeRef::Signature(a), TypeRef::Signature(b))
                 if matching_modifiers(a.modifiers(), b.modifiers()) =>
             {
-                if a.without_modifiers() == b.without_modifiers() {
+                let same_base = a.without_modifiers() == b.without_modifiers();
+                // Only an outermost pointer allows variance. An interior
+                // pointer fixes its entire pointee, including array bounds.
+                if let Some((_, inner)) = a.modifiers().as_slice().split_last()
+                    && let Some(i) = inner.iter().rposition(|m| *m == TypeModifier::Pointer)
+                    && (!same_base || inner[..i] != b.modifiers().as_slice()[..i])
+                {
+                    return false;
+                }
+                if same_base {
                     continue;
                 }
                 // Matching array ranks do not permit boxing the innermost
                 // element to one of its implemented interfaces.
-                if !a.modifiers().is_empty() && a.definition().is_some_and(value_type) {
+                if !a.modifiers().is_empty()
+                    && a.definition_id().is_some_and(DefinitionId::is_value_type)
+                {
                     return false;
                 }
-                let Some(def) = a.definition().and_then(catalog::lookup) else {
+                let Some(def) = a.definition_id() else {
                     return false;
                 };
-                if a.definition() != b.definition() {
-                    let Some(interface) = parts(def.interfaces)
+                if Some(def) != b.definition_id() {
+                    let Some(interface) = def
+                        .type_id()
+                        .interfaces()
+                        .iter()
+                        .copied()
                         .find(|i| {
                             i.split_once('[')
                                 .is_some_and(|(family, _)| Some(family) == b.definition())
@@ -295,12 +320,10 @@ pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> b
                     pending.push((interface, TypeRef::Signature(b.without_modifiers())));
                     continue;
                 }
-                if a.parameters().len() != def.parameters.len()
-                    || b.parameters().len() != def.parameters.len()
-                {
+                if a.parameters().len() != def.arity() || b.parameters().len() != def.arity() {
                     return false;
                 }
-                for ((left, right), p) in a.parameters().zip(b.parameters()).zip(def.parameters) {
+                for ((left, right), p) in a.parameters().zip(b.parameters()).zip(def.parameters()) {
                     if left == right {
                         continue;
                     }
@@ -325,7 +348,7 @@ const ARITY: &str = "The number of generic arguments provided doesn't equal the 
 pub(super) fn invoke(
     frame: &Frame<'_>,
     call: &Call<'_>,
-    definition: Option<&Type>,
+    definition: Option<DefinitionId>,
 ) -> Result<Value, Error> {
     let args = call.args;
     if matches!(args, [Value::Null | Value::AutomationNull]) {
@@ -362,11 +385,11 @@ pub(super) fn invoke(
             children.push(arg);
         }
     }
-    let Some(def) = definition.filter(|t| t.name == t.definition) else {
+    let Some(def) = definition else {
         return Err(call.error("InvalidOperationException",format!("{} is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.", call.name)));
     };
     let count = null_count.map_or(values.len(), |n| n as usize);
-    if count != def.parameters.len() {
+    if count != def.arity() {
         return Err(call.error("ArgumentException", ARITY));
     }
     if null_count.is_some() || children.len() != count {
@@ -387,7 +410,7 @@ pub(super) fn invoke(
         }
     };
     let detail = if let Some(index) = invalid.constraint {
-        let names = parts(def.arguments).collect::<Vec<_>>().join(",");
+        let names = def.type_id().arguments().join(",");
         let kind = if matches!(&invalid.ty, TypeRef::Named(name) if parameter_name(name).is_some())
         {
             "type parameter"
@@ -396,7 +419,8 @@ pub(super) fn invoke(
         };
         format!(
             "GenericArguments[{index}], '{display}', on '{}[{names}]' violates the constraint of {kind} '{}'.",
-            def.name, def.parameters[index].name
+            def.name(),
+            def.parameters()[index].name
         )
     } else {
         format!("The type '{display}' may not be used as a type argument.")
@@ -411,15 +435,14 @@ struct InvalidArgument {
 
 // Keep shared arguments intact. The catalogue indexes closed applications
 // by definition and child IDs, including nested generic types.
-fn make(def: &Type, args: Vec<TypeRef>) -> Result<TypeRef, InvalidArgument> {
+fn make(def: DefinitionId, args: Vec<TypeRef>) -> Result<TypeRef, InvalidArgument> {
     let invalid = |constraint: Option<usize>| InvalidArgument {
         ty: constraint
             .and_then(|i| args.get(i))
             .cloned()
-            .unwrap_or_else(|| TypeRef::from(def.name)),
+            .unwrap_or_else(|| TypeRef::from(def.type_id())),
         constraint,
     };
-    let id = def.id.as_definition().ok_or_else(|| invalid(None))?;
     let children = args
         .iter()
         .map(|ty| {
@@ -429,7 +452,7 @@ fn make(def: &Type, args: Vec<TypeRef>) -> Result<TypeRef, InvalidArgument> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let binding = GenericBinding::new(id, children).map_err(|err| {
+    let binding = GenericBinding::new(def, children).map_err(|err| {
         invalid(match err {
             SignatureError::Constraint { index } => Some(index),
             _ => None,
@@ -437,9 +460,9 @@ fn make(def: &Type, args: Vec<TypeRef>) -> Result<TypeRef, InvalidArgument> {
     })?;
     let sig = TypeSignature::from(binding);
     if args.iter().enumerate().all(|(index, ty)| {
-        matches!(ty,TypeRef::Named(name) if parameter(name).is_some_and(|p| p.index == index && p.owner.name == def.name))
+        matches!(ty,TypeRef::Named(name) if parameter(name).is_some_and(|p| p.index == index && p.owner.id == def.type_id()))
     }) {
-        return Ok(TypeRef::from(def.name));
+        return Ok(TypeRef::from(def.type_id()));
     }
     if let Some(t) = sig.catalog_id().and_then(catalog::by_id) {
         return Ok(t.id.into());
@@ -453,7 +476,7 @@ pub(super) fn literal(name: &str, span: Span) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
     enum Step<'a> {
         Resolve(&'a str),
-        Construct(&'static Type, TypeModifiers),
+        Construct(DefinitionId, TypeModifiers),
     }
     let mut work = vec![Step::Resolve(name)];
     let mut results = Vec::new();
@@ -474,9 +497,10 @@ pub(super) fn literal(name: &str, span: Span) -> Result<Value, Error> {
                     continue;
                 };
                 let params: Vec<_> = arguments(body).collect();
-                let def = catalog::find(&format!("{}`{}", prefix.trim(), params.len()))
+                let def = TypeId::find(&format!("{}`{}", prefix.trim(), params.len()))
+                    .and_then(TypeId::as_definition)
                     .ok_or_else(unsupported)?;
-                if def.parameters.len() != params.len() {
+                if def.arity() != params.len() {
                     return Err(unsupported());
                 }
                 work.push(Step::Construct(
@@ -490,7 +514,7 @@ pub(super) fn literal(name: &str, span: Span) -> Result<Value, Error> {
             Step::Construct(def, modifiers) => {
                 let start = results
                     .len()
-                    .checked_sub(def.parameters.len())
+                    .checked_sub(def.arity())
                     .ok_or_else(unsupported)?;
                 let arguments = results.split_off(start);
                 let element = make(def, arguments).map_err(|_| unsupported())?;
