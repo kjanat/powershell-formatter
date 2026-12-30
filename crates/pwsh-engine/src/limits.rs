@@ -268,8 +268,8 @@ impl super::Scope<'_> {
         ) {
             usage.add_items::<Value>(assignment.outputs.capacity());
             usage.values(&assignment.outputs);
-            usage.add_items::<Target<'_>>(assignment.targets.len());
-            for target in &assignment.targets {
+            usage.add_items::<Target<'_>>(assignment.targets().len());
+            for target in assignment.targets() {
                 match target {
                     Target::Member(v, ..) => usage.value(v),
                     Target::Index(v, i, ..) => {

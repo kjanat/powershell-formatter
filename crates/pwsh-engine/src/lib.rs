@@ -185,6 +185,23 @@ fn trace_values(roots: &mut Vec<Value>, values: &[Value]) {
 }
 
 impl Scope<'_> {
+    fn fail_pipeline(&mut self) {
+        // A failed assignment discards its partial result. A failed return
+        // leaves earlier success records in the current arm. Drain them
+        // through its original stages before resuming the next statement.
+        self.pending = match self.assignment.take() {
+            Some(Assignment {
+                completion: Completion::Return,
+                outputs,
+                ..
+            }) if !outputs.is_empty() => Some(Pending {
+                stream: Stream::Batches(vec![outputs.into()]),
+                stages: self.stages.clone(),
+            }),
+            _ => None,
+        };
+    }
+
     fn trace(&self, roots: &mut Vec<Value>) {
         let references = self.references.borrow();
         roots.extend(references.values().copied().map(Value::Object));
@@ -201,7 +218,7 @@ impl Scope<'_> {
                 .filter_map(|b| b.capture.as_ref().map(|(_, a)| a)),
         ) {
             trace_values(roots, &assignment.outputs);
-            for target in &assignment.targets {
+            for target in assignment.targets() {
                 match target {
                     Target::Member(v, ..) => roots.push(v.clone()),
                     Target::Index(v, i, ..) => roots.extend([v.clone(), i.clone()]),
@@ -324,10 +341,27 @@ enum Target<'a> {
     Index(Value, Value, Span),
 }
 
+// A return, like an assignment, commits only when its pipeline completes.
+// The same failure paths discard the pending operation without changing
+// the enclosing branch or any of its collectors.
+enum Completion<'a> {
+    Store(Vec<Target<'a>>),
+    Return,
+}
+
 struct Assignment<'a> {
     rhs: NodeId,
-    targets: Vec<Target<'a>>,
+    completion: Completion<'a>,
     outputs: Vec<Value>,
+}
+
+impl<'a> Assignment<'a> {
+    fn targets(&self) -> &[Target<'a>] {
+        match &self.completion {
+            Completion::Store(targets) => targets,
+            Completion::Return => &[],
+        }
+    }
 }
 
 fn assign<'a>(
@@ -394,7 +428,7 @@ fn assign<'a>(
             id,
             Some(Assignment {
                 rhs: id,
-                targets,
+                completion: Completion::Store(targets),
                 outputs: Vec::new(),
             }),
         );
@@ -409,17 +443,7 @@ fn assign<'a>(
                 .first()
                 .is_some_and(|&n| matches!(ast[n], Node::Command { .. })))
     {
-        let owner = scopes.len() - 1;
-        scopes[owner].assignment = Some(Assignment {
-            rhs: id,
-            targets,
-            outputs: Vec::new(),
-        });
-        let result = pipeline(ast, scopes, frame, id);
-        if result.is_err() {
-            scopes[owner].assignment = None;
-        }
-        return result;
+        return start_pipeline(ast, scopes, frame, id, Completion::Store(targets));
     }
     let value = eval(ast, scopes, frame, id)?.unwrap_or(Value::AutomationNull);
     store(ast, scopes, frame, targets, value)?;
@@ -906,6 +930,26 @@ fn output(
     })
 }
 
+fn start_pipeline<'a>(
+    ast: &'a Program,
+    scopes: &mut Vec<Scope<'a>>,
+    frame: &mut Frame<'_>,
+    rhs: NodeId,
+    completion: Completion<'a>,
+) -> Result<Option<Event>, Error> {
+    let owner = scopes.len() - 1;
+    scopes[owner].assignment = Some(Assignment {
+        rhs,
+        completion,
+        outputs: Vec::new(),
+    });
+    let result = pipeline(ast, scopes, frame, rhs);
+    if result.is_err() {
+        scopes[owner].assignment = None;
+    }
+    result
+}
+
 fn pipeline<'a>(
     ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
@@ -957,10 +1001,17 @@ fn pipeline<'a>(
     };
     let direct_input = !stages.is_empty();
     let inherited = &scopes[owner].stages;
-    let stages = if scopes[owner].assignment.is_none() && stages.is_empty() {
+    // Outside a captured arm a return can still stream directly to the
+    // caller. Inside one, keep the operand separate from earlier outputs.
+    let collect = match scopes[owner].assignment.as_ref().map(|a| &a.completion) {
+        Some(Completion::Store(_)) => true,
+        Some(Completion::Return) => scopes[owner].branches.iter().any(|b| b.capture.is_some()),
+        None => false,
+    };
+    let stages = if !collect && stages.is_empty() {
         inherited.clone()
     } else {
-        if scopes[owner].assignment.is_some() {
+        if collect {
             stages.push(Stage::Assign {
                 owner,
                 branch: None,
@@ -1091,13 +1142,10 @@ fn step<'a>(
                 value: frame.retain(value).expect("frame value"),
             });
         }
-        Op::Return(result) => {
-            scope.remaining = &[];
-            scope.process = None;
-            if let Some(p) = result {
-                return pipeline(ast, scopes, frame, *p);
-            }
+        Op::Return(Some(operand)) => {
+            return start_pipeline(ast, scopes, frame, *operand, Completion::Return);
         }
+        Op::Return(None) => finish_return(scopes),
         _ => {
             if let Node::FunctionDefinition {
                 name,
@@ -1128,6 +1176,14 @@ pub fn execute(
     CompiledScript::parse(source)?.execute(session, input, emit)
 }
 
+fn finish_return(scopes: &mut [Scope<'_>]) {
+    let pending = release_collectors(scopes, false);
+    let scope = scopes.last_mut().unwrap();
+    scope.remaining = &[];
+    scope.process = None;
+    scope.pending = pending;
+}
+
 // A return leaves one invocation. Exit also abandons assignments in
 // its callers. Follow the caller links, skipping suspended producers
 // that do not own the active pipeline. An inner scope must drain through
@@ -1146,7 +1202,9 @@ fn release_collectors(scopes: &mut [Scope<'_>], exit: bool) -> Option<Pending> {
             batches
                 .extend(captures.map(|(_, inner)| std::collections::VecDeque::from(inner.outputs)));
         }
-        if let Some(assignment) = scope.assignment.take() {
+        if let Some(assignment) = scope.assignment.take()
+            && !assignment.outputs.is_empty()
+        {
             batches.push(assignment.outputs.into());
         }
         batches.retain(|b| !b.is_empty());
@@ -1245,10 +1303,7 @@ fn execute_scoped(
                     continue;
                 }
                 Err(e) => {
-                    scope.pending = None;
-                    // A failed RHS must never commit a prefix of its output.
-                    // Assignments in callers collecting this scope survive.
-                    scope.assignment = None;
+                    scope.fail_pipeline();
                     if let Some(event) = commands::runtime_error(&scopes, &frame, e)?
                         && emit(&frame, event).is_break()
                     {
@@ -1310,8 +1365,7 @@ fn execute_scoped(
                         // The producer can be a function or an earlier stage.
                         // Stop the whole offending pipeline, then resume its caller.
                         scopes.truncate(owner + 1);
-                        scopes[owner].pending = None;
-                        scopes[owner].assignment = None;
+                        scopes[owner].fail_pipeline();
                         let error = Error::Invocation {
                             span: ast.span(script),
                             id: "InvalidOperation,Microsoft.PowerShell.Commands.ForEachObjectCommand",
@@ -1348,7 +1402,15 @@ fn execute_scoped(
             return Err(Error::Exit(code));
         }
         if let Some(Assignment {
-            targets,
+            completion: Completion::Return,
+            ..
+        }) = &scope.assignment
+        {
+            finish_return(&mut scopes);
+            continue;
+        }
+        if let Some(Assignment {
+            completion: Completion::Store(targets),
             mut outputs,
             ..
         }) = scope.assignment.take()
@@ -1457,14 +1519,6 @@ fn execute_scoped(
             scopes.pop();
             continue;
         };
-        if matches!(ast.op(id), Op::Return(_))
-            && let Some(pending) = release_collectors(&mut scopes, false)
-        {
-            // Retry the transfer after the normal pipeline loop has drained
-            // this scope's output. Cancellation and rooting work as usual.
-            scopes[top].pending = Some(pending);
-            continue;
-        }
         scopes[top].remaining = rest;
         let event = match step(ast, &mut scopes, &mut frame, id) {
             Ok(None) => continue,
