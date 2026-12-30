@@ -7,6 +7,7 @@ use crate::TypeRef;
 use crate::TypeSignature;
 use crate::Value;
 use std::ops::Deref;
+use std::rc::Rc;
 
 /// A zero-based CLR array. Rectangular arrays store their values in row-major
 /// order. Jagged arrays store handles to independently allocated inner arrays.
@@ -101,9 +102,74 @@ impl MetadataSequence {
     }
 }
 
+/// A validated, short CLR element name. Jagged array layers retain prefixes
+/// of one spelling. The end offset can only fall between array modifiers.
+///
+/// ```compile_fail,E0616
+/// use pwsh_runtime::NamedElement;
+/// fn truncate(slot: &mut NamedElement) { slot.end = 1; }
+/// ```
+#[derive(Clone)]
+pub struct NamedElement {
+    text: Rc<str>,
+    end: usize,
+}
+
+impl std::fmt::Debug for NamedElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl NamedElement {
+    pub fn new(name: &str) -> Result<Self, Error> {
+        Value::default_for(name).ok_or(Error::InvalidElementType)?;
+        Ok(Self {
+            text: name.into(),
+            end: name.len(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text[..self.end]
+    }
+
+    /// Peel one array modifier, preserving its element type and rank.
+    /// A scalar has no child, regardless of the shared backing name.
+    pub fn peel(&self) -> Option<(Self, usize)> {
+        let (element, rank) = split_array_type(self.as_str())?;
+        Some((
+            Self {
+                text: self.text.clone(),
+                end: element.len(),
+            },
+            rank,
+        ))
+    }
+
+    /// Charge all arrays at this layer and share the backing allocation
+    /// with any other layers charged to this census.
+    pub fn project_arrays(
+        &self,
+        usage: &mut crate::HeapUsage,
+        rank: usize,
+        len: usize,
+        count: usize,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let name = self.as_str();
+        usage.add_bytes(count.saturating_mul(Array::storage_bytes(name, rank, len)));
+        if rank != 1 || name != "Object" {
+            usage.unique(&self.text);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct TypedShape {
-    element: Box<str>,
+    element: NamedElement,
     dimensions: Box<[usize]>,
 }
 
@@ -138,7 +204,9 @@ fn reference_base(name: &str) -> Option<&'static str> {
 }
 
 fn reference_element(name: &str) -> bool {
-    reference_base(name).is_some()
+    // A reflected instance can imply an Attribute base, but a suffix
+    // alone does not establish that a requested element type exists.
+    (!name.ends_with("Attribute") && reference_base(name).is_some())
         || crate::TypeId::find(name).is_some_and(|id| {
             !id.is_value_type()
                 && !id.is_generic_definition()
@@ -173,12 +241,22 @@ impl Array {
     /// Project the occupied slot, element buffer and shape of a CLR array.
     /// The caller charges any independently allocated element payloads.
     pub fn allocation_bytes(element: &str, rank: usize, len: usize) -> usize {
+        let mut bytes = Self::storage_bytes(element, rank, len);
+        if rank != 1 || element != "Object" {
+            // Standalone array with its own Rc<str> name.
+            bytes = bytes
+                .saturating_add(size_of::<usize>() * 2)
+                .saturating_add(element.len());
+        }
+        bytes
+    }
+
+    fn storage_bytes(element: &str, rank: usize, len: usize) -> usize {
         let mut bytes =
             crate::Session::slot_bytes().saturating_add(len.saturating_mul(size_of::<Value>()));
         if rank != 1 || element != "Object" {
             bytes = bytes
                 .saturating_add(size_of::<TypedShape>())
-                .saturating_add(element.len())
                 .saturating_add(rank.saturating_mul(size_of::<usize>()));
         }
         bytes
@@ -194,7 +272,7 @@ impl Array {
         usage.values(&self.items);
         if let Shape::Typed(shape) = &self.shape {
             usage.boxed(shape.as_ref());
-            usage.boxed(shape.element.as_ref());
+            usage.unique(&shape.element.text);
             usage.boxed(shape.dimensions.as_ref());
         } else if let Shape::Signature(shape) = &self.shape {
             usage.boxed(shape.as_ref());
@@ -216,7 +294,7 @@ impl Array {
         match &self.shape {
             Shape::Vector(_) => "Object",
             Shape::Sequence(kind, _) => kind.element(),
-            Shape::Typed(shape) => &shape.element,
+            Shape::Typed(shape) => shape.element.as_str(),
             Shape::Signature(shape) => {
                 let sig = shape.element.signature();
                 let name = sig.definition().unwrap_or_else(|| sig.suffix());
@@ -331,7 +409,14 @@ impl Array {
             });
         }
         let mut actual = self.element_type();
-        while actual != expected {
+        // Consecutive layers of a single conversion share the same spelling.
+        // Match their slices in constant time, including the prefix length.
+        if std::ptr::eq(actual, expected) || actual == expected {
+            return true;
+        }
+        // Removing the same rank suffix from two different names cannot
+        // make them equal. Compare only the ranks until we reach the bases.
+        loop {
             if expected == "Object" {
                 return reference_element(actual);
             }
@@ -347,7 +432,6 @@ impl Array {
                 }
             }
         }
-        true
     }
 
     /// Resolve negative indices from the end of each dimension.
@@ -426,6 +510,11 @@ impl Value {
         let array = name.ends_with(']');
         while let Some((element, _)) = split_array_type(name) {
             name = element;
+        }
+        // An unmatched or out-of-range suffix must not make an invalid
+        // element look like a nullable array. Closed generics use SignatureElement.
+        if name.contains(['[', ']']) {
+            return None;
         }
         let value = match name {
             "Object" => Self::Null,
@@ -522,6 +611,19 @@ impl Frame<'_> {
         dimensions: Vec<usize>,
         items: Vec<Value>,
     ) -> Result<Handle, Error> {
+        if element == "Object" && dimensions.as_slice() == [items.len()] {
+            return self.array(items);
+        }
+        self.named_array(NamedElement::new(element)?, dimensions, items)
+    }
+
+    /// Create an array whose element name can be shared across layers.
+    pub fn named_array(
+        &mut self,
+        element: NamedElement,
+        dimensions: Vec<usize>,
+        items: Vec<Value>,
+    ) -> Result<Handle, Error> {
         if !(1..=32).contains(&dimensions.len())
             || items.len() > Array::MAX_LENGTH
             || dimensions.iter().any(|&n| n > Array::MAX_LENGTH)
@@ -533,16 +635,15 @@ impl Frame<'_> {
         {
             return Err(Error::InvalidArrayShape);
         }
-        if element == "Object" && dimensions.len() == 1 {
+        if element.as_str() == "Object" && dimensions.len() == 1 {
             return self.array(items);
         }
-        Value::default_for(element).ok_or(Error::InvalidElementType)?;
         for value in &items {
-            self.validate_element(element, value)?;
+            self.validate_element(element.as_str(), value)?;
         }
         Ok(self.allocate(Object::Array(Array {
             shape: Shape::Typed(Box::new(TypedShape {
-                element: element.into(),
+                element,
                 dimensions: dimensions.into_boxed_slice(),
             })),
             items: items.into_boxed_slice(),

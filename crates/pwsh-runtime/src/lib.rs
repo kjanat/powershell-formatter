@@ -65,6 +65,7 @@ mod ordinal;
 
 pub use array::Array;
 pub use array::MetadataSequence;
+pub use array::NamedElement;
 pub use array::SignatureElement;
 pub use array::split_array_type;
 pub use collections::DictionaryComparer;

@@ -38,6 +38,7 @@
 - **Breaking change** — Add `Value::BigInteger` for arbitrary-width integers, including dictionary keys.
 
 - Load managed PE images and interpret CIL in Rust, with session-owned static fields, managed objects and execution limits.
+- Share jagged array type names across casts and constructors. The session heap counts each shared allocation once.
 - Check closed array element types before `CopyTo`, including empty copies. Preserve successful writes if a later element fails a downcast.
 - **Breaking change** — Handle `EnumValue::Unnamed` when matching CLR enum values. Array copies can transfer bits outside the declared domain.
 - Store bound operations and native enum values as typed Rust variants. Validate flag combinations at conversion.

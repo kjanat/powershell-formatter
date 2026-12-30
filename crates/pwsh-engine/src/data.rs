@@ -14,6 +14,7 @@ use pwsh_runtime::Array;
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Decimal;
 use pwsh_runtime::Frame;
+use pwsh_runtime::NamedElement;
 use pwsh_runtime::Object;
 use pwsh_runtime::Order;
 use pwsh_runtime::TypeModifiers;
@@ -744,6 +745,16 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     })
 }
 
+fn array_element(name: &str, span: Span) -> Result<Option<(NamedElement, usize)>, Error> {
+    split_array_type(name)
+        .map(|(element, rank)| {
+            NamedElement::new(element)
+                .map(|element| (element, rank))
+                .map_err(|_| Error::Unsupported(span))
+        })
+        .transpose()
+}
+
 pub(super) fn convert(
     frame: &mut Frame<'_>,
     name: &str,
@@ -763,16 +774,19 @@ pub(super) fn convert(
     };
     // Convert jagged arrays bottom up. Existing arrays of the requested type
     // retain identity, even when the same inner array appears multiple times.
-    enum Work<'a> {
-        Cast(&'a str, Value),
-        Elements(&'a str, crate::Stream),
-        Finish(&'a str, usize),
+    enum Work {
+        Cast(Option<NamedElement>, Value),
+        Elements(NamedElement, crate::Stream),
+        Finish(NamedElement, usize),
     }
+    // A scalar cast needs no shared name. The root element owns all
+    // suffixes required by the layers we actually allocate.
+    let root = array_element(&name, span)?;
     let mut heap = frame
         .execution_limits()
         .heap_bytes
         .map(|_| frame.heap_usage());
-    let mut work = vec![Work::Cast(&name, value)];
+    let mut work = vec![Work::Cast(None, value)];
     let mut results = Vec::new();
     let mut total = 0usize;
     // Reserve capacity for every in-flight layer, even before its child
@@ -780,13 +794,13 @@ pub(super) fn convert(
     // charge because the cast returns the existing handle.
     let mut charge = |frame: &Frame<'_>,
                       heap: &mut Option<pwsh_runtime::HeapUsage>,
-                      element: &str,
+                      element: &NamedElement,
                       len: usize| {
         limits::collection(frame, len, span)?;
         total = total.checked_add(len).ok_or_else(unsupported)?;
         limits::total(frame, total, span)?;
         if let Some(usage) = heap {
-            usage.add_bytes(Array::allocation_bytes(element, 1, len));
+            element.project_arrays(usage, 1, len, 1);
             limits::heap_total(frame, usage.bytes(), span)?;
         }
         Ok::<(), Error>(())
@@ -795,16 +809,21 @@ pub(super) fn convert(
         match step {
             Work::Elements(element, mut stream) => {
                 if let Some(value) = stream.next(frame)? {
-                    work.push(Work::Elements(element, stream));
-                    work.push(Work::Cast(element, value));
+                    work.push(Work::Elements(element.clone(), stream));
+                    work.push(Work::Cast(Some(element), value));
                 }
             }
-            Work::Cast(name, value) => {
+            Work::Cast(target, value) => {
+                let name = target.as_ref().map_or(name.as_str(), NamedElement::as_str);
                 if name == "Boolean" {
                     results.push(Value::Boolean(value.boolean(frame, span)?));
                     continue;
                 }
-                let Some((element, rank)) = split_array_type(name) else {
+                let layer = match &target {
+                    Some(target) => target.peel(),
+                    None => root.clone(),
+                };
+                let Some((layer, rank)) = layer else {
                     let converted = match (name, value) {
                         ("String", value) => convert_string(
                             frame,
@@ -851,6 +870,7 @@ pub(super) fn convert(
                     results.push(converted);
                     continue;
                 };
+                let element = layer.as_str();
                 if matches!(value, Value::Null | Value::AutomationNull) {
                     results.push(Value::Null);
                     continue;
@@ -893,16 +913,16 @@ pub(super) fn convert(
                         ),
                     });
                 }
-                work.push(Work::Finish(element, results.len()));
+                work.push(Work::Finish(layer.clone(), results.len()));
                 if element == "Char"
                     && let Value::Utf16(s) = &value
                 {
-                    charge(frame, &mut heap, element, s.len())?;
+                    charge(frame, &mut heap, &layer, s.len())?;
                     results.extend(s.iter().copied().map(Value::Char));
                 } else if element == "Char"
                     && let Value::String(s) = &value
                 {
-                    charge(frame, &mut heap, element, s.encode_utf16().count())?;
+                    charge(frame, &mut heap, &layer, s.encode_utf16().count())?;
                     results.extend(s.encode_utf16().map(Value::Char));
                 } else {
                     if let Value::Object(h) = &value
@@ -910,8 +930,8 @@ pub(super) fn convert(
                     {
                         // Check the whole layer before visiting it. A cursor
                         // avoids staging a copy and a work item per element.
-                        charge(frame, &mut heap, element, array.len())?;
-                        work.push(Work::Elements(element, crate::Stream::Array(*h, 0)));
+                        charge(frame, &mut heap, &layer, array.len())?;
+                        work.push(Work::Elements(layer, crate::Stream::Array(*h, 0)));
                         continue;
                     }
                     let entries = enumerable(frame, value.clone(), span).map_err(|error| {
@@ -928,8 +948,13 @@ pub(super) fn convert(
                             message,
                         }
                     })?;
-                    charge(frame, &mut heap, element, entries.len())?;
-                    work.extend(entries.into_iter().rev().map(|v| Work::Cast(element, v)));
+                    charge(frame, &mut heap, &layer, entries.len())?;
+                    work.extend(
+                        entries
+                            .into_iter()
+                            .rev()
+                            .map(|v| Work::Cast(Some(layer.clone()), v)),
+                    );
                 }
             }
             Work::Finish(element, start) => {
@@ -939,7 +964,7 @@ pub(super) fn convert(
                     results.split_off(start)
                 };
                 let handle = frame
-                    .typed_array(element, vec![items.len()], items)
+                    .named_array(element, vec![items.len()], items)
                     .map_err(|_| unsupported())?;
                 results.push(Value::Object(handle));
             }
@@ -956,14 +981,18 @@ pub(super) fn new_array(
 ) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
     let canonical = type_name(name).ok_or_else(unsupported)?;
-    let mut name = canonical.as_str();
+    let mut next = array_element(&canonical, span)?;
     let mut dims = args;
     let mut layers = Vec::new();
-    let mut bytes = 0usize;
+    let mut heap = frame
+        .execution_limits()
+        .heap_bytes
+        .map(|_| frame.heap_usage());
     let mut parents = 1usize;
     let mut total = 0usize;
     while !dims.is_empty() {
-        let (element, rank) = split_array_type(name).ok_or_else(unsupported)?;
+        let (layer, rank) = next.ok_or_else(unsupported)?;
+        next = layer.peel();
         // CLR's multiple-length jagged overloads only traverse vectors.
         if rank > 1 && (!layers.is_empty() || dims.len() != rank) {
             return Err(unsupported());
@@ -985,9 +1014,10 @@ pub(super) fn new_array(
         if parents != 0 {
             limits::collection(frame, len, span)?;
         }
-        bytes = bytes
-            .saturating_add(parents.saturating_mul(Array::allocation_bytes(element, rank, len)));
-        layers.push((element, lengths, parents, len));
+        if let Some(usage) = &mut heap {
+            layer.project_arrays(usage, rank, len, parents);
+        }
+        layers.push((layer, lengths, parents, len));
         limits::total(
             frame,
             total.saturating_add(parents.saturating_mul(len)),
@@ -996,14 +1026,12 @@ pub(super) fn new_array(
         parents = parents.checked_mul(len).ok_or_else(unsupported)?;
         total = total.checked_add(parents).ok_or_else(unsupported)?;
         dims = rest;
-        name = element;
     }
     // Each inner array occupies a slot, including every empty child in
     // e.g. new(n,0). The default value is immutable and shared across leaves.
-    let default = Value::default_for(name).ok_or_else(unsupported)?;
-    if frame.execution_limits().heap_bytes.is_some() {
-        let mut usage = frame.heap_usage();
-        usage.add_bytes(bytes);
+    let (element, ..) = layers.last().ok_or_else(unsupported)?;
+    let default = Value::default_for(element.as_str()).ok_or_else(unsupported)?;
+    if let Some(mut usage) = heap {
         if parents != 0 {
             usage.value(&default);
         }
@@ -1025,7 +1053,7 @@ pub(super) fn new_array(
                 None => items.resize(len, default.clone()),
             }
             let h = frame
-                .typed_array(element, dimensions.clone(), items)
+                .named_array(element.clone(), dimensions.clone(), items)
                 .map_err(|_| unsupported())?;
             arrays.push(Value::Object(h));
         }
