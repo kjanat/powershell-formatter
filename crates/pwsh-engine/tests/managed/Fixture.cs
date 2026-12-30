@@ -17,6 +17,16 @@ namespace Example {
         public void Link(Counter other) { Next = other; other.Next = this; }
         public static int ThroughInterface(ITransform t, int input) => t.Apply(input);
     }
+    public sealed class ArrayWriter {
+        private readonly object[] items;
+        public ArrayWriter(object[] items) { this.items = items; }
+        public int Step {
+            get {
+                items[0] = new Counter(1);
+                return 2;
+            }
+        }
+    }
     public class Box<T> {
         public T Value { get; set; }
         public Box(T item) { Value = item; }

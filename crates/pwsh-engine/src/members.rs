@@ -580,8 +580,14 @@ pub(super) fn read(
             if stack.is_empty() {
                 return Ok(found);
             }
+            let managed = frame.is_managed(&value);
+            if managed {
+                // A getter can write through an alias to an earlier array.
+                // Any cached subtree could contain that array.
+                empty.clear();
+            }
             let items = crate::expressions::enumerable(frame, found, span)?;
-            if !items.is_empty() || frame.is_managed(&value) {
+            if !items.is_empty() || managed {
                 progress += 1;
             }
             let count = results.len().saturating_add(items.len());
@@ -589,9 +595,7 @@ pub(super) fn read(
             // Retain a single identity set across the projection. Refresh
             // it after a getter can have changed the underlying heap.
             if frame.execution_limits().heap_bytes.is_some()
-                && (projection.is_none()
-                    || live != frame.live_objects()
-                    || frame.is_managed(&value))
+                && (projection.is_none() || live != frame.live_objects() || managed)
             {
                 let mut usage = frame.heap_usage();
                 for item in &results {

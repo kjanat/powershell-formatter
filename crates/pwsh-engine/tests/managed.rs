@@ -212,6 +212,22 @@ fn array_arguments_keep_identity_and_copy_back() {
 }
 
 #[test]
+fn member_enumeration_revisits_empty_aliases_after_a_managed_getter() {
+    let mut s = session();
+    assert_eq!(
+        script(
+            &mut s,
+            r#"
+            $a = @(0)
+            $writer = [Example.ArrayWriter]::new($a)
+            ($a, $writer, $a).Step
+            "#
+        ),
+        [Value::Int32(2), Value::Int32(1)]
+    );
+}
+
+#[test]
 fn execution_limits_and_cycle_collection() {
     let mut s = session();
     for _ in 0..100 {
