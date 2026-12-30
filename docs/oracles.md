@@ -298,7 +298,10 @@ the [CI version of cargo-mutants](../.github/workflows/ci.yml) on `PATH`.
 Cargo-mutants tests an unchanged copy first, then changes one production
 rule at a time and reruns offline tests. The [baseline](../tests/mutations.mjs)
 targets lexical precedence (`1..5` vs. decimals), command mode, UTF-16
-offsets, diagnostic recovery, omitted children and traversal order.
+offsets, diagnostic recovery, shared type and string values, interpolation
+completeness, omitted children and traversal order. The two identical
+`LineIndex::offset` entries cover different comparisons in the same method.
+Both the CRLF checkpoint and the final UTF-16 scalar boundary must be caught.
 
 Inspect `target/mutants.out/outcomes.json` or download CI’s `mutations`
 artifact for results, diffs and test logs. A caught (killed) mutation
