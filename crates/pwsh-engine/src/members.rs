@@ -378,10 +378,17 @@ fn property(
     }
     let id = Property::from_key(folded);
     if let Value::Type(name) = receiver
-        && let Some(declared) = frame.managed_type_name(name)
+        && let Some(declared) = frame
+            .try_managed_type_name(name)
+            .map_err(|e| managed_error(span, e))?
     {
         match id {
-            Property::FullName => return Ok(frame.managed_full_name(name).map(string)),
+            Property::FullName => {
+                return Ok(frame
+                    .try_managed_full_name(name)
+                    .map_err(|e| managed_error(span, e))?
+                    .map(string));
+            }
             Property::Name => {
                 let head = declared.split('[').next().unwrap();
                 return Ok(Some(string(head.rsplit(['.', '+']).next().unwrap())));
@@ -991,6 +998,13 @@ pub(crate) fn managed_error(span: Span, err: pwsh_runtime::ManagedError) -> Erro
         ManagedError::NoOverload(_) => "MethodCountCouldNotFindBest",
         ManagedError::Ambiguous(_) => "MethodCountCouldNotFindBest",
         ManagedError::UnknownType(_) => "TypeNotFound",
+        ManagedError::BindingLimit { resource, limit } => {
+            return Error::ResourceLimit {
+                span,
+                resource: crate::Resource::ManagedBinding(*resource),
+                limit: *limit as u64,
+            };
+        }
         _ => "MethodInvocationException",
     };
     Error::Invocation {

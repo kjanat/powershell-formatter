@@ -1,12 +1,17 @@
 //! Session-local ECMA-335 assemblies. The host supplies the PE images, including
 //! dependencies. Resolving an assembly never searches the host filesystem.
+mod binding;
 mod bridge;
+use binding::Binding;
+pub use binding::ManagedBindingLimits;
+pub use binding::ManagedBindingResource;
 mod console;
 mod environment;
 mod heap;
 mod metadata;
 #[cfg(test)]
 mod tests;
+mod vm_types;
 use super::Frame;
 use super::Handle;
 use super::Object;
@@ -49,6 +54,10 @@ pub enum ManagedError {
     Unsupported(String),
     Exception(String),
     Limit(String),
+    BindingLimit {
+        resource: ManagedBindingResource,
+        limit: usize,
+    },
     Stale,
 }
 
@@ -65,6 +74,10 @@ impl fmt::Display for ManagedError {
             Self::Unsupported(s) => write!(f, "Unsupported managed operation {s}"),
             Self::Exception(s) => write!(f, "Managed exception {s}"),
             Self::Limit(s) => write!(f, "Managed execution limit exceeded ({s})"),
+            Self::BindingLimit { resource, limit } => write!(
+                f,
+                "Managed binding limit exceeded ({resource:?}, limit {limit})"
+            ),
             Self::Stale => f.write_str("Invalid managed receiver"),
         }
     }
@@ -141,6 +154,8 @@ pub(super) struct Runtime {
     types: HashMap<String, Entry<TypeDef>>,
     statics: StaticStore,
     limits: ManagedLimits,
+    binding_limits: ManagedBindingLimits,
+    specs: Rc<std::cell::RefCell<binding::Specs>>,
     heap: heap::Heap,
     objects: HashMap<*const (), Handle>,
     arrays: HashMap<Handle, hao_vm::Array>,
@@ -249,121 +264,6 @@ impl Target {
     }
 }
 impl Runtime {
-    fn signature(&self, name: &str) -> Result<Sig> {
-        self.signature_at(name, 0)
-    }
-
-    // Host type names can bypass pwsh-ast. Match its longest type path
-    // (docs/syntax-coverage.md), counting the leaf and each array or generic
-    // wrapper. Sibling arguments do not add to each other's recursion depth.
-    fn signature_at(&self, name: &str, depth: usize) -> Result<Sig> {
-        const MAX_TYPE_DEPTH: usize = 64;
-        if depth >= MAX_TYPE_DEPTH {
-            return Err(ManagedError::UnknownType(name.into()));
-        }
-        if let Some(inner) = name.strip_suffix("[]") {
-            return Ok(Sig::SzArray(Box::new(self.signature_at(inner, depth + 1)?)));
-        }
-        // A constructed generic cannot be a primitive. Avoid retaining
-        // copies of its entire argument list at each recursive call.
-        let folded = if name.contains('[') {
-            String::new()
-        } else {
-            key(name)
-        };
-        let simple = folded.strip_prefix("SYSTEM.").unwrap_or(&folded);
-        let prim = match simple {
-            "INT" => Some(P::I4),
-            "UINT" => Some(P::U4),
-            "SHORT" => Some(P::I2),
-            "USHORT" => Some(P::U2),
-            "LONG" => Some(P::I8),
-            "ULONG" => Some(P::U8),
-            "BOOL" => Some(P::Boolean),
-            "FLOAT" => Some(P::R4),
-            _ => [
-                P::I1,
-                P::U1,
-                P::I2,
-                P::U2,
-                P::I4,
-                P::U4,
-                P::I8,
-                P::U8,
-                P::Boolean,
-                P::Char,
-                P::R4,
-                P::R8,
-                P::String,
-                P::Object,
-            ]
-            .into_iter()
-            .find(|p| p.clr_name().is_some_and(|n| n.eq_ignore_ascii_case(simple))),
-        };
-        if let Some(p) = prim {
-            return Ok(Sig::Primitive(p));
-        }
-        let target = self.target_at(name, depth)?;
-        let sig = Sig::of_type(&TypeDefOrRef::TypeDef(target.ty));
-        Ok(if target.types.is_empty() {
-            sig
-        } else {
-            Sig::GenericInst {
-                generic: Box::new(sig),
-                args: target.types,
-            }
-        })
-    }
-
-    fn target(&self, name: &str) -> Result<Target> {
-        self.target_at(name, 0)
-    }
-
-    fn target_at(&self, name: &str, depth: usize) -> Result<Target> {
-        let (def, types) =
-            if let Some((base, args)) = name.strip_suffix(']').and_then(|s| s.split_once('[')) {
-                let mut nesting = 0usize;
-                let mut types = Vec::new();
-                for arg in args.split(|c| {
-                    match c {
-                        '[' => nesting += 1,
-                        ']' => nesting = nesting.saturating_sub(1),
-                        ',' if nesting == 0 => return true,
-                        _ => {}
-                    }
-                    false
-                }) {
-                    types.push(self.signature_at(arg.trim(), depth + 1)?);
-                }
-                let base = key(base);
-                let def = if self.types.contains_key(&base) && base.contains('`') {
-                    base
-                } else {
-                    format!("{base}`{}", types.len())
-                };
-                (def, types)
-            } else {
-                (key(name), vec![])
-            };
-        let ty = self
-            .types
-            .get(&def)
-            .filter(|t| t.get().generic_params.len() == types.len())
-            .ok_or_else(|| ManagedError::UnknownType(name.into()))?;
-        if !bridge::constraints(
-            &ty.get().generic_params,
-            &types,
-            &Instantiation::new(types.clone(), vec![]),
-        ) {
-            return Err(ManagedError::UnknownType(name.into()));
-        }
-        Ok(Target {
-            ty: ty.clone(),
-            types,
-            instance: None,
-        })
-    }
-
     fn execute(
         &mut self,
         method: &Entry<Method>,
@@ -371,12 +271,18 @@ impl Runtime {
         inst: Instantiation,
         env: &environment::Environment,
     ) -> Result<Option<Vm>> {
-        let intrinsics = heap::TracingIntrinsics(hao_vm::DefaultIntrinsics {
-            env,
-            io: None,
-            resources: None,
-        });
-        let machine = self.console.machine(self.limits.heap_bytes);
+        let intrinsics = heap::TracingIntrinsics(
+            hao_vm::DefaultIntrinsics {
+                env,
+                io: None,
+                resources: None,
+            },
+            &self.images,
+        );
+        let machine = self.console.machine(
+            self.limits.heap_bytes,
+            vm_types::Operands::new(self.specs.clone()),
+        );
         let options = VmOptions {
             vm: Some(&machine),
             init_types: true,
@@ -431,32 +337,56 @@ impl Runtime {
 }
 impl Frame<'_> {
     pub fn has_managed_type(&self, name: &str) -> bool {
-        !self.session.managed.types.is_empty() && self.session.managed.target(name).is_ok()
+        self.try_has_managed_type(name).unwrap_or(false)
+    }
+
+    /// Probe a managed name without suppressing a host budget error.
+    pub fn try_has_managed_type(&self, name: &str) -> Result<bool> {
+        self.lookup_managed(name, |_| ()).map(|t| t.is_some())
+    }
+
+    fn lookup_managed<T>(&self, name: &str, f: impl FnOnce(Target) -> T) -> Result<Option<T>> {
+        let rt = &self.session.managed;
+        if rt.types.is_empty() {
+            return Ok(None);
+        }
+        let mut binding = rt.binding();
+        match binding.target(rt, name) {
+            Ok(target) => Ok(Some(f(target))),
+            Err(ManagedError::UnknownType(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Canonical CLR type name with closed arguments, as returned by Type.ToString.
     pub fn managed_type_name(&self, name: &str) -> Option<String> {
-        if self.session.managed.types.is_empty() {
-            return None;
-        }
-        let target = self.session.managed.target(name).ok()?;
-        Some(metadata::closed_name(&target.ty, &target.types, None))
+        self.try_managed_type_name(name).ok().flatten()
+    }
+
+    /// Like managed_type_name, preserving a host budget error.
+    pub fn try_managed_type_name(&self, name: &str) -> Result<Option<String>> {
+        self.lookup_managed(name, |t| metadata::closed_name(&t.ty, &t.types, None))
     }
 
     /// Type.FullName includes assembly identities for closed generic arguments.
     pub fn managed_full_name(&self, name: &str) -> Option<String> {
-        let rt = &self.session.managed;
-        let target = rt.target(name).ok()?;
-        Some(metadata::closed_name(&target.ty, &target.types, Some(rt)))
+        self.try_managed_full_name(name).ok().flatten()
+    }
+
+    /// Like managed_full_name, preserving a host budget error.
+    pub fn try_managed_full_name(&self, name: &str) -> Result<Option<String>> {
+        self.lookup_managed(name, |t| {
+            metadata::closed_name(&t.ty, &t.types, Some(&self.session.managed.images))
+        })
     }
 
     pub fn is_managed(&self, receiver: &Value) -> bool {
         matches!(receiver,Value::Object(h) if matches!(self.inspect(*h),Ok(Object::Managed(_))))
     }
 
-    fn managed_target(&self, receiver: &Value) -> Result<Target> {
+    fn managed_target(&self, receiver: &Value, binding: &mut Binding) -> Result<Target> {
         match receiver {
-            Value::Type(name) => self.session.managed.target(name),
+            Value::Type(name) => binding.target(&self.session.managed, name),
             Value::Object(h)
                 if let Ok(Object::Managed(m)) = self.inspect(*h)
                     && let Payload::Instance(o) = &m.0 =>
@@ -509,7 +439,9 @@ impl Frame<'_> {
             } else if name.eq_ignore_ascii_case("TypeNameOfValue") {
                 Value::String("System.Management.Automation.PSMethod".into())
             } else if name.eq_ignore_ascii_case("OverloadDefinitions") {
-                let definitions = self.managed_target(bound)?.definitions(method);
+                let definitions = self
+                    .managed_target(bound, &mut self.session.managed.binding())?
+                    .definitions(method);
                 Value::Object(self.string_collection(definitions))
             } else if name.eq_ignore_ascii_case("Value") {
                 receiver
@@ -519,7 +451,8 @@ impl Frame<'_> {
                 Value::Null
             });
         }
-        let target = self.managed_target(&receiver)?;
+        let mut binding = self.session.managed.binding();
+        let target = self.managed_target(&receiver, &mut binding)?;
         let getter = format!("get_{name}");
         if !target.methods(&getter).is_empty() {
             return self
@@ -545,8 +478,8 @@ impl Frame<'_> {
     }
 
     /// Call a public static member on a Type, an instance member, or a bound Invoke.
-    /// Host-supplied type names follow the parser's maximum of 64 nodes
-    /// along each path, including the leaf and each generic or array suffix.
+    /// Host-supplied type names share the session's managed binding budget
+    /// for each call. By default host type names are unbounded.
     /// The number of sibling arguments is determined by the definition.
     pub fn invoke_managed(
         &mut self,
@@ -594,7 +527,8 @@ impl Frame<'_> {
             };
             return self.invoke_managed_with(&receiver, &method, generic, args, &[], convert);
         }
-        let mut target = self.managed_target(receiver)?;
+        let mut binding = self.session.managed.binding();
+        let mut target = self.managed_target(receiver, &mut binding)?;
         let constructor = target.instance.is_none() && name.eq_ignore_ascii_case("new");
         if constructor {
             if target
@@ -616,7 +550,7 @@ impl Frame<'_> {
         let name = if constructor { ".ctor" } else { name };
         let method_types = generic
             .iter()
-            .map(|s| self.session.managed.signature(s))
+            .map(|s| binding.signature(&self.session.managed, s))
             .collect::<Result<Vec<_>>>()?;
         if generic.is_empty()
             && let Some(fallback) = target.fallback(name)
@@ -624,7 +558,8 @@ impl Frame<'_> {
         {
             return fallback.invoke(&target, receiver, args).map(Some);
         }
-        let (method, inst) = self.select_method(&target, name, &method_types, args, casts)?;
+        let (method, inst) =
+            self.select_method(&target, name, &method_types, args, casts, &mut binding)?;
         let mut arguments = Vec::with_capacity(args.len() + 1);
         if let Some(instance) = &target.instance {
             arguments.push(Vm::Object(instance.clone()))

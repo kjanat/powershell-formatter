@@ -121,3 +121,34 @@ namespace Example {
         }
     }
 }
+
+namespace Example {
+    public interface ISource<out T> { }
+    public interface ISink<in T> { }
+    public class Port<T> : ISource<T>, ISink<T> { }
+    public class Slot<T> {
+        static Slot() { ++BindingProbe.Initializers; }
+        public static int Stored;
+        public static void Set(int n) { Stored = n; }
+        public static int Get() => Stored;
+    }
+    public static class BindingProbe {
+        public static int Initializers;
+        public static int Runs() => Initializers;
+        public static int ReadNested() => Slot<Slot<Slot<int>>>.Get();
+        public static int ReadArrays() => Slot<int[][]>.Stored;
+        public static int Read<T>() => Slot<T>.Get();
+        public static string Full<T>() => typeof(T).FullName;
+        public static string ArgumentFull<T>() => typeof(T).GetGenericArguments()[0].FullName;
+        public static string ElementText<T>() => typeof(T).GetElementType().ToString();
+        public static bool Assign<T,U>() => typeof(T).IsAssignableFrom(typeof(U));
+        public static bool Equal<T,U>() => typeof(T) == typeof(U);
+        public static bool Instance<T>(object a) => typeof(T).IsInstanceOfType(a);
+        public static bool Is<T>(object a) => a is T;
+        public static bool Cast<T>(object a) => (T)a != null;
+        public static bool CastRef<T>(object a) where T : class => (T)a != null;
+        public static bool ArrayInstance<T,U>() => typeof(T).IsInstanceOfType(new U[0]);
+        public static bool ArrayIs<T,U>() => new U[0] is T;
+        public static bool ArrayCast<T,U>() => (T)(object)new U[0] != null;
+    }
+}

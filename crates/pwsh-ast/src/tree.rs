@@ -31,7 +31,7 @@ struct Entry {
 /// exactly one parent. This enforces tree topology, not grammar rules.
 #[derive(Default)]
 pub struct Builder {
-    source: String,
+    source: std::sync::Arc<str>,
     entries: Vec<Entry>,
     edges: Vec<NodeId>,
 }
@@ -55,9 +55,21 @@ impl std::error::Error for BuildError {}
 impl Builder {
     pub fn new(source: impl Into<String>) -> Self {
         Self {
-            source: source.into(),
+            source: source.into().into(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn for_parser(source: &str) -> Self {
+        Self {
+            source: source.into(),
+            entries: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    pub(crate) fn shared_source(&self) -> &std::sync::Arc<str> {
+        &self.source
     }
 
     /// Reject invalid UTF-8 boundaries and conflicting edges before
@@ -214,7 +226,7 @@ impl Builder {
 /// Immutable tree with lossless formatter tokens, including all trivia.
 /// Index by NodeId for typed access. Ownership is flat even at extreme depths.
 pub struct Ast {
-    source: String,
+    source: std::sync::Arc<str>,
     tokens: Vec<Token>,
     lines: LineIndex,
     entries: Vec<Entry>,

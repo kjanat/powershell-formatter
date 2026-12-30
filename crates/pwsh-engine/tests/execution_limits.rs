@@ -508,3 +508,66 @@ fn command_and_aggregate_type_arguments_use_different_spellings() {
         warning.len() as u64 - 1,
     );
 }
+
+#[test]
+fn parse_policy_precedes_execution_and_does_not_apply_to_already_compiled_code() {
+    use pwsh_engine::ParseLimits;
+    use pwsh_engine::ParseResource;
+    let mut session = Session::default();
+    for (source, limits, resource) in [
+        (
+            "1; (2)",
+            ParseLimits {
+                grammar_depth: Some(0),
+                ..Default::default()
+            },
+            ParseResource::GrammarDepth,
+        ),
+        (
+            "1; [int]",
+            ParseLimits {
+                type_depth: Some(0),
+                ..Default::default()
+            },
+            ParseResource::TypeDepth,
+        ),
+        (
+            "1",
+            ParseLimits {
+                input_bytes: Some(0),
+                ..Default::default()
+            },
+            ParseResource::InputBytes,
+        ),
+    ] {
+        session.set_parse_limits(limits);
+        assert_eq!(session.parse_limits(), limits);
+        for result in [
+            CompiledScript::parse_with_limits(source, limits).map(|_| ()),
+            run(&mut session, source, |_| panic!("partial output")).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result,Err(Error::ResourceLimit {resource:Resource::Parse(kind),limit:0,span}) if kind==resource && span.end<=source.len()),
+                "{result:?}"
+            );
+        }
+        assert_eq!(session.live_objects(), 0);
+    }
+    let compiled = CompiledScript::parse("1").unwrap();
+    let mut count = 0;
+    assert_eq!(
+        compiled
+            .execute(&mut session, &[], |_, _| {
+                count += 1;
+                Continue(())
+            })
+            .unwrap(),
+        Continue(())
+    );
+    assert_eq!(count, 1);
+    session.set_parse_limits(ParseLimits::default());
+    assert_eq!(
+        run(&mut session, "1", |_| Continue(())).unwrap(),
+        Continue(())
+    );
+}

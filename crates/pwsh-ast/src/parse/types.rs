@@ -2,18 +2,146 @@ use super::K;
 use super::Mode;
 use super::Parser;
 use super::Span;
+use crate::AstText;
+use crate::Insertion;
+use crate::Node;
+use crate::TypeComponents;
 use crate::TypeName;
+use std::sync::Arc;
+
+// Nodes are appended after their children. Parse failure drops a flat
+// vector, and success can build the public component tree in a single pass.
+struct Part {
+    extent: Span,
+    spelling: Span,
+    assembly: Option<Arc<str>>,
+    base: Option<usize>,
+    rank: Option<usize>,
+    arguments: Vec<usize>,
+    height: usize,
+}
+
+#[derive(Default)]
+struct Spelling {
+    text: String,
+    parts: Vec<Part>,
+}
+
+impl Spelling {
+    fn push(&mut self, part: Part) -> usize {
+        let id = self.parts.len();
+        self.parts.push(part);
+        id
+    }
+
+    fn qualify(&mut self, mut id: usize, assembly: Arc<str>, end: usize) {
+        // Only a simple type includes the qualifier in its extent.
+        if self.parts[id].base.is_none() {
+            self.parts[id].extent.end = end;
+        }
+        // Each suffix inherits the same qualifier. Generic arguments do not.
+        loop {
+            self.parts[id].assembly = Some(assembly.clone());
+            let Some(base) = self.parts[id].base else {
+                break;
+            };
+            id = base;
+        }
+    }
+
+    fn finish(self) -> TypeName {
+        let text = Arc::<str>::from(self.text);
+        let mut insertions = Vec::new();
+        let mut qualifiers = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            // Only generic arguments contribute nested qualifiers. Arrays
+            // use the unqualified spelling, even with a generic element.
+            let children = part
+                .arguments
+                .iter()
+                .filter_map(|&id| qualifiers[id])
+                .collect::<Vec<_>>();
+            qualifiers.push((part.assembly.is_some() || !children.is_empty()).then(|| {
+                let index = insertions.len();
+                insertions.push(Insertion {
+                    at: part.spelling.end,
+                    assembly: part.assembly.clone(),
+                    children,
+                });
+                index
+            }));
+        }
+        let insertions = Arc::from(insertions);
+        let mut nodes: Vec<Option<TypeName>> = Vec::with_capacity(self.parts.len());
+        for (part, qualifier) in self.parts.into_iter().zip(qualifiers) {
+            let name = AstText::slice(&text, part.spelling);
+            let full_name = match qualifier {
+                Some(index) => name.qualified(&insertions, index),
+                None => name.clone(),
+            };
+            let components = part.base.map(|base| {
+                Box::new(TypeComponents {
+                    base: nodes[base].take().unwrap(),
+                    arguments: part
+                        .arguments
+                        .into_iter()
+                        .map(|id| nodes[id].take().unwrap())
+                        .collect(),
+                })
+            });
+            nodes.push(Some(TypeName {
+                extent: part.extent,
+                name,
+                full_name,
+                assembly_name: part.assembly,
+                is_generic: components.is_some() && part.rank.is_none(),
+                array_rank: part.rank,
+                components,
+            }));
+        }
+        nodes.pop().unwrap().unwrap()
+    }
+}
+
+struct Arguments {
+    base: usize,
+    items: Vec<usize>,
+    bracketed: bool,
+    tallest: usize,
+}
 
 impl Parser<'_> {
-    pub(super) fn bracket_type(&mut self) -> (Span, TypeName) {
+    // SemanticChecks.CheckArrayTypeNameDepth applies to type expressions
+    // and constraints. It visits only the outer arrays and one terminal
+    // generic type, never the arguments of that generic type.
+    pub(super) fn check_type_depth(&mut self, span: Span, node: &Node) {
+        let (Node::TypeExpression { type_name } | Node::TypeConstraint { type_name }) = node else {
+            return;
+        };
+        let mut ty = type_name;
+        let mut count = 0;
+        while let Some(parts) = &ty.components {
+            count += 1;
+            if count > 200 {
+                self.semantic_error("ScriptTooComplicated", span);
+                break;
+            }
+            if ty.array_rank.is_none() {
+                break;
+            }
+            ty = &parts.base;
+        }
+    }
+
+    pub(super) async fn bracket_type(&mut self) -> (Span, TypeName) {
         let open = self.input.advance().unwrap().span;
         self.newlines();
-        let name = self.type_name(true).unwrap_or_else(|| {
+        let name = self.type_name(true).await.unwrap_or_else(|| {
             let extent = self.missing("MissingTypename", open.end);
             TypeName {
                 extent,
-                name: String::new(),
-                full_name: String::new(),
+                name: AstText::default(),
+                full_name: AstText::default(),
                 assembly_name: None,
                 is_generic: false,
                 array_rank: None,
@@ -27,7 +155,7 @@ impl Parser<'_> {
 
     // A bracket following a member may be a normal index. Don't commit
     // tokens or diagnostics until both the type list and the call are clear.
-    pub(super) fn method_types(&mut self) -> Option<Vec<TypeName>> {
+    pub(super) async fn method_types(&mut self) -> Option<Vec<TypeName>> {
         if self.kind() != Some(K::LBracket) {
             return None;
         }
@@ -35,7 +163,7 @@ impl Parser<'_> {
         self.input.set_mode(Mode::ExprOperand);
         self.input.advance();
         let errors = self.errors.len();
-        if let Some((args, _)) = self.type_list(0)
+        if let Some(args) = self.type_list().await
             && self.kind() == Some(K::LParen)
             && self.input.leading_trivia().is_empty()
         {
@@ -47,15 +175,12 @@ impl Parser<'_> {
         None
     }
 
-    fn type_list(&mut self, depth: usize) -> Option<(Vec<TypeName>, usize)> {
-        let mut tallest = 0;
+    async fn type_list(&mut self) -> Option<Vec<TypeName>> {
         let mut args = Vec::new();
         loop {
             self.newlines();
             let bracketed = self.take(K::LBracket).is_some();
-            let (arg, height) = self.type_with_height(depth, bracketed)?;
-            tallest = tallest.max(height);
-            args.push(arg);
+            args.push(self.type_name(bracketed).await?);
             if bracketed {
                 self.take(K::RBracket)?;
             }
@@ -65,148 +190,144 @@ impl Parser<'_> {
             }
         }
         self.take(K::RBracket)?;
-        Some((args, tallest))
+        Some(args)
     }
 
-    pub(super) fn type_name(&mut self, assembly: bool) -> Option<TypeName> {
-        self.type_with_height(0, assembly).map(|(ty, _)| ty)
-    }
-
-    // Depth counts enclosing generic arguments. Height counts the longest
-    // path already built, including the leaf and each suffix wrapping it.
-    fn type_with_height(&mut self, depth: usize, assembly: bool) -> Option<(TypeName, usize)> {
-        if depth >= super::MAX_DEPTH {
-            return None;
+    async fn type_budget(&self, depth: usize, span: Span) {
+        if let Some(limit) = self.limits.type_depth
+            && depth > limit
+        {
+            self.abort::<()>(crate::ParseResource::TypeDepth, limit, span)
+                .await;
         }
+    }
+
+    async fn type_leaf(&mut self, spelling: &mut Spelling, depth: usize) -> Option<usize> {
         self.input.set_mode(Mode::ExprOperand);
         let first = self.take(K::Identifier)?;
-        let mut name = first.text(self.source).to_string();
-        let mut full_name = name.clone();
-        let mut is_generic = false;
-        let mut array_rank = None;
-        let mut components = None;
-        let mut height = 1;
-        let mut type_end = self.input.position();
-        while self.kind() == Some(K::LBracket) {
-            if depth + height >= super::MAX_DEPTH {
-                return None;
+        self.type_budget(depth + 1, first.span).await;
+        let start = spelling.text.len();
+        spelling.text.push_str(first.text(self.source));
+        Some(spelling.push(Part {
+            extent: first.span,
+            spelling: Span::new(start, spelling.text.len()),
+            assembly: None,
+            base: None,
+            rank: None,
+            arguments: Vec::new(),
+            height: 1,
+        }))
+    }
+
+    // PowerShell skips a repeated argument list and retains the preceding
+    // type. Balance nested brackets after the offending token.
+    fn skip_repeated_arguments(&mut self, span: Span) -> Option<()> {
+        self.error("UnexpectedToken", span);
+        let mut nested = 0usize;
+        while let Some(token) = self.input.peek() {
+            match token.kind {
+                K::Semicolon | K::Newline | K::RParen | K::RCurly => break,
+                K::RBracket if nested == 0 => break,
+                K::RBracket => nested -= 1,
+                K::LBracket if token.span != span => nested += 1,
+                _ => {}
             }
             self.input.advance();
-            self.newlines();
-            // After the first suffix only array ranks are legal. PowerShell
-            // skips a second argument list but retains the preceding type.
-            if components.is_some()
-                && let Some(next) = self.input.peek()
-                && !matches!(next.kind, K::RBracket | K::Comma)
-            {
-                self.error("UnexpectedToken", next.span);
-                // Balance brackets after the offending token so nested
-                // generic arguments and array ranks stay inside this list.
-                let mut nested = 0usize;
-                while let Some(token) = self.input.peek() {
-                    match token.kind {
-                        K::Semicolon | K::Newline | K::RParen | K::RCurly => break,
-                        K::RBracket if nested == 0 => break,
-                        K::RBracket => nested -= 1,
-                        K::LBracket if token.span != next.span => nested += 1,
-                        _ => {}
+        }
+        self.take(K::RBracket)?;
+        Some(())
+    }
+
+    pub(super) async fn type_name(&mut self, assembly: bool) -> Option<TypeName> {
+        let mut spelling = Spelling::default();
+        let mut parents = Vec::<Arguments>::new();
+        let mut current = self.type_leaf(&mut spelling, 0).await?;
+        loop {
+            if let Some(open) = self.take(K::LBracket) {
+                self.newlines();
+                let base = &spelling.parts[current];
+                if matches!(self.kind(), Some(K::RBracket | K::Comma)) {
+                    // A suffix wraps the tallest path already parsed. Include
+                    // each unfinished generic ancestor in the host budget.
+                    let height = base.height + 1;
+                    self.type_budget(parents.len() + height, open.span).await;
+                    spelling.text.push('[');
+                    let mut rank = 1;
+                    while self.take(K::Comma).is_some() {
+                        spelling.text.push(',');
+                        rank += 1;
                     }
-                    self.input.advance();
+                    let end = self.take(K::RBracket)?.span.end;
+                    spelling.text.push(']');
+                    current = spelling.push(Part {
+                        extent: Span::new(base.extent.start, end),
+                        spelling: Span::new(base.spelling.start, spelling.text.len()),
+                        assembly: None,
+                        base: Some(current),
+                        rank: Some(rank),
+                        arguments: vec![],
+                        height,
+                    });
+                } else if base.base.is_some() {
+                    let span = self.input.peek()?.span;
+                    self.skip_repeated_arguments(span)?;
+                } else {
+                    spelling.text.push('[');
+                    parents.push(Arguments {
+                        base: current,
+                        items: Vec::new(),
+                        bracketed: self.take(K::LBracket).is_some(),
+                        tallest: 1,
+                    });
+                    current = self.type_leaf(&mut spelling, parents.len()).await?;
                 }
-                self.take(K::RBracket)?;
                 continue;
             }
-            let base = TypeName {
-                extent: Span::new(first.span.start, type_end),
-                name: name.clone(),
-                full_name,
-                assembly_name: None,
-                is_generic,
-                array_rank,
-                components,
+
+            let allow_assembly = parents.last().map_or(assembly, |p| p.bracketed);
+            if allow_assembly && self.take(K::Comma).is_some() {
+                let start = self.input.peek()?.span.start;
+                while !matches!(
+                    self.kind(),
+                    None | Some(K::RBracket | K::Semicolon | K::Newline | K::RParen | K::RCurly)
+                ) {
+                    self.input.advance();
+                }
+                let end = self.input.position();
+                if end <= start {
+                    return None;
+                }
+                spelling.qualify(current, self.source[start..end].into(), end);
+            }
+            let Some(parent) = parents.last_mut() else {
+                return Some(spelling.finish());
             };
-            let mut arguments = vec![];
-            name.push('[');
-            if matches!(self.kind(), Some(K::RBracket | K::Comma)) {
-                let mut rank = 1;
-                while self.take(K::Comma).is_some() {
-                    name.push(',');
-                    rank += 1;
-                }
+            if parent.bracketed {
                 self.take(K::RBracket)?;
-                // Array names use the element's unqualified spelling.
-                full_name = name.clone();
-                is_generic = false;
-                array_rank = Some(rank);
-            } else {
-                let (args, tallest) = self.type_list(depth + 1)?;
-                height = height.max(tallest);
-                arguments = args;
-                full_name = name.clone();
-                for (i, arg) in arguments.iter().enumerate() {
-                    if i > 0 {
-                        name.push(',');
-                        full_name.push(',');
-                    }
-                    name.push_str(&arg.name);
-                    full_name.push_str(&arg.full_name);
-                }
-                is_generic = true;
-                array_rank = None;
             }
-            type_end = self.input.position();
-            height += 1;
-            name.push(']');
-            full_name.push(']');
-            components = Some(Box::new(crate::TypeComponents { base, arguments }));
+            parent.items.push(current);
+            parent.tallest = parent.tallest.max(spelling.parts[current].height);
+            self.newlines();
+            if self.take(K::Comma).is_some() {
+                spelling.text.push(',');
+                self.newlines();
+                parent.bracketed = self.take(K::LBracket).is_some();
+                current = self.type_leaf(&mut spelling, parents.len()).await?;
+                continue;
+            }
+            let end = self.take(K::RBracket)?.span.end;
+            spelling.text.push(']');
+            let parent = parents.pop().unwrap();
+            let base = &spelling.parts[parent.base];
+            current = spelling.push(Part {
+                extent: Span::new(base.extent.start, end),
+                spelling: Span::new(base.spelling.start, spelling.text.len()),
+                assembly: None,
+                base: Some(parent.base),
+                rank: None,
+                arguments: parent.items,
+                height: parent.tallest + 1,
+            });
         }
-        let assembly_name: Option<String> = if assembly && self.take(K::Comma).is_some() {
-            let start = self.input.peek()?.span.start;
-            while !matches!(
-                self.kind(),
-                None | Some(K::RBracket | K::Semicolon | K::Newline | K::RParen | K::RCurly)
-            ) {
-                self.input.advance();
-            }
-            let end = self.input.position();
-            if end <= start {
-                return None;
-            }
-            Some(self.source[start..end].into())
-        } else {
-            None
-        };
-        // A qualifier belongs to every base in the suffix chain.
-        // Generic arguments retain their own assembly qualifications.
-        if let Some(assembly) = &assembly_name {
-            full_name.push(',');
-            full_name.push_str(assembly);
-            let mut next = components.as_deref_mut();
-            while let Some(parts) = next {
-                let base = &mut parts.base;
-                base.assembly_name = Some(assembly.clone());
-                base.full_name.push(',');
-                base.full_name.push_str(assembly);
-                next = base.components.as_deref_mut();
-            }
-        }
-        // Only a simple type includes the qualifier in its extent.
-        let end = if components.is_some() {
-            type_end
-        } else {
-            self.input.position()
-        };
-        Some((
-            TypeName {
-                extent: Span::new(first.span.start, end),
-                name,
-                full_name,
-                assembly_name,
-                is_generic,
-                array_rank,
-                components,
-            },
-            height,
-        ))
     }
 }

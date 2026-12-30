@@ -4,6 +4,8 @@ mod accounting;
 mod heap;
 pub use heap::HeapUsage;
 mod managed;
+pub use managed::ManagedBindingLimits;
+pub use managed::ManagedBindingResource;
 pub use managed::ManagedError;
 pub use managed::ManagedLimits;
 pub use managed::ManagedObject;
@@ -537,6 +539,7 @@ pub struct ExecutionLimits {
 /// including retained ones. Slots are reused with a fresh process-wide ID.
 #[derive(Default)]
 pub struct Session {
+    parse_limits: pwsh_ast::ParseLimits,
     execution_limits: ExecutionLimits,
     retained_scalars: std::collections::HashMap<accounting::ScalarId, Weak<Value>>,
     culture: globalization::Culture,
@@ -556,6 +559,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Configure source parsing for subsequent engine calls. Already compiled
+    /// scripts have no parsing cost when executed.
+    pub fn set_parse_limits(&mut self, limits: pwsh_ast::ParseLimits) {
+        self.parse_limits = limits;
+    }
+
+    pub fn parse_limits(&self) -> pwsh_ast::ParseLimits {
+        self.parse_limits
+    }
+
     /// Configure subsequent native executions, including calls to retained methods.
     pub fn set_execution_limits(&mut self, limits: ExecutionLimits) {
         self.execution_limits = limits;

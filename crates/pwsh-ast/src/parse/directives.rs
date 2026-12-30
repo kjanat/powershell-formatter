@@ -11,10 +11,10 @@ use crate::Keyword;
 use crate::UsingKind;
 
 impl Parser<'_> {
-    pub(super) fn using_directives(&mut self) -> Vec<NodeId> {
+    pub(super) async fn using_directives(&mut self) -> Vec<NodeId> {
         let mut directives = vec![];
         while self.kind() == Some(K::Keyword(Keyword::Using)) {
-            if let Some(id) = self.using_statement() {
+            if let Some(id) = self.using_statement().await {
                 directives.push(id);
                 if let Some(next) = self.input.peek()
                     && !matches!(next.kind, K::Newline | K::Semicolon)
@@ -29,17 +29,18 @@ impl Parser<'_> {
         directives
     }
 
-    pub(super) fn misplaced_using(&mut self) -> NodeId {
+    pub(super) async fn misplaced_using(&mut self) -> NodeId {
         let start = self.input.peek().unwrap().span;
         // Misplaced directives stay in the statement list for recovery.
         let id = self
             .using_statement()
+            .await
             .unwrap_or_else(|| self.partial(Span::new(start.start, self.input.position()), vec![]));
         self.error("UsingMustBeAtStartOfScript", self.span(id));
         id
     }
 
-    fn using_statement(&mut self) -> Option<NodeId> {
+    async fn using_statement(&mut self) -> Option<NodeId> {
         let start = self.input.advance().unwrap().span;
         self.input.set_mode(Mode::UsingDirective);
         let kind = self.input.peek().and_then(|t| match t.kind {
@@ -56,7 +57,9 @@ impl Parser<'_> {
         };
         self.input.advance();
         let mark = self.checkpoint();
-        let Some(item) = self.using_item("MissingUsingItemName", using_kind == UsingKind::Module)
+        let Some(item) = self
+            .using_item("MissingUsingItemName", using_kind == UsingKind::Module)
+            .await
         else {
             self.rewind(mark);
             return None;
@@ -76,7 +79,7 @@ impl Parser<'_> {
                 .is_some_and(|t| t.text(self.source) == "=")
         {
             self.input.advance();
-            let Some(alias) = self.using_item("MissingNamespaceAlias", false) else {
+            let Some(alias) = self.using_item("MissingNamespaceAlias", false).await else {
                 self.rewind(mark);
                 return None;
             };
@@ -108,16 +111,16 @@ impl Parser<'_> {
         ))
     }
 
-    fn using_item(&mut self, missing: &'static str, allow_spec: bool) -> Option<NodeId> {
+    async fn using_item(&mut self, missing: &'static str, allow_spec: bool) -> Option<NodeId> {
         let at = self.input.position();
-        let Some(item) = self.command_argument(false) else {
+        let Some(item) = self.command_argument(false).await else {
             self.missing(missing, at);
             return None;
         };
         let mut span = self.span(item);
         while let Some(comma) = self.take(K::Comma) {
             self.newlines();
-            let Some(extra) = self.command_argument(false) else {
+            let Some(extra) = self.command_argument(false).await else {
                 self.missing("MissingExpression", comma.span.end);
                 span = span.join(&comma.span);
                 break;
@@ -135,7 +138,7 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn data_statement(&mut self) -> NodeId {
+    pub(super) async fn data_statement(&mut self) -> NodeId {
         let start = self.input.advance().unwrap().span;
         self.input.set_mode(Mode::CommandArgs);
         let variable = self
@@ -155,7 +158,7 @@ impl Parser<'_> {
             loop {
                 let at = self.input.position();
                 self.newlines();
-                let Some(id) = self.command_argument(false) else {
+                let Some(id) = self.command_argument(false).await else {
                     let end =
                         self.missing("MissingValueForSupportedCommandInDataSectionStatement", at);
                     return self.partial(start.join(&end), commands_allowed);
@@ -171,7 +174,7 @@ impl Parser<'_> {
             let end = self.missing("MissingStatementBlockForDataSection", self.input.position());
             return self.partial(start.join(&end), commands_allowed);
         }
-        let body = self.block();
+        let body = self.block().await;
         self.check_data(body, &commands_allowed);
         self.add(
             start.join(&self.span(body)),

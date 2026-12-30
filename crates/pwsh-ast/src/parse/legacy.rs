@@ -7,18 +7,7 @@ use super::SyntaxToken;
 use crate::Keyword;
 
 impl Parser<'_> {
-    pub(super) fn starts_type_definition(&mut self) -> bool {
-        self.input.checkpoint();
-        self.skip_attributes();
-        let found = matches!(
-            self.kind(),
-            Some(K::Keyword(Keyword::Class | Keyword::Enum))
-        );
-        self.input.rewind();
-        found
-    }
-
-    pub(super) fn legacy_block(&mut self) -> NodeId {
+    pub(super) async fn legacy_block(&mut self) -> NodeId {
         let token = self.input.advance().unwrap();
         if !self.in_workflow {
             self.semantic_error("UnexpectedKeyword", token.span);
@@ -32,7 +21,7 @@ impl Parser<'_> {
             .into(),
             extent: token.span,
         };
-        let body = self.block();
+        let body = self.block().await;
         self.add(
             token.span.join(&self.span(body)),
             Node::BlockStatement { kind, body },
@@ -60,7 +49,10 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn configuration(&mut self, configuration_type: crate::ConfigurationType) -> NodeId {
+    pub(super) async fn configuration(
+        &mut self,
+        configuration_type: crate::ConfigurationType,
+    ) -> NodeId {
         let keyword = self.input.advance().unwrap();
         if matches!(
             self.kind(),
@@ -69,7 +61,7 @@ impl Parser<'_> {
             self.missing("MissingConfigurationName", keyword.span.end);
             return self.partial(keyword.span, vec![]);
         }
-        let Some(instance_name) = self.command_argument(false) else {
+        let Some(instance_name) = self.command_argument(false).await else {
             self.missing("MissingConfigurationName", keyword.span.end);
             return self.partial(keyword.span, vec![]);
         };
@@ -79,7 +71,7 @@ impl Parser<'_> {
             self.missing("MissingStatementBlockForConfiguration", span.end);
             return self.partial(span, vec![instance_name]);
         };
-        let script_block = self.script(Some(open.span));
+        let script_block = self.script(Some(open.span)).await;
         let body = self.add(
             self.span(script_block),
             Node::ScriptBlockExpression { script_block },
@@ -104,14 +96,14 @@ impl Parser<'_> {
             })
     }
 
-    pub(super) fn dynamic_keyword(&mut self) -> NodeId {
+    pub(super) async fn dynamic_keyword(&mut self) -> NodeId {
         let first = self.input.advance().unwrap();
-        let mut command_elements = vec![self.bareword(first)];
+        let mut command_elements = vec![self.bareword(first).await];
         loop {
             self.input.set_mode(super::Mode::CommandArgs);
             let element = if let Some(t) = self.take(K::Parameter) {
-                self.parameter(t)
-            } else if let Some(value) = self.argument_list(false) {
+                self.parameter(t).await
+            } else if let Some(value) = self.argument_list(false).await {
                 value
             } else {
                 break;

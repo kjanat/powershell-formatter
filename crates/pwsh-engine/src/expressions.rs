@@ -414,7 +414,10 @@ fn evaluate(
                 array(frame, args.collect())
             }
             Node::TypeExpression { type_name } => {
-                if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                if let Some(declared) = frame
+                    .try_managed_type_name(&type_name.full_name)
+                    .map_err(|e| members::managed_error(span, e))?
+                {
                     Value::Type(declared.into())
                 } else {
                     members::types::literal(&type_name.full_name, span)?
@@ -538,9 +541,15 @@ fn evaluate(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                    if frame
+                        .try_has_managed_type(&type_name.full_name)
+                        .map_err(|e| members::managed_error(span, e))?
+                    {
                         frame
-                            .managed_member(Value::Type(declared.into()), name(ast, *member)?)
+                            .managed_member(
+                                Value::Type(type_name.full_name.as_str().into()),
+                                name(ast, *member)?,
+                            )
                             .map_err(|e| members::managed_error(span, e))?
                     } else {
                         members::types::static_field(
@@ -584,7 +593,10 @@ fn evaluate(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                    if frame
+                        .try_has_managed_type(&type_name.full_name)
+                        .map_err(|e| members::managed_error(span, e))?
+                    {
                         let types = generic_type_arguments
                             .iter()
                             .flatten()
@@ -592,7 +604,7 @@ fn evaluate(
                             .collect::<Vec<_>>();
                         let result = members::managed_call(
                             frame,
-                            &Value::Type(declared.into()),
+                            &Value::Type(type_name.full_name.as_str().into()),
                             key,
                             &types,
                             &args.collect::<Vec<_>>(),

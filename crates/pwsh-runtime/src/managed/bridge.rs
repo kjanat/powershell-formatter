@@ -32,32 +32,69 @@ fn primitive(value: &Value) -> Result<P> {
 }
 
 fn unsupported(ty: &Sig) -> ManagedError {
-    ManagedError::Unsupported(format!("{ty:?}"))
+    ManagedError::Unsupported(metadata::runtime_name(ty))
+}
+
+// A signature from a method template may embed a constructed argument
+// directly where a host signature names the same argument by TypeSpec.
+pub(super) fn same_signature(a: &Sig, b: &Sig) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut work = vec![(a.clone(), b.clone())];
+    while let Some((a, b)) = work.pop() {
+        if a == b {
+            continue;
+        }
+        match (binding::expand(&a), binding::expand(&b)) {
+            (Sig::SzArray(a), Sig::SzArray(b)) => work.push((*a, *b)),
+            (
+                Sig::GenericInst {
+                    generic: x,
+                    args: a,
+                },
+                Sig::GenericInst {
+                    generic: y,
+                    args: b,
+                },
+            ) if a.len() == b.len() => {
+                work.extend(a.into_iter().zip(b));
+                work.push((*x, *y));
+            }
+            (Sig::Class(x), Sig::Class(y)) | (Sig::ValueType(x), Sig::ValueType(y))
+                if x.resolve_definition()
+                    .is_some_and(|def| Some(def) == y.resolve_definition()) => {}
+            (a, b) if a == b => (),
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn infer(param: &Sig, actual: &Sig, types: &mut [Option<Sig>]) -> Option<()> {
-    match (param, actual) {
-        (Sig::MVar(i), ty) => {
-            let slot = types.get_mut(*i as usize)?;
-            if slot.as_ref().is_some_and(|t| t != ty) {
-                return None;
+    let mut work = vec![(param, actual.clone())];
+    while let Some((param, actual)) = work.pop() {
+        match (param, binding::expand(&actual)) {
+            (Sig::MVar(i), ty) => {
+                let slot = types.get_mut(*i as usize)?;
+                if slot.as_ref().is_some_and(|t| !same_signature(t, &ty)) {
+                    return None;
+                }
+                *slot = Some(ty);
             }
-            *slot = Some(ty.clone());
-        }
-        (Sig::SzArray(p), Sig::SzArray(a)) => infer(p, a, types)?,
-        (Sig::GenericInst { args: p, .. }, Sig::GenericInst { args: a, .. }) => {
-            for (p, a) in p.iter().zip(a) {
-                infer(p, a, types)?
+            (Sig::SzArray(p), Sig::SzArray(a)) => work.push((p, *a)),
+            (Sig::GenericInst { args: p, .. }, Sig::GenericInst { args: a, .. }) => {
+                work.extend(p.iter().zip(a))
             }
+            _ => {}
         }
-        _ => {}
     }
     Some(())
 }
 
 // Assignment for type constraints never allows numeric widening.
-fn assignable(actual: &Sig, required: &Sig) -> bool {
-    if actual == required || *required == Sig::OBJECT {
+pub(super) fn assignable(actual: &Sig, required: &Sig) -> bool {
+    if same_signature(actual, required) || *required == Sig::OBJECT {
         return true;
     }
     let Sig::Class(p) = required else {
@@ -119,10 +156,17 @@ fn scalar(ty: Option<&Sig>) -> Option<Param> {
     })
 }
 pub(super) fn conversion_name(ty: &Sig) -> Option<String> {
-    match ty {
-        Sig::Primitive(p) => Some(p.clr_name()?.to_owned()),
-        Sig::SzArray(elem) => Some(format!("{}[]", conversion_name(elem)?)),
-        _ => None,
+    let mut ty = ty.clone();
+    let mut arrays = 0;
+    loop {
+        match ty {
+            Sig::Primitive(p) => return Some(format!("{}{}", p.clr_name()?, "[]".repeat(arrays))),
+            Sig::SzArray(elem) => {
+                ty = binding::expand(&elem);
+                arrays += 1;
+            }
+            _ => return None,
+        }
     }
 }
 fn rank(actual: Option<&Sig>, param: &Sig) -> u16 {
@@ -130,7 +174,7 @@ fn rank(actual: Option<&Sig>, param: &Sig) -> u16 {
         return RANKS[src as usize][dst as usize];
     }
     match actual {
-        Some(a) if a == param => crate::conversion::IDENTITY,
+        Some(a) if same_signature(a, param) => crate::conversion::IDENTITY,
         Some(Sig::SzArray(a)) if let Sig::SzArray(b) = param => {
             if **b == Sig::OBJECT && matches!(**a, Sig::STRING | Sig::Class(_) | Sig::SzArray(_)) {
                 crate::conversion::ASSIGNABLE
@@ -165,14 +209,14 @@ fn prefer(a: &[(u16, Sig)], b: &[(u16, Sig)]) -> std::cmp::Ordering {
 }
 
 impl Frame<'_> {
-    fn actual(&self, value: &Value) -> Result<Option<Sig>> {
+    fn actual(&self, value: &Value, binding: &mut Binding) -> Result<Option<Sig>> {
         Ok(Some(match value {
             Value::Null | Value::AutomationNull => return Ok(None),
             Value::NullString => Sig::STRING,
             Value::Object(h) => match self.inspect(*h).map_err(|_| ManagedError::Stale)? {
-                Object::Array(a) if a.dimensions().len() == 1 => {
-                    Sig::SzArray(Box::new(self.session.managed.signature(a.element_type())?))
-                }
+                Object::Array(a) if a.dimensions().len() == 1 => Sig::SzArray(Box::new(
+                    binding.signature(&self.session.managed, a.element_type())?,
+                )),
                 Object::Managed(m) if let Payload::Instance(o) = &m.0 => {
                     let o = o.borrow();
                     let ty = Sig::of_type(&TypeDefOrRef::TypeDef(o.ty.clone()));
@@ -198,15 +242,23 @@ impl Frame<'_> {
         explicit: &[Sig],
         args: &[Value],
         casts: &[Option<&str>],
+        binding: &mut Binding,
     ) -> Result<(Entry<Method>, Instantiation)> {
         let actual = args
             .iter()
-            .map(|v| self.actual(v))
+            .map(|v| self.actual(v, binding))
             .collect::<Result<Vec<_>>>()?;
         let constraints_by_slot = casts
             .iter()
-            .map(|name| name.and_then(|s| self.session.managed.signature(s).ok()))
-            .collect::<Vec<_>>();
+            .map(|name| match name {
+                Some(s) => match binding.signature(&self.session.managed, s) {
+                    Ok(ty) => Ok(Some(ty)),
+                    Err(ManagedError::UnknownType(_)) => Ok(None),
+                    Err(error) => Err(error),
+                },
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut constrained = false;
         let mut choices = Vec::new();
         for m in target.methods(name) {
@@ -253,7 +305,7 @@ impl Frame<'_> {
                 let exact = constraints_by_slot
                     .iter()
                     .zip(&ranks)
-                    .all(|(c, (_, ty))| c.as_ref().is_none_or(|t| t == ty));
+                    .all(|(c, (_, ty))| c.as_ref().is_none_or(|t| same_signature(t, ty)));
                 if constrained && !exact {
                     continue;
                 }
@@ -329,7 +381,11 @@ impl Frame<'_> {
                     return Ok(Vm::Object(o.clone()));
                 }
                 Object::Array(a) => {
-                    let elem = self.session.managed.signature(a.element_type())?;
+                    let elem = self
+                        .session
+                        .managed
+                        .binding()
+                        .signature(&self.session.managed, a.element_type())?;
                     let array = self.session.managed.arrays.entry(*h).or_insert_with(|| {
                         Rc::new(std::cell::RefCell::new(hao_vm::value::ArrayData::new(
                             Some(elem),

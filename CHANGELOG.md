@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+### pwsh-parser and pwsh-formatter
+
+- Remove fixed nesting and unclosed delimiter reporting caps. Configure input size, nesting and retained diagnostics with `ParseLimits`. Index UTF-16 positions once, including for nested cursors.
+- **Breaking change** — Parse and format results expose whether diagnostics were suppressed. Check the completion status before treating an empty diagnostic list as success.
+
 ### pwsh-ast
 
 - **Breaking change** — `TypeName` now exposes `components` for array element types, generic bases and type arguments.
   Add `components: None` to struct literals for simple names. Use `Some(Box::new(TypeComponents { base, arguments }))` for compound names.
 - Assembly qualifiers propagate through array and generic base types. Generic arguments retain their own qualifiers.
-- Parsed type paths are limited to 64 names, including the leaf. Cloning, debug formatting and dropping manually constructed types use iterative walks, even for deeper trees.
+- **Breaking change** — `TypeName` shares spelling across components. Use `.into()` for `name`, `full_name` and the value inside `assembly_name`.
+- **Breaking change** — `ExpandableStringExpression.value` and type names use `AstText`. Read with `.as_str()` and construct with `.into()`. Nested string substitutions reuse the original source.
+- Parse grammar and type paths on heap worklists. Hosts can configure input byte, grammar depth and type depth budgets with `parse_with_limits`. Cloning, debug formatting and dropping types use iterative walks.
 - The parser preserves flags and arguments in incomplete switch headers and reports a trailing backtick as `IncompleteString`.
 - Preserve integer precision and decimal scale in numeric module requirements.
 
@@ -22,7 +29,8 @@
 - Add per-session `ExecutionLimits` for aggregate native heap bytes, collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.
 - **Breaking change** — Add `Metadata::closed_owner` to preserve shared generic arguments in interface maps. Use `closed_owner: None` for other metadata literals.
 - Measure native storage with `Session::heap_bytes()` and `Frame::heap_bytes()`, including retained results and shared type graphs.
-- Remove the 1,024-parameter inference cutoff and check managed generic type depth per path.
+- Remove the 1,024-parameter inference cutoff. Configure managed type binding by input bytes, longest path and total nodes with `Session::set_managed_binding_limits`.
+- Configure engine source parsing with `Session::set_parse_limits` or `CompiledScript::parse_with_limits`.
 - **Breaking change** — Add `Value::TypeSignature` to share nested reflection types and defer formatting until a string is requested.
 
 - **Breaking change** — Add `Value::BigInteger` for arbitrary-width integers, including dictionary keys.

@@ -54,14 +54,26 @@ case of that kind for that column. A mismatch fails the audit.
 It parses expressions, assignments, commands, pipelines and pipeline
 chains, functions, filters, parameter declarations and named blocks.
 Control flow includes labeled loops, switch clauses, jumps, traps and
-exception handlers. The parser limits recursive grammar transitions to
-64 levels, then emits `ScriptTooComplicated` and recovers at a statement
-boundary. For parsed type names, each path through base types and generic arguments
-contains at most 64 type names. A simple name counts as one. Each array
-or generic suffix adds one to the longest path through its base or arguments.
-A longer path fails type parsing and enters syntax recovery.
-Flat binary, postfix and pipeline chains do not consume the recursion
-budget. A [1 MiB stack test](../crates/pwsh-ast/tests/standalone.rs)
+exception handlers. The grammar suspends nested productions on a heap worklist.
+Each production returns its cursor and arena to its parent. Dropping the
+worklist after a host budget failure releases suspended parents iteratively.
+Type arguments and suffixes use their own stack and share their spelling.
+
+`pwsh_ast::parse_with_limits` accepts optional UTF-8 input bytes, grammar
+depth and type depth. The default allows any depth that fits in memory.
+A grammar transition enters a nested production such as a parenthesized
+pipeline, a function or a string substitution. Siblings, flat binary
+chains, postfix chains and pipeline stages do not accumulate depth.
+Each type path counts one for the leaf and one for each array or generic
+wrapper. A budget violation returns a `ParseLimitError` with the original
+source span, including inside escaped strings.
+
+PowerShell also applies a [semantic check on type expressions and constraints](https://github.com/PowerShell/PowerShell/blob/v7.7.1/src/System.Management.Automation/engine/parser/SemanticChecks.cs#L345-L369).
+More than 200 outer array suffixes, counting a terminal generic as one,
+produce `ScriptTooComplicated`. Generic arguments do not add to this count.
+This check runs on the parsed type and is independent of host policy.
+
+A [1 MiB stack test](../crates/pwsh-ast/tests/standalone.rs)
 exercises 32,768 delimiter pairs and a chain of 32,768 additions.
 
 The [source comparisons](../crates/pwsh-ast/src/audit/expressions.rs)

@@ -22,11 +22,11 @@ fn named(kind: Option<K>) -> Option<BlockKind> {
 }
 
 impl Parser<'_> {
-    pub(super) fn script(&mut self, open: Option<Span>) -> NodeId {
-        self.script_body(open, false, None)
+    pub(super) async fn script(&mut self, open: Option<Span>) -> NodeId {
+        self.script_body(open, false, None).await
     }
 
-    pub(super) fn script_body(
+    pub(super) async fn script_body(
         &mut self,
         open: Option<Span>,
         filter: bool,
@@ -35,11 +35,11 @@ impl Parser<'_> {
         self.input.set_mode(Mode::StatementStart);
         self.newlines();
         let using_statements = if open.is_none() {
-            self.using_directives()
+            self.using_directives().await
         } else {
             vec![]
         };
-        let param_block = self.param_block();
+        let param_block = self.param_block().await;
         self.input.set_mode(Mode::StatementStart);
         self.separators();
         let mut dynamic_param_block = None;
@@ -56,7 +56,7 @@ impl Parser<'_> {
                     self.missing("MissingNamedStatementBlock", start.end);
                     break;
                 };
-                let (extent, traps, statements) = self.statements(Some(K::RCurly));
+                let (extent, traps, statements) = self.statements(Some(K::RCurly)).await;
                 let span = start.join(&self.block_end(brace.span, extent));
                 let slot = match block_kind {
                     BlockKind::Begin => &mut begin_block,
@@ -89,11 +89,12 @@ impl Parser<'_> {
                 let token = self.input.peek().unwrap();
                 self.error("MissingNamedBlocks", token.span);
                 let mark = self.checkpoint();
-                self.statements(open.map(|_| K::RCurly));
+                self.statements(open.map(|_| K::RCurly)).await;
                 self.rewind(mark);
             }
         } else {
-            let (mut extent, traps, mut statements) = self.statements(open.map(|_| K::RCurly));
+            let (mut extent, traps, mut statements) =
+                self.statements(open.map(|_| K::RCurly)).await;
             if extent == Span::default()
                 && let Some(start) = open
                 && let Some(close) = self.input.peek()
@@ -182,7 +183,7 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn function(&mut self) -> NodeId {
+    pub(super) async fn function(&mut self) -> NodeId {
         let keyword = self.input.advance().unwrap();
         let is_filter = keyword.kind == K::Keyword(Keyword::Filter);
         self.input.set_mode(Mode::DefinitionName);
@@ -197,10 +198,12 @@ impl Parser<'_> {
         let raw = self.input.advance().unwrap().text(self.source);
         let name = function_name(raw);
         self.newlines();
-        let parameters = self
-            .take(K::LParen)
-            .map(|_| self.parameters())
-            .filter(|params| !params.is_empty());
+        let parameters = if self.take(K::LParen).is_some() {
+            let params = self.parameters().await;
+            (!params.is_empty()).then_some(params)
+        } else {
+            None
+        };
         self.newlines_before(K::LCurly);
         let Some(open) = self.take(K::LCurly) else {
             let end = self.missing("MissingFunctionBody", self.input.position());
@@ -208,7 +211,7 @@ impl Parser<'_> {
         };
         let is_workflow = keyword.kind == K::Keyword(Keyword::Workflow);
         let outer = std::mem::replace(&mut self.in_workflow, is_workflow);
-        let body = self.script_body(Some(open.span), is_filter, None);
+        let body = self.script_body(Some(open.span), is_filter, None).await;
         self.in_workflow = outer;
         if is_workflow {
             self.semantic_error(
@@ -236,44 +239,82 @@ impl Parser<'_> {
         )
     }
 
-    // Look past attribute lists without building nodes or diagnosing a
-    // possible cast. The caller owns the scanner checkpoint.
-    pub(super) fn skip_attributes(&mut self) {
-        while self.take(K::LBracket).is_some() {
-            let mut depth = 1;
-            while depth > 0
-                && let Some(t) = self.input.advance()
-            {
+    // Param blocks and class declarations both look past leading attributes.
+    // Index nested brackets in the same pass, so a script block in an
+    // attribute argument does not rescan all of its descendants. A separate
+    // cursor keeps speculative tokens and diagnostics out of the result.
+    pub(super) async fn declaration_after_attributes(&mut self) -> Option<Keyword> {
+        // A leading bracket starts a type in both a declaration and a cast.
+        // Check a host path budget before looking past the entire list.
+        if self.limits.type_depth.is_some() && self.kind() == Some(K::LBracket) {
+            self.input.checkpoint();
+            let errors = self.errors.len();
+            self.input.advance();
+            self.newlines();
+            self.type_name(true).await;
+            self.errors.truncate(errors);
+            self.input.rewind();
+        }
+        let end = self.input.end_offset();
+        let mut start = self.input.peek()?.span.start;
+        loop {
+            let mut probe = self.input.nested(Span::new(start, end))?;
+            loop {
+                let t = probe.advance()?;
                 match t.kind {
-                    K::LBracket => depth += 1,
-                    K::RBracket => depth -= 1,
-                    _ => {}
+                    K::Newline => continue,
+                    K::Keyword(Keyword::Param) => {
+                        while probe.peek().is_some_and(|t| t.kind == K::Newline) {
+                            probe.advance();
+                        }
+                        return probe
+                            .peek()
+                            .is_some_and(|t| t.kind == K::LParen)
+                            .then_some(Keyword::Param);
+                    }
+                    K::Keyword(k @ (Keyword::Class | Keyword::Enum)) => return Some(k),
+                    K::LBracket => {
+                        if let Some(&after) = self.attribute_ends.get(&t.span.start) {
+                            start = after;
+                        } else {
+                            let mut opens = vec![t.span.start];
+                            while !opens.is_empty() {
+                                let Some(token) = probe.advance() else {
+                                    // Every still open attribute reaches this cursor's EOF.
+                                    self.attribute_ends
+                                        .extend(opens.into_iter().map(|pos| (pos, end)));
+                                    return None;
+                                };
+                                match token.kind {
+                                    K::LBracket
+                                    | K::Operator(crate::OperatorKind::NullConditionalIndex) => {
+                                        opens.push(token.span.start)
+                                    }
+                                    K::RBracket => {
+                                        let open = opens.pop().expect("pending bracket");
+                                        self.attribute_ends.insert(open, token.span.end);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            start = probe.position();
+                        }
+                        break;
+                    }
+                    _ => return None,
                 }
             }
-            self.input.set_mode(Mode::StatementStart);
-            self.newlines();
         }
     }
 
-    fn param_block(&mut self) -> Option<NodeId> {
-        // A leading type literal or cast is still an expression unless followed by param.
-        if !matches!(self.kind(), Some(K::LBracket | K::Keyword(Keyword::Param))) {
+    async fn param_block(&mut self) -> Option<NodeId> {
+        if !matches!(self.kind(), Some(K::LBracket | K::Keyword(Keyword::Param)))
+            || self.declaration_after_attributes().await != Some(Keyword::Param)
+        {
             return None;
         }
-        {
-            self.input.checkpoint();
-            self.skip_attributes();
-            let param = self.take(K::Keyword(Keyword::Param)).is_some() && {
-                self.newlines();
-                self.kind() == Some(K::LParen)
-            };
-            self.input.rewind();
-            if !param {
-                return None;
-            }
-        }
         let mark = self.checkpoint();
-        let attributes = self.attributes();
+        let attributes = self.attributes().await;
         self.input.set_mode(Mode::StatementStart);
         let Some(start) = self.take(K::Keyword(Keyword::Param)) else {
             self.rewind(mark);
@@ -281,7 +322,7 @@ impl Parser<'_> {
         };
         self.newlines();
         let parameters = if self.take(K::LParen).is_some() {
-            self.parameters()
+            self.parameters().await
         } else {
             self.missing(
                 "MissingOpenParenthesisInFunctionParameterList",
@@ -298,7 +339,7 @@ impl Parser<'_> {
         ))
     }
 
-    pub(super) fn parameters(&mut self) -> Vec<NodeId> {
+    pub(super) async fn parameters(&mut self) -> Vec<NodeId> {
         let mut parameters = vec![];
         let mut names = std::collections::HashSet::new();
         loop {
@@ -314,9 +355,9 @@ impl Parser<'_> {
                 }
                 break;
             }
-            let attributes = self.attributes();
+            let attributes = self.attributes().await;
             let name = if self.kind() == Some(K::Variable) {
-                self.primary(false)
+                self.primary(false).await
             } else {
                 self.hole("InvalidFunctionParameter", self.input.position())
             };
@@ -330,7 +371,7 @@ impl Parser<'_> {
             let default_value = if self.operator() == Some(Op::Equals) {
                 self.input.advance();
                 self.newlines();
-                Some(self.expression(false))
+                Some(self.expression(false).await)
             } else {
                 None
             };
@@ -351,18 +392,18 @@ impl Parser<'_> {
         parameters
     }
 
-    pub(super) fn attributes(&mut self) -> Vec<NodeId> {
+    pub(super) async fn attributes(&mut self) -> Vec<NodeId> {
         let mut attributes = vec![];
-        while let Some(attribute) = self.attribute() {
+        while let Some(attribute) = self.attribute().await {
             attributes.push(attribute);
         }
         attributes
     }
 
-    pub(super) fn attribute(&mut self) -> Option<NodeId> {
+    pub(super) async fn attribute(&mut self) -> Option<NodeId> {
         let open = self.take(K::LBracket)?;
         self.newlines();
-        let Some(type_name) = self.type_name(true) else {
+        let Some(type_name) = self.type_name(true).await else {
             self.missing("MissingTypename", open.span.end);
             return None;
         };
@@ -392,7 +433,7 @@ impl Parser<'_> {
                     } else {
                         self.input.advance();
                         self.newlines();
-                        self.expression(false)
+                        self.expression(false).await
                     };
                     let span = t.span.join(&self.span(argument));
                     if !seen.insert(self.ordinal_key(t.text(self.source))) {
@@ -407,7 +448,7 @@ impl Parser<'_> {
                         },
                     ));
                 } else {
-                    positional_arguments.push(self.expression(false));
+                    positional_arguments.push(self.expression(false).await);
                 }
                 self.newlines();
                 if self.take(K::Comma).is_none() {

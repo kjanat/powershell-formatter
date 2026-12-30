@@ -10,6 +10,8 @@ const MAX_STRING_UNITS: usize = 0x3fff_ffdf;
 /// Resource identified by [Error::ResourceLimit].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Resource {
+    Parse(pwsh_ast::ParseResource),
+    ManagedBinding(pwsh_runtime::ManagedBindingResource),
     HeapBytes,
     CollectionItems,
     StringUnits,

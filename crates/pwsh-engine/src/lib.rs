@@ -5,6 +5,10 @@
 //! [Retained] record. [CompiledScript::execute_until] also supports cancellation
 //! during silent work.
 //!
+//! [Session::set_parse_limits] applies [ParseLimits] to each new source string.
+//! For separate compilation use [CompiledScript::parse_with_limits]. Configure
+//! managed name resolution with [Session::set_managed_binding_limits].
+//!
 //! [ExecutionLimits] are optional per-session host policy. The default has
 //! no native budget. A breach aborts execution with [Error::ResourceLimit].
 //! Set [ExecutionLimits::heap_bytes] to charge live storage across the session,
@@ -39,6 +43,8 @@ mod data;
 mod expressions;
 mod limits;
 pub use limits::Resource;
+pub use pwsh_ast::ParseLimits;
+pub use pwsh_ast::ParseResource;
 pub use pwsh_runtime::ExecutionLimits;
 mod members;
 mod operators;
@@ -1173,7 +1179,7 @@ pub fn execute(
     input: &[String],
     emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    CompiledScript::parse(source)?.execute(session, input, emit)
+    CompiledScript::parse_with_limits(source, session.parse_limits())?.execute(session, input, emit)
 }
 
 fn finish_return(scopes: &mut [Scope<'_>]) {

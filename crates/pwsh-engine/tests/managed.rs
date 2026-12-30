@@ -293,8 +293,17 @@ fn constraints_and_unavailable_services_fail_before_returning_success() {
             &[&deep],
             &[]
         ),
-        Err(ManagedError::UnknownType(_))
+        Err(ManagedError::NoOverload(_))
     ));
+    assert_eq!(
+        s.frame().invoke_managed(
+            &Value::Type("Example.Demo".into()),
+            "Identity",
+            &[&deep],
+            &[Value::Null]
+        ),
+        Ok(Some(Value::Null))
+    );
 }
 
 #[test]
@@ -703,4 +712,277 @@ fn live_enumerators_keep_collections_and_arrays_across_safepoints() {
     }
     assert_eq!(call(&mut s, "ClearEnumerators", &[]), Ok(None));
     assert_eq!(s.managed_allocations(), 0);
+}
+
+#[test]
+fn managed_bindings_survive_deep_vm_handoff_and_collection() {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut s = session();
+            let depth = 4096;
+            let name = format!(
+                "{}int{}{}",
+                "Example.Box[".repeat(depth),
+                "[]".repeat(depth),
+                "]".repeat(depth)
+            );
+            let closed = format!(
+                "{}System.Int32{}{}",
+                "Example.Box`1[".repeat(depth),
+                "[]".repeat(depth),
+                "]".repeat(depth)
+            );
+            let mut f = s.frame();
+            let instance = f
+                .invoke_managed(
+                    &Value::Type(name.clone().into()),
+                    "new",
+                    &[],
+                    &[Value::Null],
+                )
+                .unwrap()
+                .unwrap();
+            f.collect(std::slice::from_ref(&instance)).unwrap();
+            assert_eq!(f.managed_member(instance.clone(), "Value"), Ok(Value::Null));
+            assert_eq!(
+                f.invoke_managed(&instance, "ToString", &[], &[]),
+                Ok(Some(Value::String(closed.into())))
+            );
+            for (target, method) in [
+                (&instance, "Echo"),
+                (&Value::Type("Example.Demo".into()), "Identity"),
+            ] {
+                assert_eq!(
+                    f.invoke_managed(target, method, &[&name], std::slice::from_ref(&instance)),
+                    Ok(Some(instance.clone()))
+                );
+            }
+            let probe = Value::Type("Example.BindingProbe".into());
+            assert_eq!(
+                f.invoke_managed(&probe, "Cast", &[&name], std::slice::from_ref(&instance)),
+                Ok(Some(Value::Boolean(true)))
+            );
+            let other = name.replace("int", "byte");
+            assert_eq!(
+                f.invoke_managed(&probe, "Is", &[&other], std::slice::from_ref(&instance)),
+                Ok(Some(Value::Boolean(false)))
+            );
+            assert_eq!(
+                f.invoke_managed(&probe, "Equal", &[&name, &other], &[]),
+                Ok(Some(Value::Boolean(false)))
+            );
+            let getter = f.managed_member(instance.clone(), "get_Value").unwrap();
+            let Value::Object(h) = f.managed_member(getter, "OverloadDefinitions").unwrap() else {
+                panic!()
+            };
+            let pwsh_runtime::Object::StringCollection(items) = f.inspect(h).unwrap() else {
+                panic!()
+            };
+            let pwsh_runtime::ClrString::Text(definition) = &items[0] else {
+                panic!()
+            };
+            assert_eq!(definition.matches("Example.Box[").count(), depth - 1);
+            f.collect(&[]).unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn managed_binding_budgets_are_shared_across_calls_type_inputs_and_fatal_to_scripts() {
+    use pwsh_runtime::ManagedBindingLimits;
+    use pwsh_runtime::ManagedBindingResource;
+    let mut s = session();
+    s.set_managed_binding_limits(ManagedBindingLimits {
+        nodes: Some(1),
+        ..Default::default()
+    });
+    let target = Value::Type("Example.Demo".into());
+    let limited = Err(ManagedError::BindingLimit {
+        resource: ManagedBindingResource::Nodes,
+        limit: 1,
+    });
+    {
+        let mut f = s.frame();
+        assert_eq!(
+            f.invoke_managed(&target, "Identity", &["int"], &[Value::Int32(1)]),
+            limited
+        );
+        assert_eq!(
+            f.invoke_managed_with(
+                &target,
+                "Pick",
+                &[],
+                &[Value::Int32(1)],
+                &[Some("int")],
+                &|_, v, _| Some(v.clone())
+            ),
+            limited
+        );
+    }
+    for source in [
+        "[Example.Box[int]]; 9",
+        "[Example.Box[int]]::new(1); 9",
+        "[Example.Demo]::Identity[int](1); 9",
+    ] {
+        let error = pwsh_engine::execute(&mut s, source, &[], |_, event| {
+            panic!("{source} emitted {event:?}")
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                pwsh_engine::Error::ResourceLimit {
+                    resource: pwsh_engine::Resource::ManagedBinding(ManagedBindingResource::Nodes),
+                    limit: 1,
+                    ..
+                }
+            ),
+            "{source}: {error:?}"
+        );
+    }
+    s.set_managed_binding_limits(ManagedBindingLimits {
+        input_bytes: Some("Example.Box[int]".len()),
+        ..Default::default()
+    });
+    assert_eq!(
+        script(&mut s, "[Example.Box[int]]::new(1).Value"),
+        [Value::Int32(1)]
+    );
+    s.set_managed_binding_limits(ManagedBindingLimits::default());
+    assert_eq!(
+        script(&mut s, "[Example.Demo]::Identity[int](1)"),
+        [Value::Int32(1)]
+    );
+}
+
+#[test]
+fn managed_generic_statics_share_identity_with_compiled_operands() {
+    let mut s = session();
+    let mut f = s.frame();
+    let probe = Value::Type("Example.BindingProbe".into());
+    for (i, (argument, reader)) in [
+        ("Example.Slot[Example.Slot[int]]", "ReadNested"),
+        ("int[][]", "ReadArrays"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = Value::Type(format!("Example.Slot[{argument}]").into());
+        let value = Value::Int32(737 + i as i32);
+        assert_eq!(
+            f.invoke_managed(&target, "Set", &[], std::slice::from_ref(&value)),
+            Ok(None)
+        );
+        f.collect(&[]).unwrap();
+        assert_eq!(
+            f.invoke_managed(&probe, reader, &[], &[]),
+            Ok(Some(value.clone()))
+        );
+        assert_eq!(
+            f.invoke_managed(&probe, "Read", &[argument], &[]),
+            Ok(Some(value))
+        );
+        assert_eq!(
+            f.invoke_managed(&probe, "Runs", &[], &[]),
+            Ok(Some(Value::Int32(1 + i as i32)))
+        );
+    }
+}
+
+#[test]
+fn managed_vm_reflection_and_casts_preserve_constructed_arguments() {
+    let mut s = session();
+    let mut f = s.frame();
+    let probe = Value::Type("Example.BindingProbe".into());
+    for name in ["Example.Slot[int[]]", "Example.Slot[Example.Slot[int]]"] {
+        let instance = f
+            .invoke_managed(&Value::Type(name.into()), "new", &[], &[])
+            .unwrap()
+            .unwrap();
+        for (t, expected) in [(name, true), (&*name.replace("int", "byte"), false)] {
+            for method in ["Instance", "Is", "Cast", "CastRef"] {
+                let result =
+                    f.invoke_managed(&probe, method, &[t], std::slice::from_ref(&instance));
+                if !expected && method.starts_with("Cast") {
+                    assert_eq!(
+                        result,
+                        Err(ManagedError::Exception(
+                            "System.InvalidCastException".into()
+                        ))
+                    );
+                } else {
+                    assert_eq!(
+                        result,
+                        Ok(Some(Value::Boolean(expected))),
+                        "{method} {name} {t}"
+                    );
+                }
+            }
+            for method in ["Equal", "Assign"] {
+                assert_eq!(
+                    f.invoke_managed(&probe, method, &[name, t], &[]),
+                    Ok(Some(Value::Boolean(expected)))
+                );
+            }
+        }
+        let full = f.managed_full_name(name).unwrap();
+        assert_eq!(
+            f.invoke_managed(&probe, "Full", &[name], &[]),
+            Ok(Some(Value::String(full.into())))
+        );
+    }
+    let full = f.managed_full_name("Example.Slot[int]").unwrap();
+    assert_eq!(
+        f.invoke_managed(
+            &probe,
+            "ArgumentFull",
+            &["Example.Slot[Example.Slot[int]]"],
+            &[]
+        ),
+        Ok(Some(Value::String(full.into())))
+    );
+    assert_eq!(
+        f.invoke_managed(&probe, "ElementText", &["int[][]"], &[]),
+        Ok(Some(Value::String("System.Int32[]".into())))
+    );
+    for (target, source, expected) in [
+        ("int[][]", "uint[][]", true),
+        ("int[][]", "byte[][]", false),
+        ("object[]", "int[][]", true),
+        ("object[][]", "int[][]", false),
+        ("Example.ISource[object]", "Example.Port[int[]]", true),
+        ("Example.ISource[object]", "Example.Port[int]", false),
+        ("Example.ISink[int[]]", "Example.Port[object]", true),
+        ("Example.ISink[object]", "Example.Port[int[]]", false),
+    ] {
+        assert_eq!(
+            f.invoke_managed(&probe, "Assign", &[target, source], &[]),
+            Ok(Some(Value::Boolean(expected))),
+            "{target} from {source}"
+        );
+    }
+    for target in ["byte[][]", "Example.Slot[int][]"] {
+        assert_eq!(
+            f.invoke_managed(&probe, "ArrayCast", &[target, "int[]"], &[]),
+            Err(ManagedError::Exception(
+                "System.InvalidCastException".into()
+            ))
+        );
+    }
+    for (target, element) in [
+        ("int[][]", "int[]"),
+        ("int[][]", "uint[]"),
+        ("Example.Slot[int][]", "Example.Slot[int]"),
+    ] {
+        for method in ["ArrayInstance", "ArrayIs", "ArrayCast"] {
+            assert_eq!(
+                f.invoke_managed(&probe, method, &[target, element], &[]),
+                Ok(Some(Value::Boolean(true))),
+                "{method} {target} {element}"
+            );
+        }
+    }
 }

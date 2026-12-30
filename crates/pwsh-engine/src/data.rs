@@ -9,8 +9,6 @@ use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 use num_traits::ToPrimitive;
 use pwsh_ast::Constant;
-use pwsh_ast::Nested;
-use pwsh_ast::Node;
 use pwsh_ast::Span;
 use pwsh_runtime::Array;
 use pwsh_runtime::ClrString;
@@ -162,21 +160,8 @@ pub(super) fn numeric_string(text: &str) -> Option<Value> {
     if unsigned.eq_ignore_ascii_case("nan") || unsigned.eq_ignore_ascii_case("infinity") {
         return text.parse().ok().map(Value::Double);
     }
-    let parsed = pwsh_ast::parse(text);
-    if !parsed.is_valid() {
-        return None;
-    }
-    let ast = &parsed.ast;
-    let id = ast.find(ast.root(), Nested::Skip, |node| {
-        matches!(node, Node::ConstantExpression { .. })
-    })?;
-    let Node::ConstantExpression { value } = &ast[id] else {
-        return None;
-    };
-    if ast.text(id) != text {
-        return None;
-    }
-    constant(value, ast.span(id)).ok()
+    let literal = pwsh_ast::parse_numeric_literal(text)?;
+    constant(&literal, Span::new(0, text.len())).ok()
 }
 
 // When the inferred signed literal does not fit, PowerShell can still

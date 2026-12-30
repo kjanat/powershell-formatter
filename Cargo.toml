@@ -14,6 +14,7 @@ license      = "MIT"
 # One place per version; members reference these with `workspace = true`.
 [workspace.dependencies]
 bitflags              = "2"
+bumpalo               = "3"
 divan                 = "0.1"
 dprint-core           = { version = "0.80", features = ["wasm"] }
 getrandom             = "0.4"

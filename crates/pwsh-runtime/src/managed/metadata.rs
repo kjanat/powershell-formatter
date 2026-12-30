@@ -1,44 +1,124 @@
 use super::*;
 
-fn display(ty: &Sig, m: &Method) -> String {
-    match ty {
-        Sig::Primitive(P::Object) => "System.Object".into(),
-        Sig::Primitive(p) => p.keyword().into(),
-        Sig::Class(t) | Sig::ValueType(t) => t.full_name(),
-        Sig::SzArray(item) => format!("{}[]", display(item, m)),
-        Sig::Array { element, shape } => format!(
-            "{}[{}]",
-            display(element, m),
-            ",".repeat(shape.rank.saturating_sub(1).min(31) as usize)
-        ),
-        Sig::GenericInst { generic, args } => format!(
-            "{}[{}]",
-            display(generic, m).split('`').next().unwrap(),
-            args.iter()
-                .map(|t| display(t, m))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Sig::MVar(i) => m
-            .generic_params
-            .get(*i as usize)
-            .map(|p| p.get().name.clone())
-            .unwrap_or_else(|| format!("!!{i}")),
-        Sig::Var(i) => m
-            .declaring_type
-            .upgrade()
-            .and_then(|t| {
-                t.get()
-                    .generic_params
-                    .get(*i as usize)
-                    .map(|p| p.get().name.clone())
-            })
-            .unwrap_or_else(|| format!("!{i}")),
-        Sig::ByRef(t) => format!("[ref] {}", display(t, m)),
-        Sig::Ptr(t) => format!("{}*", display(t, m)),
-        Sig::Modified { ty, .. } | Sig::Pinned(ty) => display(ty, m),
-        Sig::FnPtr(_) => "System.IntPtr".into(),
+// A closed host signature can contain any number of TypeSpec links.
+// Neither recursively format those entries nor build a string per subtree.
+fn render(ty: Sig, method: Option<&Method>, rt: Option<&Images>) -> String {
+    enum Event {
+        Type(Sig),
+        Text(&'static str),
+        Rank(u32),
+        Assembly(String),
     }
+    use Event::*;
+    let mut out = String::new();
+    let mut work = vec![Type(ty)];
+    while let Some(event) = work.pop() {
+        let sig = match event {
+            Text(text) => {
+                out.push_str(text);
+                continue;
+            }
+            Rank(rank) => {
+                out.push('[');
+                out.push_str(&",".repeat(rank.saturating_sub(1).min(31) as usize));
+                out.push(']');
+                continue;
+            }
+            Assembly(name) => {
+                out.push_str(", ");
+                out.push_str(&name);
+                out.push(']');
+                continue;
+            }
+            Type(sig) => sig,
+        };
+        match sig {
+            Sig::Primitive(p) if method.is_some() && p != P::Object => out.push_str(p.keyword()),
+            Sig::Primitive(p) => {
+                out.push_str("System.");
+                out.push_str(p.clr_name().unwrap_or("Void"));
+            }
+            Sig::Class(TypeDefOrRef::TypeSpec(t)) | Sig::ValueType(TypeDefOrRef::TypeSpec(t)) => {
+                work.push(Type(t.get().signature.clone()))
+            }
+            Sig::Class(t) | Sig::ValueType(t) => {
+                let name = t.full_name();
+                if method.is_some() {
+                    out.push_str(&name);
+                } else {
+                    out.push_str(&name.replace('/', "+"));
+                }
+            }
+            Sig::SzArray(item) => {
+                work.push(Text("[]"));
+                work.push(Type(*item));
+            }
+            Sig::Array { element, shape } => {
+                work.push(Rank(shape.rank));
+                work.push(Type(*element));
+            }
+            Sig::GenericInst { generic, args } => {
+                work.push(Text("]"));
+                for (i, arg) in args.into_iter().enumerate().rev() {
+                    if let Some(rt) = rt {
+                        work.push(Assembly(assembly(rt, &arg)));
+                    }
+                    work.push(Type(arg));
+                    if rt.is_some() {
+                        work.push(Text("["));
+                    }
+                    if i != 0 {
+                        work.push(Text(if method.is_some() { ", " } else { "," }));
+                    }
+                }
+                work.push(Text("["));
+                if method.is_some()
+                    && let Sig::Class(t) | Sig::ValueType(t) = generic.as_ref()
+                    && !matches!(t, TypeDefOrRef::TypeSpec(_))
+                {
+                    out.push_str(t.full_name().split('`').next().unwrap());
+                } else {
+                    work.push(Type(*generic));
+                }
+            }
+            Sig::MVar(i) => out.push_str(
+                &method
+                    .and_then(|m| m.generic_params.get(i as usize))
+                    .map(|p| p.get().name.clone())
+                    .unwrap_or_else(|| format!("!!{i}")),
+            ),
+            Sig::Var(i) => out.push_str(
+                &method
+                    .and_then(|m| m.declaring_type.upgrade())
+                    .and_then(|t| {
+                        t.get()
+                            .generic_params
+                            .get(i as usize)
+                            .map(|p| p.get().name.clone())
+                    })
+                    .unwrap_or_else(|| format!("!{i}")),
+            ),
+            Sig::ByRef(t) => {
+                if method.is_some() {
+                    out.push_str("[ref] ");
+                } else {
+                    work.push(Text("&"));
+                }
+                work.push(Type(*t));
+            }
+            Sig::Ptr(t) => {
+                work.push(Text("*"));
+                work.push(Type(*t));
+            }
+            Sig::Modified { ty, .. } | Sig::Pinned(ty) => work.push(Type(*ty)),
+            Sig::FnPtr(_) => out.push_str("System.IntPtr"),
+        }
+    }
+    out
+}
+
+pub(super) fn runtime_name(ty: &Sig) -> String {
+    render(ty.clone(), None, None)
 }
 
 fn definition(method: &Entry<Method>, qualifier: &str, types: &[Sig]) -> String {
@@ -56,7 +136,7 @@ fn definition(method: &Entry<Method>, qualifier: &str, types: &[Sig]) -> String 
                 .join(", ")
         )
     };
-    let label = |ty: &Sig| display(&ty.instantiate(types, &[]), m);
+    let label = |ty: &Sig| render(ty.instantiate(types, &[]), Some(m), None);
     let args = m
         .signature
         .params
@@ -166,64 +246,33 @@ impl Target {
 
 // Type.ToString prints unqualified arguments. Type.FullName brackets each
 // argument and adds its assembly identity, including nested instantiations.
-pub(super) fn closed_name(ty: &Entry<TypeDef>, args: &[Sig], rt: Option<&Runtime>) -> String {
-    constructed(ty.get().full_name().replace('/', "+"), args, rt)
-}
-
-fn constructed(mut name: String, args: &[Sig], rt: Option<&Runtime>) -> String {
-    if !args.is_empty() {
-        name.push('[');
-        for (i, arg) in args.iter().enumerate() {
-            if i != 0 {
-                name.push(',');
-            }
-            let label = runtime_name(arg, rt);
-            if let Some(runtime) = rt {
-                name.push('[');
-                name.push_str(&label);
-                name.push_str(", ");
-                name.push_str(&assembly(runtime, arg));
-                name.push(']');
-            } else {
-                name.push_str(&label);
-            }
-        }
-        name.push(']');
+pub(super) fn closed_name(ty: &Entry<TypeDef>, args: &[Sig], rt: Option<&Images>) -> String {
+    if args.is_empty() {
+        return ty.get().full_name().replace('/', "+");
     }
-    name
+    render(
+        Sig::generic_class(TypeDefOrRef::TypeDef(ty.clone()), args.to_vec()),
+        None,
+        rt,
+    )
 }
 
-fn runtime_name(sig: &Sig, rt: Option<&Runtime>) -> String {
-    match sig {
-        Sig::Primitive(p) => format!("System.{}", p.clr_name().unwrap_or("Void")),
-        Sig::Class(t) | Sig::ValueType(t) => t.full_name().replace('/', "+"),
-        Sig::GenericInst { generic, args } => constructed(runtime_name(generic, rt), args, rt),
-        Sig::SzArray(element) => format!("{}[]", runtime_name(element, rt)),
-        Sig::Array { element, shape } => format!(
-            "{}[{}]",
-            runtime_name(element, rt),
-            ",".repeat(shape.rank.saturating_sub(1).min(31) as usize)
-        ),
-        Sig::MVar(i) => format!("!!{i}"),
-        Sig::Var(i) => format!("!{i}"),
-        Sig::ByRef(t) => format!("{}&", runtime_name(t, rt)),
-        Sig::Ptr(t) => format!("{}*", runtime_name(t, rt)),
-        Sig::Modified { ty, .. } | Sig::Pinned(ty) => runtime_name(ty, rt),
-        Sig::FnPtr(_) => "System.IntPtr".into(),
-    }
-}
-
-fn assembly(rt: &Runtime, sig: &Sig) -> String {
-    let mut ty = sig;
-    while let Sig::SzArray(t)
-    | Sig::Array { element: t, .. }
-    | Sig::GenericInst { generic: t, .. } = ty
-    {
-        ty = t;
+fn assembly(rt: &Images, sig: &Sig) -> String {
+    let mut ty = sig.clone();
+    loop {
+        ty = match ty {
+            Sig::SzArray(t)
+            | Sig::Array { element: t, .. }
+            | Sig::GenericInst { generic: t, .. } => *t,
+            Sig::Class(TypeDefOrRef::TypeSpec(t)) | Sig::ValueType(TypeDefOrRef::TypeSpec(t)) => {
+                t.get().signature.clone()
+            }
+            _ => break,
+        };
     }
     if let Some(t) = ty.type_def_or_ref() {
         let name = t.full_name();
-        for module in rt.images.0.values() {
+        for module in rt.0.values() {
             if module.find_type_by_full_name(&name).is_some()
                 && let Some(manifest) = &module.assembly
             {
@@ -256,6 +305,114 @@ fn public_key_token(key: &[u8]) -> String {
     let digest = Sha1::digest(key);
     let tail = digest.last_chunk::<8>().expect("SHA-1 has 20 bytes");
     format!("{:016x}", u64::from_le_bytes(*tail))
+}
+
+fn has_token(sig: &Sig) -> bool {
+    let mut work = vec![sig];
+    while let Some(ty) = work.pop() {
+        match ty {
+            Sig::Class(TypeDefOrRef::TypeSpec(_)) | Sig::ValueType(TypeDefOrRef::TypeSpec(_)) => {
+                return true;
+            }
+            Sig::GenericInst { args, .. } => work.extend(args),
+            Sig::SzArray(t) | Sig::ByRef(t) | Sig::Ptr(t) | Sig::Array { element: t, .. } => {
+                work.push(t)
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+// hao-vm's reflection intrinsics treat a TypeSpec used as a child token
+// as an unnamed class. Expose one level for child queries and walk tokens
+// iteratively for names and equality. Ordinary VM metadata stays in the VM.
+pub(super) fn reflection(
+    method: hao::prelude::well_known::WellKnownMethod,
+    stack: &[Vm],
+    images: &Images,
+) -> Option<(usize, Vm)> {
+    use hao::prelude::well_known::MemberInfoMethod;
+    use hao::prelude::well_known::ObjectMethod as Object;
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::well_known::TypeMethod as T;
+    use hao::prelude::well_known::WellKnownMethod as W;
+    use hao_vm::RuntimeType;
+
+    if let [.., Vm::Type(target), value] = stack {
+        let required = target.sig();
+        if method == W::Type(T::IsInstanceOfType)
+            && let Some(matches) = vm_types::instance(value, required)
+        {
+            return Some((2, Vm::I32(i32::from(matches))));
+        }
+        if let Vm::Type(actual) = value
+            && method == W::Type(T::IsAssignableFrom)
+            && (matches!(required, Sig::SzArray(_) | Sig::GenericInst { .. })
+                || has_token(actual.sig()))
+        {
+            return Some((
+                2,
+                Vm::I32(i32::from(vm_types::assignable(actual.sig(), required))),
+            ));
+        }
+    }
+    let [.., Vm::Type(ty)] = stack else {
+        return None;
+    };
+    let sig = ty.sig();
+    if let W::Type(T::op_Equality | T::op_Inequality | T::EqualsType | T::EqualsObject)
+    | W::Object(Object::EqualsObj | Object::ReferenceEquals) = method
+    {
+        let [.., Vm::Type(other), _] = stack else {
+            return None;
+        };
+        if !has_token(sig) && !has_token(other.sig()) {
+            return None;
+        }
+        let equal = bridge::same_signature(sig, other.sig());
+        return Some((
+            2,
+            Vm::I32(i32::from(equal != (method == W::Type(T::op_Inequality)))),
+        ));
+    }
+    if !has_token(sig) && !(method == W::Type(T::GetFullName) && !ty.type_args().is_empty()) {
+        return None;
+    }
+    let result = match method {
+        W::Type(T::ToString) | W::Object(Object::ToString) => Vm::Str(runtime_name(sig).into()),
+        W::Type(T::GetFullName) => Vm::Str(render(sig.clone(), None, Some(images)).into()),
+        W::Type(T::GetName | T::GetNamespace) | W::MemberInfo(MemberInfoMethod::GetName) => {
+            let mut ty = binding::expand(sig);
+            let mut arrays = 0;
+            while let Sig::SzArray(t) = ty {
+                ty = binding::expand(&t);
+                arrays += 1;
+            }
+            let ty = RuntimeType::of(ty)?;
+            if method == W::Type(T::GetNamespace) {
+                Vm::Str(ty.namespace()?.into())
+            } else {
+                Vm::Str(format!("{}{}", ty.name()?, "[]".repeat(arrays)).into())
+            }
+        }
+        W::Type(T::GetElementType) => {
+            Vm::Type(RuntimeType::of(binding::expand(ty.element()?.sig()))?)
+        }
+        W::Type(T::GetGenericArguments) if !ty.type_args().is_empty() => {
+            let types = ty
+                .type_args()
+                .iter()
+                .map(|arg| RuntimeType::of(binding::expand(arg)).map(Vm::Type))
+                .collect::<Option<Vec<_>>>()?;
+            Vm::array(
+                Some(RuntimeType::of_system(SystemType::Type).sig().clone()),
+                types,
+            )
+        }
+        _ => return None,
+    };
+    Some((1, result))
 }
 
 #[cfg(test)]

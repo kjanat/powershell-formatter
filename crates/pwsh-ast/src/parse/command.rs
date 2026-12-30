@@ -12,7 +12,7 @@ use crate::OperatorKind;
 use crate::StringConstantType;
 
 impl Parser<'_> {
-    pub(super) fn command(&mut self) -> Option<NodeId> {
+    pub(super) async fn command(&mut self) -> Option<NodeId> {
         let first = self.input.peek()?;
         let invocation_operator = match first.operator(self.source) {
             Some(Op::Ampersand) => InvocationOperator::Ampersand,
@@ -32,7 +32,7 @@ impl Parser<'_> {
         loop {
             self.input.set_mode(Mode::CommandArgs);
             let Some(t) = self.input.peek() else { break };
-            if !command_elements.is_empty() && self.redirection(&mut redirections) {
+            if !command_elements.is_empty() && self.redirection(&mut redirections).await {
                 end = self.input.position();
                 continue;
             }
@@ -59,7 +59,7 @@ impl Parser<'_> {
                 }
                 K::Operator(OperatorKind::StopParsing) => {
                     self.input.advance();
-                    command_elements.push(self.bareword(t));
+                    command_elements.push(self.bareword(t).await);
                     let span = if let Some(raw) = self.take(K::RawArgument) {
                         raw.span
                     } else {
@@ -83,28 +83,28 @@ impl Parser<'_> {
                 _ if t.text(self.source) == "--" => {
                     self.input.advance();
                     let id = if parameters {
-                        self.parameter(t)
+                        self.parameter(t).await
                     } else {
-                        self.bareword(t)
+                        self.bareword(t).await
                     };
                     parameters = false;
                     id
                 }
                 K::Operator(OperatorKind::Redirection) => {
                     self.input.advance();
-                    self.bareword(t)
+                    self.bareword(t).await
                 }
                 _ if command_elements.is_empty() => {
-                    let Some(name) = self.command_argument(true) else {
+                    let Some(name) = self.command_argument(true).await else {
                         break;
                     };
                     name
                 }
                 K::Parameter if parameters => {
                     self.input.advance();
-                    self.parameter(t)
+                    self.parameter(t).await
                 }
-                _ => match self.argument_list(true) {
+                _ => match self.argument_list(true).await {
                     Some(id) => id,
                     None => break,
                 },
@@ -129,12 +129,12 @@ impl Parser<'_> {
         ))
     }
 
-    pub(super) fn parameter(&mut self, token: Token) -> NodeId {
+    pub(super) async fn parameter(&mut self, token: Token) -> NodeId {
         let mut text = token.text(self.source).chars();
         text.next();
         let name = text.as_str();
         let (parameter_name, argument) = if let Some(name) = name.strip_suffix(':') {
-            let argument = self.argument_list(false);
+            let argument = self.argument_list(false).await;
             if argument.is_none() && self.kind() != Some(K::Comma) {
                 self.error(
                     "ParameterRequiresArgument",
@@ -158,15 +158,15 @@ impl Parser<'_> {
 
     // In command mode commas group a single argument, including after -Name:.
     // Whitespace alone separates independent command elements.
-    pub(super) fn argument_list(&mut self, allow_splat: bool) -> Option<NodeId> {
-        let first = self.command_argument(allow_splat)?;
+    pub(super) async fn argument_list(&mut self, allow_splat: bool) -> Option<NodeId> {
+        let first = self.command_argument(allow_splat).await?;
         if self.kind() != Some(K::Comma) {
             return Some(first);
         }
         let mut elements = vec![first];
         while let Some(comma) = self.take(K::Comma) {
             self.newlines();
-            let Some(next) = self.command_argument(allow_splat) else {
+            let Some(next) = self.command_argument(allow_splat).await else {
                 self.missing("MissingExpression", comma.span.end);
                 return Some(self.add(
                     self.span(first).join(&comma.span),
@@ -190,7 +190,7 @@ impl Parser<'_> {
         Some(self.add(self.range(&elements), Node::ArrayLiteral { elements }))
     }
 
-    pub(super) fn command_argument(&mut self, allow_splat: bool) -> Option<NodeId> {
+    pub(super) async fn command_argument(&mut self, allow_splat: bool) -> Option<NodeId> {
         self.input.set_mode(Mode::CommandArgs);
         let t = self.input.peek()?;
         if t.text(self.source) == "--" {
@@ -218,8 +218,8 @@ impl Parser<'_> {
             | K::StringExpandable
             | K::HereStringLiteral
             | K::HereStringExpandable => {
-                let value = self.primary(allow_splat);
-                let id = self.member_access(value);
+                let value = self.primary(allow_splat).await;
+                let id = self.member_access(value).await;
                 if allow_splat && id != value && t.kind == K::SplattedVariable {
                     self.semantic_error("SplattingNotPermitted", t.span);
                 }
@@ -231,7 +231,7 @@ impl Parser<'_> {
                 if t.kind == K::Operator(OperatorKind::StopParsing) {
                     self.input.cancel_verbatim();
                 }
-                Some(self.bareword(t))
+                Some(self.bareword(t).await)
             }
         }
     }

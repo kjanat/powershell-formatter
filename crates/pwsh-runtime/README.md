@@ -374,16 +374,56 @@ and external library memory fall outside it. Direct host frame operations
 can allocate independently. Their session objects count on the next run.
 Use process controls for a hard memory ceiling.
 
+### Parsing and binding
+
+Source parsing and managed type binding each have independent, optional
+budgets. All fields default to `None`. A zero limit permits zero use of
+that resource. For example, a host can set the following policy.
+
+```rust
+use pwsh_ast::ParseLimits;
+use pwsh_runtime::{ManagedBindingLimits, Session};
+
+let mut session = Session::default();
+session.set_parse_limits(ParseLimits {
+    input_bytes: Some(1_000_000),
+    grammar_depth: Some(256),
+    type_depth: Some(128),
+});
+session.set_managed_binding_limits(ManagedBindingLimits {
+    input_bytes: Some(16_384),
+    depth: Some(128),
+    nodes: Some(512),
+});
+```
+
+The engine applies the session's parse limits before it emits any records
+from a source string. Use `CompiledScript::parse_with_limits` when compiling
+separately. Reusing compiled code skips parsing. The standalone AST parser
+offers `pwsh_ast::parse_with_limits`. A grammar depth counts nested productions,
+including string substitutions. A type depth counts the longest path through
+generic arguments and arrays, including the leaf.
+
+Managed binding counts UTF-8 bytes and type nodes across the names in a
+binding operation. A lookup counts the name it receives, including a canonical
+CLR name when the engine looks up a property of a type. With assemblies
+loaded, an unsuccessful managed lookup also consumes its lookup budget
+before falling back to native types. Siblings contribute to the node count independently
+and share the same depth. Use `Frame::try_managed_type_name` and
+`Frame::try_managed_full_name` to distinguish a binding limit from a lookup
+miss. The engine reports either kind of budget failure as
+`Error::ResourceLimit`. Changing these budgets leaves VM instruction and
+call limits unchanged.
+
+The structural parser and formatter have separate `ParseLimits` for input
+bytes, open delimiters and retained diagnostics. They have no default cap.
+
 ### Bounds that remain
 
 - CLR representability still applies. Arrays have at most 32 dimensions and
   `Array::MAX_LENGTH` slots. Strings have at most `0x3fff_ffdf` UTF-16 units.
   Numeric format precision accepts at most 999,999,999. These checks are
   independent of the session policy.
-- The parser guards recursive grammar and type paths at 64. Managed type
-  names supplied by a host have the same path bound. Sibling generic
-  arguments do not add to each other's depth. The structural tokenizer's
-  nesting bound is 131,072. These checks run separately from execution.
 - The collection trigger and the UTF-16 scratch buffer cache affect reuse
   and retention. Values larger than a cache slot still work.
 - Managed calls have separate interpreter budgets configured below.

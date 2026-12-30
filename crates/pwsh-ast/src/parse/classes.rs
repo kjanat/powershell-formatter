@@ -21,7 +21,7 @@ struct MemberHeader {
 }
 
 impl Parser<'_> {
-    pub(super) fn type_definition(&mut self, attributes: Vec<NodeId>) -> NodeId {
+    pub(super) async fn type_definition(&mut self, attributes: Vec<NodeId>) -> NodeId {
         let Some(keyword) = self.input.advance() else {
             let span = self.range(&attributes);
             self.missing("MissingTypeBody", span.end);
@@ -42,7 +42,7 @@ impl Parser<'_> {
             self.input.advance();
             loop {
                 self.newlines();
-                let Some(type_name) = self.type_name(false) else {
+                let Some(type_name) = self.type_name(false).await else {
                     self.missing("MissingTypename", self.input.position());
                     break;
                 };
@@ -77,7 +77,7 @@ impl Parser<'_> {
             }
             let position = self.input.position();
             let mark = self.checkpoint();
-            if let Some(member) = self.type_member(name, is_enum) {
+            if let Some(member) = self.type_member(name, is_enum).await {
                 members.push(member);
             } else {
                 // A partial signature can own several attributes and
@@ -104,7 +104,7 @@ impl Parser<'_> {
         )
     }
 
-    fn type_member(&mut self, class_name: &str, is_enum: bool) -> Option<NodeId> {
+    async fn type_member(&mut self, class_name: &str, is_enum: bool) -> Option<NodeId> {
         let mut header = MemberHeader {
             start: self.input.peek()?.span,
             flags: MemberAttributes::PUBLIC,
@@ -119,7 +119,7 @@ impl Parser<'_> {
                 Some(K::Identifier | K::Keyword(Keyword::Hidden | Keyword::Static))
             ) {
                 let name = self.input.advance()?;
-                return Some(self.property(header, name.text(self.source).into()));
+                return Some(self.property(header, name.text(self.source).into()).await);
             }
             self.error("MissingEnumValue", header.start);
             return None;
@@ -131,7 +131,7 @@ impl Parser<'_> {
                 Some(K::Keyword(Keyword::Static)) => MemberAttributes::STATIC,
                 Some(K::LBracket) => {
                     let mark = self.checkpoint();
-                    let id = self.attribute()?;
+                    let id = self.attribute().await?;
                     if matches!(self.tree.node(id), Node::TypeConstraint { .. }) {
                         if header.ty.is_some() {
                             self.error("TooManyTypes", self.span(id));
@@ -169,16 +169,16 @@ impl Parser<'_> {
                     c
                 });
             }
-            return Some(self.property(header, decoded));
+            return Some(self.property(header, decoded).await);
         }
         if let Some(name) = self.take(K::Identifier) {
-            return self.class_method(header, class_name, name);
+            return self.class_method(header, class_name, name).await;
         }
         self.missing("IncompleteMemberDefinition", self.input.position());
         None
     }
 
-    fn property(&mut self, header: MemberHeader, name: String) -> NodeId {
+    async fn property(&mut self, header: MemberHeader, name: String) -> NodeId {
         self.input.set_mode(Mode::ExprOperator);
         let has_equals = self.operator() == Some(Op::Equals);
         let initial_value = if has_equals {
@@ -192,7 +192,7 @@ impl Parser<'_> {
                 self.missing("ExpectedValueExpression", equals.span.end);
                 None
             } else {
-                Some(self.expression(true))
+                Some(self.expression(true).await)
             }
         } else {
             None
@@ -216,7 +216,7 @@ impl Parser<'_> {
         )
     }
 
-    fn class_method(
+    async fn class_method(
         &mut self,
         header: MemberHeader,
         class_name: &str,
@@ -229,11 +229,11 @@ impl Parser<'_> {
             self.missing("MissingMethodParameterList", token.span.end);
             return None;
         }
-        let parameters = self.parameters();
+        let parameters = self.parameters().await;
         self.input.set_mode(Mode::ExprOperator);
         let base_call = if is_constructor && !header.flags.contains(MemberAttributes::STATIC) {
             self.newlines_before(K::Operator(crate::OperatorKind::TernaryColon));
-            Some(self.base_constructor()?)
+            Some(self.base_constructor().await?)
         } else {
             None
         };
@@ -242,7 +242,7 @@ impl Parser<'_> {
             self.missing("MissingFunctionBody", self.input.position());
             return None;
         };
-        let body = self.script_body(Some(open.span), false, base_call);
+        let body = self.script_body(Some(open.span), false, base_call).await;
         if let Node::ScriptBlock {
             param_block: Some(param),
             ..
@@ -312,7 +312,7 @@ impl Parser<'_> {
         ))
     }
 
-    fn base_constructor(&mut self) -> Option<NodeId> {
+    async fn base_constructor(&mut self) -> Option<NodeId> {
         let (base, span, arguments) = if self.operator() == Some(Op::Colon) {
             let colon = self.input.advance().unwrap();
             self.newlines();
@@ -329,7 +329,7 @@ impl Parser<'_> {
                 self.missing("MissingMethodParameterList", base.end);
                 return None;
             }
-            let (end, args) = self.method_arguments();
+            let (end, args) = self.method_arguments().await;
             (base, base.join(&end), args)
         } else {
             // PowerShell inserts a parameterless base invocation even

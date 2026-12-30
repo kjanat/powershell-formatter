@@ -55,19 +55,22 @@ enum Prefix {
 }
 
 impl Parser<'_> {
-    pub(super) fn expression(&mut self, allow_comma: bool) -> NodeId {
-        let condition = self.binary(1, allow_comma, None);
+    pub(super) async fn expression(&mut self, allow_comma: bool) -> NodeId {
+        let condition = self.binary(allow_comma).await;
         if self.operator() != Some(Op::QuestionMark) {
             return condition;
         }
         self.input.advance();
         self.newlines();
-        let if_true = self.nested(|p| p.expression(allow_comma));
+        let if_true = self
+            .nested(async move |p| p.expression(allow_comma).await)
+            .await;
         self.newlines_before(K::Operator(crate::OperatorKind::TernaryColon));
         let if_false = if self.operator() == Some(Op::Colon) {
             self.input.advance();
             self.newlines();
-            self.nested(|p| p.expression(allow_comma))
+            self.nested(async move |p| p.expression(allow_comma).await)
+                .await
         } else {
             self.hole("MissingColonInTernaryExpression", self.input.position())
         };
@@ -81,13 +84,23 @@ impl Parser<'_> {
         )
     }
 
-    fn binary(&mut self, min: u8, allow_comma: bool, after: Option<usize>) -> NodeId {
-        let mut left = self.binary_operand(allow_comma, after);
-        while let Some(power) = self.operator().and_then(precedence).filter(|&p| p >= min) {
+    // Shift higher-precedence operators, reducing left-associative peers
+    // before shifting the next operator. Only precedence levels need storage.
+    async fn binary(&mut self, allow_comma: bool) -> NodeId {
+        let mut left = self.binary_operand(allow_comma, None).await;
+        let mut pending = Vec::new();
+        while let Some(power) = self.operator().and_then(precedence) {
+            while pending.last().is_some_and(|&(_, _, prev)| prev >= power) {
+                let (lhs, token, _) = pending.pop().unwrap();
+                left = self.binary_node(lhs, token, left);
+            }
             let token = self.input.advance().unwrap();
+            pending.push((left, token, power));
             self.newlines();
-            let right = self.binary(power + 1, allow_comma, Some(token.span.end));
-            left = self.binary_node(left, token, right);
+            left = self.binary_operand(allow_comma, Some(token.span.end)).await;
+        }
+        while let Some((lhs, token, _)) = pending.pop() {
+            left = self.binary_node(lhs, token, left);
         }
         left
     }
@@ -104,7 +117,7 @@ impl Parser<'_> {
         )
     }
 
-    fn binary_operand(&mut self, allow_comma: bool, after: Option<usize>) -> NodeId {
+    async fn binary_operand(&mut self, allow_comma: bool, after: Option<usize>) -> NodeId {
         self.input.set_mode(Mode::ExprOperand);
         // Preserve the next operator or statement. Even across newlines
         // the insertion belongs immediately after the preceding operator.
@@ -114,20 +127,20 @@ impl Parser<'_> {
         {
             self.hole("ExpectedValueExpression", at)
         } else {
-            self.unary()
+            self.unary().await
         };
         if allow_comma && self.kind() == Some(K::Comma) {
             let mut elements = vec![left];
             while self.take(K::Comma).is_some() {
                 self.newlines();
-                elements.push(self.unary());
+                elements.push(self.unary().await);
             }
             left = self.add(self.range(&elements), Node::ArrayLiteral { elements });
         }
         left
     }
 
-    pub(super) fn unary(&mut self) -> NodeId {
+    pub(super) async fn unary(&mut self) -> NodeId {
         let mut prefixes = Vec::new();
         let child = loop {
             self.input.set_mode(Mode::ExprOperand);
@@ -135,7 +148,7 @@ impl Parser<'_> {
                 break self.hole("ExpectedValueExpression", self.input.position());
             };
             if token.kind == K::LBracket {
-                if let Some(id) = self.bracket_operand(&mut prefixes) {
+                if let Some(id) = self.bracket_operand(&mut prefixes).await {
                     break id;
                 }
                 continue;
@@ -146,8 +159,8 @@ impl Parser<'_> {
                 self.input.advance();
                 prefixes.push(Prefix::Operator(token));
             } else {
-                let primary = self.primary(false);
-                break self.postfix(primary);
+                let primary = self.primary(false).await;
+                break self.postfix(primary).await;
             }
             self.newlines();
         };
@@ -155,17 +168,19 @@ impl Parser<'_> {
     }
 
     // A type can complete the operand or prefix a following expression.
-    fn bracket_operand(&mut self, prefixes: &mut Vec<Prefix>) -> Option<NodeId> {
+    async fn bracket_operand(&mut self, prefixes: &mut Vec<Prefix>) -> Option<NodeId> {
         // Attribute arguments distinguish [A()] from a cast or type.
         self.input.checkpoint();
         self.input.advance();
         self.newlines();
         let errors = self.errors.len();
-        let attribute = self.type_name(true).is_some() && self.kind() == Some(K::LParen);
+        let attribute = self.type_name(true).await.is_some() && self.kind() == Some(K::LParen);
         self.errors.truncate(errors);
         self.input.rewind();
         if attribute {
-            let id = self.nested(|p| p.attribute().expect("looked ahead at attribute"));
+            let id = self
+                .nested(async move |p| p.attribute().await.expect("looked ahead at attribute"))
+                .await;
             let span = self.span(id);
             if !self.can_start_operand() {
                 self.errors.push(super::ParseError {
@@ -185,7 +200,7 @@ impl Parser<'_> {
             prefixes.push(Prefix::Attribute(id));
             return None;
         }
-        let (span, type_name) = self.bracket_type();
+        let (span, type_name) = self.bracket_type().await;
         // An adjacent dot belongs to the type, even in [int].2.
         // With whitespace, [int] .2 converts a decimal instead.
         self.input.set_mode(Mode::ExprOperator);
@@ -196,7 +211,7 @@ impl Parser<'_> {
         }
         if member || !self.can_start_operand() {
             let id = self.add(span, Node::TypeExpression { type_name });
-            return Some(self.postfix(id));
+            return Some(self.postfix(id).await);
         }
         prefixes.push(Prefix::Cast(
             self.add(span, Node::TypeConstraint { type_name }),
@@ -279,7 +294,49 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn primary(&mut self, argument: bool) -> NodeId {
+    pub(super) fn variable(&mut self, t: Token, argument: bool) -> Node {
+        let splatted = t.kind == K::SplattedVariable;
+        if splatted && !argument {
+            self.semantic_error("SplattingNotPermitted", t.span);
+        }
+        let text = &t.text(self.source)[1..];
+        let path = if let Some(braced) = text.strip_prefix('{') {
+            let mut chars = braced.strip_suffix('}').unwrap_or(braced).chars();
+            let mut out = String::new();
+            while let Some(c) = chars.next() {
+                out.push(if c == '`' {
+                    chars.next().unwrap_or(c)
+                } else {
+                    c
+                });
+            }
+            out
+        } else {
+            text.to_string()
+        };
+        let variable_path = if path
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case("using:"))
+        {
+            path[6..].into()
+        } else {
+            path
+        };
+        Node::VariableExpression {
+            variable_path,
+            splatted,
+        }
+    }
+
+    pub(super) fn is_using(&self, receiver: NodeId) -> bool {
+        matches!(self.tree.node(receiver), Node::VariableExpression { .. })
+            && self.span(receiver).text(self.source)[1..]
+                .trim_start_matches('{')
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("using:"))
+    }
+
+    pub(super) async fn primary(&mut self, argument: bool) -> NodeId {
         let Some(t) = self.input.peek() else {
             return self.hole("ExpectedValueExpression", self.input.position());
         };
@@ -292,39 +349,7 @@ impl Parser<'_> {
         }
         self.input.advance();
         let node = match t.kind {
-            K::Variable | K::SplattedVariable => {
-                let splatted = t.kind == K::SplattedVariable;
-                if splatted && !argument {
-                    self.semantic_error("SplattingNotPermitted", t.span);
-                }
-                let text = &t.text(self.source)[1..];
-                let path = if let Some(braced) = text.strip_prefix('{') {
-                    let mut chars = braced.strip_suffix('}').unwrap_or(braced).chars();
-                    let mut out = String::new();
-                    while let Some(c) = chars.next() {
-                        out.push(if c == '`' {
-                            chars.next().unwrap_or(c)
-                        } else {
-                            c
-                        });
-                    }
-                    out
-                } else {
-                    text.to_string()
-                };
-                let variable_path = if path
-                    .get(..6)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("using:"))
-                {
-                    path[6..].into()
-                } else {
-                    path
-                };
-                Node::VariableExpression {
-                    variable_path,
-                    splatted,
-                }
-            }
+            K::Variable | K::SplattedVariable => self.variable(t, argument),
             K::Number => match number::parse(t.text(self.source)) {
                 Some(value) => Node::ConstantExpression { value },
                 None => {
@@ -332,12 +357,15 @@ impl Parser<'_> {
                     Node::ErrorExpression { nested_ast: None }
                 }
             },
-            k if k.is_string() => return self.string(t),
+            k if k.is_string() => return self.string(t).await,
             K::LParen => {
-                return self.nested(|p| {
-                    p.newlines();
-                    let pipeline =
-                        if matches!(p.kind(), None | Some(K::RParen | K::Semicolon | K::RCurly)) {
+                return self
+                    .nested(async move |p| {
+                        p.newlines();
+                        let pipeline = if matches!(
+                            p.kind(),
+                            None | Some(K::RParen | K::Semicolon | K::RCurly)
+                        ) {
                             let at = p.missing("ExpectedExpression", t.span.end);
                             p.add(
                                 at,
@@ -350,23 +378,26 @@ impl Parser<'_> {
                                 },
                             )
                         } else {
-                            p.pipeline()
+                            p.pipeline().await
                         };
-                    p.newlines_before(K::RParen);
-                    let end = p.close(K::RParen, "MissingEndParenthesisInExpression");
-                    p.add(t.span.join(&end), Node::ParenExpression { pipeline })
-                });
+                        p.newlines_before(K::RParen);
+                        let end = p.close(K::RParen, "MissingEndParenthesisInExpression");
+                        p.add(t.span.join(&end), Node::ParenExpression { pipeline })
+                    })
+                    .await;
             }
-            K::DollarParen | K::AtParen => return self.subexpression(t),
-            K::AtCurly => return self.nested(|p| p.hashtable(t.span)),
+            K::DollarParen | K::AtParen => return self.subexpression(t).await,
+            K::AtCurly => return self.nested(async move |p| p.hashtable(t.span).await).await,
             K::LCurly => {
-                return self.nested(|p| {
-                    let script_block = p.script(Some(t.span));
-                    p.add(
-                        p.span(script_block),
-                        Node::ScriptBlockExpression { script_block },
-                    )
-                });
+                return self
+                    .nested(async move |p| {
+                        let script_block = p.script(Some(t.span)).await;
+                        p.add(
+                            p.span(script_block),
+                            Node::ScriptBlockExpression { script_block },
+                        )
+                    })
+                    .await;
             }
             _ => {
                 self.error("UnexpectedToken", t.span);
@@ -376,9 +407,9 @@ impl Parser<'_> {
         self.add(t.span, node)
     }
 
-    pub(super) fn subexpression(&mut self, t: Token) -> NodeId {
-        self.nested(|p| {
-            let (extent, traps, statements) = p.statements(Some(K::RParen));
+    pub(super) async fn subexpression(&mut self, t: Token) -> NodeId {
+        self.nested(async move |p| {
+            let (extent, traps, statements) = p.statements(Some(K::RParen)).await;
             let sub_expression = p.add(extent, Node::StatementBlock { statements, traps });
             let end = if let Some(close) = p.take(K::RParen) {
                 close.span
@@ -393,14 +424,15 @@ impl Parser<'_> {
             };
             p.add(t.span.join(&end), node)
         })
+        .await
     }
 
-    pub(super) fn bareword(&mut self, t: Token) -> NodeId {
+    pub(super) async fn bareword(&mut self, t: Token) -> NodeId {
         if t.kind == K::Generic
             && t.text(self.source)
                 .contains(super::interpolation::is_special)
         {
-            return self.expandable(t.span, t.span, StringKind::BareWord);
+            return self.expandable(t.span, t.span, StringKind::BareWord).await;
         }
         self.add(
             t.span,
@@ -411,7 +443,7 @@ impl Parser<'_> {
         )
     }
 
-    fn string(&mut self, t: Token) -> NodeId {
+    async fn string(&mut self, t: Token) -> NodeId {
         let raw = t.text(self.source);
         let here = matches!(t.kind, K::HereStringLiteral | K::HereStringExpandable);
         let single = matches!(t.kind, K::StringLiteral | K::HereStringLiteral);
@@ -456,11 +488,13 @@ impl Parser<'_> {
             )
         };
         if !single && inner.contains(super::interpolation::is_special) {
-            return self.expandable(
-                t.span,
-                Span::new(start, start + inner.len()),
-                string_constant_type,
-            );
+            return self
+                .expandable(
+                    t.span,
+                    Span::new(start, start + inner.len()),
+                    string_constant_type,
+                )
+                .await;
         }
         let value = if here {
             inner.into()
@@ -476,12 +510,8 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn member_access(&mut self, mut receiver: NodeId) -> NodeId {
-        let using = matches!(self.tree.node(receiver), Node::VariableExpression { .. })
-            && self.span(receiver).text(self.source)[1..]
-                .trim_start_matches('{')
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case("using:"));
+    pub(super) async fn member_access(&mut self, mut receiver: NodeId) -> NodeId {
+        let using = self.is_using(receiver);
         loop {
             self.input.set_mode(Mode::ExprOperator);
             let Some(t) = self.input.peek() else { break };
@@ -494,7 +524,7 @@ impl Parser<'_> {
                 self.newlines();
                 self.input.set_mode(Mode::ExprOperand);
                 let (index, end) = if self.can_start_operand() || self.kind() == Some(K::Comma) {
-                    let index = self.nested(|p| p.expression(true));
+                    let index = self.nested(async move |p| p.expression(true).await).await;
                     self.newlines_before(K::RBracket);
                     (index, self.close(K::RBracket, "MissingEndSquareBracket"))
                 } else {
@@ -513,7 +543,7 @@ impl Parser<'_> {
             } else if matches!(op, Some(Op::Dot | Op::QuestionDot | Op::ColonColon)) {
                 self.input.advance();
                 self.newlines();
-                receiver = self.member(receiver, op.unwrap());
+                receiver = self.member(receiver, op.unwrap()).await;
             } else {
                 break;
             }
@@ -532,8 +562,8 @@ impl Parser<'_> {
         receiver
     }
 
-    fn postfix(&mut self, primary: NodeId) -> NodeId {
-        let mut receiver = self.member_access(primary);
+    async fn postfix(&mut self, primary: NodeId) -> NodeId {
+        let mut receiver = self.member_access(primary).await;
         if matches!(self.operator(), Some(Op::PlusPlus | Op::MinusMinus)) {
             let t = self.input.advance().unwrap();
             self.check_target(receiver, false, true);
@@ -607,12 +637,12 @@ impl Parser<'_> {
         true
     }
 
-    fn member(&mut self, expression: NodeId, op: Op) -> NodeId {
+    async fn member(&mut self, expression: NodeId, op: Op) -> NodeId {
         self.input.set_mode(Mode::ExprOperand);
         let member = match self.kind() {
             Some(K::Identifier | K::Generic | K::Keyword(_)) => {
                 let token = self.input.advance().unwrap();
-                self.bareword(token)
+                self.bareword(token).await
             }
             Some(
                 K::Variable
@@ -624,13 +654,13 @@ impl Parser<'_> {
                 | K::LCurly
                 | K::AtParen
                 | K::AtCurly,
-            ) => self.primary(false),
+            ) => self.primary(false).await,
             _ => self.hole("MissingPropertyName", self.input.position()),
         };
         let is_static = op == Op::ColonColon;
         let null_conditional = op == Op::QuestionDot;
         let span = self.span(expression).join(&self.span(member));
-        let generic_type_arguments = self.method_types();
+        let generic_type_arguments = self.method_types().await;
         if self.kind() != Some(K::LParen) || !self.input.leading_trivia().is_empty() {
             return self.add(
                 span,
@@ -643,7 +673,7 @@ impl Parser<'_> {
             );
         }
         self.input.advance();
-        let (end, arguments) = self.method_arguments();
+        let (end, arguments) = self.method_arguments().await;
         self.add(
             span.join(&end),
             Node::InvokeMemberExpression {
@@ -657,12 +687,12 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn method_arguments(&mut self) -> (Span, Option<Vec<NodeId>>) {
+    pub(super) async fn method_arguments(&mut self) -> (Span, Option<Vec<NodeId>>) {
         self.newlines();
         let mut args = Vec::new();
         if !matches!(self.kind(), Some(K::RParen | K::Comma)) {
             loop {
-                args.push(self.nested(|p| p.expression(false)));
+                args.push(self.nested(async move |p| p.expression(false).await).await);
                 self.newlines_before(K::RParen);
                 self.newlines_before(K::Comma);
                 if self.take(K::Comma).is_none() {

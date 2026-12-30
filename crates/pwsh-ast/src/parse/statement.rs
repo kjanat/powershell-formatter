@@ -31,7 +31,7 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn statements(
+    pub(super) async fn statements(
         &mut self,
         stop: Option<K>,
     ) -> (Span, Option<Vec<NodeId>>, Vec<NodeId>) {
@@ -53,7 +53,7 @@ impl Parser<'_> {
                 continue;
             }
             let start = self.input.position();
-            let Some(mut statement) = self.try_statement(false) else {
+            let Some(mut statement) = self.try_statement(false).await else {
                 if let Some(t) = self.input.peek()
                     && Some(t.kind) != stop
                 {
@@ -123,7 +123,7 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn hashtable(&mut self, open: Span) -> NodeId {
+    pub(super) async fn hashtable(&mut self, open: Span) -> NodeId {
         let mut key_value_pairs = Vec::new();
         let mut keys = std::collections::HashSet::new();
         loop {
@@ -133,9 +133,9 @@ impl Parser<'_> {
                 None | Some(K::RCurly | K::RParen | K::RBracket) => break,
                 Some(K::Generic | K::Identifier | K::Keyword(_)) => {
                     let key = self.input.advance().unwrap();
-                    self.bareword(key)
+                    self.bareword(key).await
                 }
-                _ => self.unary(),
+                _ => self.unary().await,
             };
             // PowerShell checks literal keys by their string value at
             // parse time, so 1 and '1' collide even though their types differ.
@@ -153,7 +153,7 @@ impl Parser<'_> {
             let value = if self.operator() == Some(Op::Equals) {
                 self.input.advance();
                 self.newlines();
-                self.statement(false)
+                self.statement(false).await
             } else {
                 self.hole("MissingEqualsInHashLiteral", self.input.position())
             };
@@ -166,7 +166,7 @@ impl Parser<'_> {
         self.add(open.join(&end), Node::Hashtable { key_value_pairs })
     }
 
-    pub(super) fn block(&mut self) -> NodeId {
+    pub(super) async fn block(&mut self) -> NodeId {
         self.newlines();
         let Some(open) = self.take(K::LCurly) else {
             let at = self.missing("MissingStatementBlock", self.input.position());
@@ -178,7 +178,7 @@ impl Parser<'_> {
                 },
             );
         };
-        let (extent, traps, statements) = self.statements(Some(K::RCurly));
+        let (extent, traps, statements) = self.statements(Some(K::RCurly)).await;
         let end = self.block_end(open.span, extent);
         self.add(
             open.span.join(&end),
@@ -200,7 +200,7 @@ impl Parser<'_> {
         self.partial(span, children)
     }
 
-    pub(super) fn if_statement(&mut self) -> NodeId {
+    pub(super) async fn if_statement(&mut self) -> NodeId {
         let mut clauses = Vec::new();
         let begin = self.input.peek().unwrap().span;
         loop {
@@ -211,7 +211,7 @@ impl Parser<'_> {
                 return self.partial_if(begin.join(&keyword.span), clauses, None);
             };
             self.newlines();
-            let condition = if let Some(condition) = self.try_pipeline(false) {
+            let condition = if let Some(condition) = self.try_pipeline(false).await {
                 condition
             } else {
                 let span = self.missing("IfStatementMissingCondition", open.span.end);
@@ -247,7 +247,7 @@ impl Parser<'_> {
                 });
                 return self.partial_if(begin.join(&close.span), clauses, Some(condition));
             }
-            let body = self.block();
+            let body = self.block().await;
             clauses.push(Clause { condition, body });
             self.input.set_mode(Mode::StatementStart);
             self.newlines_before(K::Keyword(Keyword::ElseIf));
@@ -262,7 +262,7 @@ impl Parser<'_> {
                     self.missing("MissingStatementBlockAfterElse", t.span.end);
                     return self.partial_if(begin.join(&t.span), clauses, None);
                 }
-                else_clause = Some(self.block())
+                else_clause = Some(self.block().await)
             }
             let end = self.span(else_clause.unwrap_or(body));
             return self.add(

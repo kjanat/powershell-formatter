@@ -50,7 +50,7 @@ fn bounded_stack() {
         .spawn(|| {
             let source = "(".repeat(32_768) + "1" + &")".repeat(32_768);
             let result = parse(&source);
-            assert!(result.errors.iter().any(|e| e.id == "ScriptTooComplicated"));
+            assert!(result.is_valid(), "{:?}", result.errors.first());
             let tree = result.ast;
             let _ = tree.visit(tree.root(), Nested::Enter, |id, _| {
                 let _ = tree.text(id);
@@ -198,7 +198,23 @@ fn type_depth_counts_suffixes_above_generic_arguments() {
     );
     let at_limit = parse(&format!("[{ty}]"));
     assert!(at_limit.is_valid(), "{:?}", at_limit.errors);
-    assert!(!parse(&format!("[{ty}[]]")).is_valid());
+    let above = format!("[{ty}[]]");
+    assert!(parse(&above).is_valid());
+    let limits = pwsh_ast::ParseLimits {
+        type_depth: Some(64),
+        ..Default::default()
+    };
+    assert!(
+        pwsh_ast::parse_with_limits(&format!("[{ty}]"), limits)
+            .unwrap()
+            .is_valid()
+    );
+    let Err(error) = pwsh_ast::parse_with_limits(&above, limits) else {
+        panic!("expected a host limit")
+    };
+    assert_eq!(error.resource, pwsh_ast::ParseResource::TypeDepth);
+    assert_eq!(error.limit, 64);
+    assert_eq!(error.span.text(&above), "[");
     assert!(parse("[System.Collections.Generic.List[int[]]]$items").is_valid());
 }
 
@@ -212,7 +228,14 @@ fn suffixes_cannot_compound_the_depth_budget() {
     }
     let source = format!("[{name}]; Get-Item");
     let result = parse(&source);
-    assert!(!result.is_valid());
+    assert!(result.is_valid(), "{:?}", result.errors);
+    let limits = pwsh_ast::ParseLimits {
+        type_depth: Some(64),
+        ..Default::default()
+    };
+    assert!(
+        matches!(pwsh_ast::parse_with_limits(&source,limits), Err(e) if e.resource==pwsh_ast::ParseResource::TypeDepth)
+    );
     let tree = result.ast;
     let cmd = tree
         .find(tree.root(), Nested::Enter, |node| {

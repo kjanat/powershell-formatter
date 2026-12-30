@@ -193,11 +193,19 @@ pub fn compile(parsed: ParseResult) -> Result<CompiledScript, Error> {
 impl CompiledScript {
     /// Parse with the runtime's identifier casing rules and compile once.
     pub fn parse(source: &str) -> Result<Self, Error> {
-        compile(pwsh_ast::parse_with_casing(
-            source,
-            Default::default(),
-            ordinal_uppercase,
-        ))
+        Self::parse_with_limits(source, Default::default())
+    }
+
+    /// Apply the host's source budgets before lowering the tree.
+    pub fn parse_with_limits(source: &str, limits: pwsh_ast::ParseLimits) -> Result<Self, Error> {
+        let parsed =
+            pwsh_ast::parse_with_options(source, Default::default(), ordinal_uppercase, limits)
+                .map_err(|error| Error::ResourceLimit {
+                    resource: super::Resource::Parse(error.resource),
+                    limit: error.limit as u64,
+                    span: error.span,
+                })?;
+        compile(parsed)
     }
 
     /// Original text for resolving diagnostic spans.

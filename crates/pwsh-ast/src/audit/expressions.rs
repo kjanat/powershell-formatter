@@ -185,23 +185,35 @@ fn member_flags(fields: &mut Value, key: &str, flags: crate::MemberAttributes) {
 }
 
 fn type_name(tree: &Projection<'_>, t: &TypeName) -> Value {
-    let mut value = json!({"name":t.name,"fullName":t.full_name,
-        "assemblyName":t.assembly_name,"extent":extent(tree,t.extent)});
-    if let Some(parts) = &t.components {
-        if let Some(rank) = t.array_rank {
-            value["element"] = type_name(tree, &parts.base);
-            value["rank"] = json!(rank);
-        } else {
-            assert!(t.is_generic);
-            value["typeName"] = type_name(tree, &parts.base);
-            value["arguments"] = parts
-                .arguments
-                .iter()
-                .map(|arg| type_name(tree, arg))
-                .collect();
+    // The oracle contains the expanded spelling of each type component.
+    // Build it bottom up without recursing on the Rust call stack.
+    let mut pending = vec![(t, false)];
+    let mut values = Vec::new();
+    while let Some((ty, ready)) = pending.pop() {
+        if let Some(parts) = &ty.components
+            && !ready
+        {
+            pending.push((ty, true));
+            pending.extend(parts.arguments.iter().rev().map(|arg| (arg, false)));
+            pending.push((&parts.base, false));
+            continue;
         }
+        let mut value = json!({"name":ty.name.as_str(),"fullName":ty.full_name.as_str(),
+            "assemblyName":ty.assembly_name.as_deref(),"extent":extent(tree,ty.extent)});
+        if let Some(parts) = &ty.components {
+            if let Some(rank) = ty.array_rank {
+                value["element"] = values.pop().unwrap();
+                value["rank"] = json!(rank);
+            } else {
+                assert!(ty.is_generic);
+                value["arguments"] =
+                    Value::Array(values.split_off(values.len() - parts.arguments.len()));
+                value["typeName"] = values.pop().unwrap();
+            }
+        }
+        values.push(value);
     }
-    value
+    values.pop().unwrap()
 }
 
 fn node(tree: &Projection<'_>, id: NodeId) -> Value {
@@ -530,7 +542,7 @@ fn node(tree: &Projection<'_>, id: NodeId) -> Value {
             for segment in literal_segments {
                 assert!(value.get(segment.clone()).is_some());
             }
-            json!({"StringConstantType":format!("{string_constant_type:?}"),"Value":value,"NestedExpressions":list(nested_expressions)})
+            json!({"StringConstantType":format!("{string_constant_type:?}"),"Value":value.as_str(),"NestedExpressions":list(nested_expressions)})
         }
         StringConstantExpression {
             value,
