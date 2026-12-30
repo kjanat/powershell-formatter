@@ -1,13 +1,18 @@
-//! Safe facade for the versioned ICU C ABI used on Linux. Loading a single
+//! Safe facade for the versioned ICU C ABI used on Unix and Windows. Loading a single
 //! pair of libraries for the process keeps existing comparer keys stable.
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
+pub mod locale;
+#[cfg(any(unix, windows))]
+mod native;
+#[cfg(windows)]
+pub mod nls;
+#[cfg(any(unix, windows))]
 mod rules;
-#[cfg(target_os = "linux")]
-pub use linux::*;
+#[cfg(windows)]
+pub mod windows_zone;
+#[cfg(any(unix, windows))]
+pub use native::*;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(unix, windows)))]
 mod fallback {
     pub fn version() -> Option<[u8; 4]> {
         None
@@ -22,7 +27,7 @@ mod fallback {
         None
     }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(unix, windows)))]
 pub use fallback::*;
 
 /// Pairs whose width can be ignored independently of case, kana and

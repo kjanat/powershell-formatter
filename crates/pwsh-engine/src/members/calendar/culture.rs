@@ -22,7 +22,7 @@ pub(super) struct Profile {
     calendar: &'static str,
     optional: &'static str,
     patterns: [&'static str; 6],
-    host_short: std::sync::OnceLock<Option<ShortDates>>,
+    host_short: [std::sync::OnceLock<Option<ShortDates>>; 2],
 }
 
 struct ShortDates {
@@ -31,6 +31,17 @@ struct ShortDates {
 }
 
 impl ShortDates {
+    #[cfg(any(windows, test))]
+    fn prefer(mut self, first: String) -> Option<Self> {
+        self.separator = Self::separator(&first)?;
+        if let Some(i) = self.patterns.iter().position(|p| *p == first) {
+            self.patterns.swap(0, i);
+        } else {
+            self.patterns.insert(0, first);
+        }
+        Some(self)
+    }
+
     fn from_icu(raw: [String; 3]) -> Option<Self> {
         // ICU short, medium and yMd are deduplicated before translating
         // format fields. Distinct ICU eras can project to the same CLR "g".
@@ -117,24 +128,55 @@ impl ShortDates {
     }
 }
 
-pub(in crate::members) fn short_date(name: &str) -> Option<(&'static str, &'static str)> {
-    let local = profile(name)?.short_dates()?;
+pub(in crate::members) fn short_date(
+    name: &str,
+    overrides: bool,
+) -> Option<(&'static str, &'static str)> {
+    let local = profile(name)?.short_dates(overrides)?;
     Some((&local.patterns[0], &local.separator))
 }
 
 impl Profile {
-    fn short_dates(&'static self) -> Option<&'static ShortDates> {
+    fn short_dates(&'static self, overrides: bool) -> Option<&'static ShortDates> {
         if self.name.is_empty() {
             return None;
         }
-        self.host_short
-            .get_or_init(|| ShortDates::from_icu(pwsh_runtime::icu_short_dates(self.name)?))
+        let custom = cfg!(windows)
+            && overrides
+            && self.name.eq_ignore_ascii_case(pwsh_runtime::host_culture());
+        self.host_short[usize::from(custom)]
+            .get_or_init(|| {
+                #[cfg(windows)]
+                if pwsh_runtime::icu_version().is_none() {
+                    let patterns = pwsh_runtime::nls_date_patterns(self.name, custom)?;
+                    let separator = ShortDates::separator(patterns.first()?)?;
+                    return Some(ShortDates {
+                        patterns,
+                        separator,
+                    });
+                }
+                let dates = ShortDates::from_icu(pwsh_runtime::icu_short_dates(self.name)?)?;
+                // Even in ICU mode, .NET honors the Windows user's selected
+                // date pattern for their default culture. Keep ICU alternates.
+                #[cfg(windows)]
+                if custom
+                    && let Some(preferred) = pwsh_runtime::nls_date_patterns(self.name, true)
+                        .and_then(|v| v.into_iter().next())
+                {
+                    return dates.prefer(preferred);
+                }
+                Some(dates)
+            })
             .as_ref()
     }
 
-    pub(super) fn patterns(&'static self, format: char) -> impl Iterator<Item = &'static str> {
+    pub(super) fn patterns(
+        &'static self,
+        format: char,
+        overrides: bool,
+    ) -> impl Iterator<Item = &'static str> {
         let short = if format == 'd' {
-            self.short_dates()
+            self.short_dates(overrides)
         } else {
             None
         };
@@ -209,7 +251,7 @@ static CULTURES: LazyLock<HashMap<&str, Profile>> = LazyLock::new(|| {
                     calendar,
                     optional,
                     patterns: [d, dd, t, tt, m, y],
-                    host_short: std::sync::OnceLock::new(),
+                    host_short: Default::default(),
                 },
             )
         })
@@ -412,6 +454,7 @@ pub(super) fn field(
                                 type_name,
                                 name: c.as_ref().into(),
                                 read_only: false,
+                                use_user_override: c.use_user_override(),
                             }))
                         })
                         .collect();
@@ -440,7 +483,9 @@ pub(super) fn component_field(c: &CultureComponent, key: Property) -> Option<Val
         ("DateTimeFormatInfo", key) => {
             let f = match key {
                 Property::DateSeparator => {
-                    return Some(string(Culture::lookup(&c.name, 'N')?.date[4]));
+                    return Some(string(
+                        Culture::lookup_with_overrides(&c.name, 'N', c.use_user_override)?.date[4],
+                    ));
                 }
                 Property::ShortDatePattern => 'd',
                 Property::LongDatePattern => 'D',
@@ -451,7 +496,7 @@ pub(super) fn component_field(c: &CultureComponent, key: Property) -> Option<Val
                 Property::IsReadOnly => return Some(Value::Boolean(c.read_only)),
                 _ => return None,
             };
-            string(profile(&c.name)?.patterns(f).next()?)
+            string(profile(&c.name)?.patterns(f, c.use_user_override).next()?)
         }
         (_, Property::IsReadOnly) => Value::Boolean(c.read_only),
         (_, Property::TwoDigitYearMax) if c.type_name.ends_with("Calendar") => {
@@ -605,4 +650,22 @@ mod tests {
             assert_eq!(actual.separator, separator);
         }
     }
+}
+
+#[test]
+fn windows_user_date_promotes_an_alternate_or_inserts_a_new_pattern() {
+    let standard =
+        || ShortDates::from_icu(["M/d/yy".into(), "MMM d, y".into(), "M/d/y".into()]).unwrap();
+    let mut expected = standard().patterns;
+    let preferred = "yyyy-MM-dd".to_owned();
+    expected.insert(0, preferred.clone());
+    let selected = standard().prefer(preferred).unwrap();
+    assert_eq!(selected.patterns, expected);
+    assert_eq!(selected.separator, "-");
+    let mut expected = standard().patterns;
+    expected.swap(0, 1);
+    assert_eq!(
+        standard().prefer(expected[0].clone()).unwrap().patterns,
+        expected
+    );
 }

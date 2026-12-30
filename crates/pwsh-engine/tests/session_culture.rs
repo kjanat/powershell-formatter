@@ -312,3 +312,76 @@ fn comparer_factories_report_overload_and_argument_errors() {
         ]
     );
 }
+
+#[test]
+fn native_defaults_follow_the_host_and_ui_override_is_scoped() {
+    let mut host = Session::default();
+    assert_eq!(host.culture(), pwsh_runtime::host_culture());
+    assert_eq!(host.ui_culture(), pwsh_runtime::host_ui_culture());
+    let query = "[cultureinfo]::CurrentCulture.Name; [cultureinfo]::CurrentUICulture.Name";
+    let defaults = [text(host.culture()), text(host.ui_culture())];
+    assert_eq!(outputs(&mut host, query), defaults);
+
+    let mut session = Session::default();
+    session.set_culture("tr-TR");
+    session.set_ui_culture("nl-be");
+    assert_eq!(session.ui_culture(), "nl-BE");
+    let expected = [text("tr-TR"), text("nl-BE")];
+    assert_eq!(outputs(&mut session, query), expected);
+    assert_eq!(outputs(&mut session, "'i'.ToUpper()"), [text("İ")]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.with_culture(|_| {
+            assert_eq!(&*pwsh_runtime::current_ui_culture_info(), "nl-BE");
+            assert_eq!(outputs(&mut host, query), defaults);
+            assert_eq!(&*pwsh_runtime::current_ui_culture_info(), "nl-BE");
+            panic!("unwind through host callback")
+        });
+    }));
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"unwind through host callback")
+    );
+    assert_eq!(
+        &*pwsh_runtime::current_ui_culture_info(),
+        pwsh_runtime::host_ui_culture()
+    );
+    assert_eq!(outputs(&mut host, query), defaults);
+    assert_eq!(outputs(&mut session, query), expected);
+    session.set_ui_culture("");
+    assert_eq!(outputs(&mut session, query), [text("tr-TR"), text("")]);
+}
+
+#[test]
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn unix_ui_language_uses_the_messages_locale() {
+    if let Ok(expected) = std::env::var("PWSH_TEST_MESSAGE_LOCALE") {
+        let mut session = Session::default();
+        assert_eq!(
+            outputs(
+                &mut session,
+                "[cultureinfo]::CurrentCulture.Name; [cultureinfo]::CurrentUICulture.Name"
+            ),
+            [text(&expected), text(&expected)]
+        );
+        return;
+    }
+    for (all, expected) in [
+        (None, "nl-NL"),
+        (Some("fr_CA.UTF-8"), "fr-CA"),
+        (Some("en_US_POSIX"), ""),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "unix_ui_language_uses_the_messages_locale"])
+            .env("PWSH_TEST_MESSAGE_LOCALE", expected)
+            .env("LC_MESSAGES", "nl_NL.UTF-8")
+            .env("LC_TIME", "zh_CN.UTF-8")
+            .env("LANGUAGE", "en_GB")
+            .env("LANG", "tr_TR.UTF-8")
+            .env_remove("LC_ALL");
+        if let Some(all) = all {
+            command.env("LC_ALL", all);
+        }
+        assert!(command.status().unwrap().success());
+    }
+}

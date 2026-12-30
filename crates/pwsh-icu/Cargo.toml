@@ -9,8 +9,11 @@ repository.workspace   = true
 license.workspace      = true
 publish                = false
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target."cfg(any(unix, windows))".dependencies]
 libloading.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Time"] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

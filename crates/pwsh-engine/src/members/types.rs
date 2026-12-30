@@ -244,7 +244,10 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
         ("cultureinfo" | "globalization.cultureinfo", "invariantculture") => {
             Value::Culture(pwsh_runtime::invariant_culture_info())
         }
-        ("cultureinfo" | "globalization.cultureinfo", "currentculture" | "currentuiculture") => {
+        ("cultureinfo" | "globalization.cultureinfo", "currentuiculture") => {
+            Value::Culture(pwsh_runtime::current_ui_culture_info())
+        }
+        ("cultureinfo" | "globalization.cultureinfo", "currentculture") => {
             Value::Culture(pwsh_runtime::current_culture_info())
         }
         ("stringcomparer", _) => Value::Comparer(

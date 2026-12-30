@@ -198,11 +198,13 @@ Adapters contain no formatting policy.
 
 ## Safety
 
-Workspace Rust lints forbid unsafe code. The private [pwsh-icu](../crates/pwsh-icu/src/linux.rs)
+Workspace Rust lints forbid unsafe code. The private [pwsh-icu](../crates/pwsh-icu/src/lib.rs)
 crate uses its own lints for the C ABI boundary. It requires a safety comment
-for each unsafe block. The execution engine trusts the host's dynamic loader
-and its search path. It retains the ICU libraries for the life of the process
-and exposes safe operations for casing, dates and collation. The formatter
+for each unsafe block. The execution engine uses the Unix library search
+path for versioned ICU libraries, an absolute system path on Apple platforms
+and System32 on Windows. It retains ICU for the life of the process.
+The same crate wraps Core Foundation locale discovery and the Windows
+locale, time zone and National Language Support APIs. The formatter
 has no dependency on this crate.
 
 Formatting never executes

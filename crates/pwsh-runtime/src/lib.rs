@@ -68,10 +68,16 @@ mod globalization;
 pub use globalization::StringComparer;
 pub use globalization::current_culture;
 pub use globalization::current_culture_info;
+pub use globalization::current_ui_culture_info;
 pub use globalization::host_culture;
+pub use globalization::host_ui_culture;
 pub use globalization::icu_version;
 pub use globalization::invariant_culture_info;
 pub use globalization::ordinal_uppercase;
+#[cfg(windows)]
+pub use pwsh_icu::nls::change_case as nls_change_case;
+#[cfg(windows)]
+pub use pwsh_icu::nls::date_patterns as nls_date_patterns;
 pub use pwsh_icu::short_dates as icu_short_dates;
 use std::rc::Rc;
 use std::rc::Weak;
@@ -82,7 +88,7 @@ use std::sync::atomic::Ordering;
 pub type Output = Option<Value>;
 
 /// A timestamp with a validated count of 100 ns ticks since 0001-01-01.
-/// Linux sessions inherit the host time zone. The kind matters
+/// Unix and Windows sessions inherit the host time zone. The kind matters
 /// when formatting round-trip strings and reading the Kind property.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DateTime {

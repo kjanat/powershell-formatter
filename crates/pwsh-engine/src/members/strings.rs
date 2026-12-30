@@ -356,6 +356,13 @@ impl Call<'_> {
             Op::ToUpper | Op::ToUpperInvariant | Op::ToUpperOrdinal
         );
         let ordinal = matches!(self.method, Op::ToUpperOrdinal | Op::ToLowerOrdinal);
+        #[cfg(windows)]
+        if !ordinal
+            && pwsh_runtime::icu_version().is_none()
+            && let Some(mapped) = pwsh_runtime::nls_change_case(&name, self.text, upper)
+        {
+            return from_units(&mapped, self.span);
+        }
         // CLR string casing uses simple, length-preserving mappings.
         let mut units = Buffer::with_capacity(self.text.len());
         for code in char::decode_utf16(self.text.iter().copied()) {

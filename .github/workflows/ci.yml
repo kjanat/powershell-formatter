@@ -208,7 +208,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
-      - name: Check host culture and historical time-zone behavior
+      - run: rustup install
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare Rust with host PowerShell
         shell: pwsh
         run: |
           if (!$IsWindows) {
@@ -216,11 +218,21 @@ jobs:
             return
           }
           $original = (Get-TimeZone).Id
+          $nls = $env:DOTNET_SYSTEM_GLOBALIZATION_USENLS
           try {
             Set-TimeZone -Id 'Romance Standard Time'
-            ./tests/powershell-oracle/check-host.ps1
+            $env:DOTNET_SYSTEM_GLOBALIZATION_USENLS = '0'
+            pwsh -NoProfile -File tests/powershell-oracle/check-host.ps1
+            if ($LASTEXITCODE) { throw 'Windows ICU comparison failed' }
+            # The .NET globalization switch is read at process startup.
+            $env:DOTNET_SYSTEM_GLOBALIZATION_USENLS = '1'
+            pwsh -NoProfile -File tests/powershell-oracle/check-host.ps1
+            if ($LASTEXITCODE) { throw 'Windows NLS comparison failed' }
           }
-          finally { Set-TimeZone -Id $original }
+          finally {
+            $env:DOTNET_SYSTEM_GLOBALIZATION_USENLS = $nls
+            Set-TimeZone -Id $original
+          }
       - name: Check execution worker cleanup
         timeout-minutes: 3
         run: pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/check-runner.ps1 -LifecycleOnly

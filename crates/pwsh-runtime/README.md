@@ -55,9 +55,10 @@ larger temporary buffers on the current thread.
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
-- `DateTime::new` checks the range of 100 ns ticks. On Linux,
-  sessions use the local zone at first use (`TZ`, `TZDIR` or `/etc/localtime`).
-  Other platforms and unreadable zones default to UTC.
+- `DateTime::new` checks the range of 100 ns ticks. Sessions capture
+  the system zone on first use. Unix reads zoneinfo using `TZ`, `TZDIR`
+  or `/etc/localtime`. Windows reads the current dynamic time zone and
+  its historical transition rules. An unavailable zone defaults to UTC.
   Hosts can call `Session::set_time_zone` with `TimeZone::fixed(minutes)`
   or `TimeZone::new(initial, transitions)`. Each transition pairs an
   increasing UTC tick count with a `ZoneOffset` in minutes east of UTC and
@@ -76,15 +77,20 @@ larger temporary buffers on the current thread.
 - `CultureInfo` shares format objects across aliases. A writable copy
   owns independent formats. `Frame::cached_culture` returns the shared
   read-only instance for a canonical name until `clear_culture_cache`.
-  Set `Session::set_culture("tr-TR")` to override the host locale. An empty
-  name selects the invariant culture. Linux reads `LC_ALL`, `LC_MESSAGES`,
-  then `LANG`. A captured comparer retains its creation culture.
-- Linux resolves ICU at runtime, honoring `DOTNET_ICU_VERSION_OVERRIDE`.
-  `icu_version()` identifies the loaded build. Names, ordinal casing, linguistic
-  ordering and short date patterns use that build. The engine still uses
-  generated data for numeric patterns, calendar layouts, month names and
-  other culture metadata. Without Linux ICU it uses the checked-in mappings
-  and ICU4X collation. See [the two recorded runs](../../docs/oracles.md#host-behavior).
+  Unix uses ICU's default locale with a Core Foundation fallback on macOS.
+  Windows reads the user locale and preferred UI language separately.
+  `Session::set_culture("tr-TR")` overrides both. Use `Session::set_ui_culture`
+  to change just the UI language. An empty name selects the invariant
+  culture. A captured comparer retains its creation culture.
+- Linux and BSD load system ICU at runtime. Linux honors
+  `DOTNET_ICU_VERSION_OVERRIDE`. macOS uses `libicucore`. Windows uses
+  system ICU when available and Windows NLS otherwise. Set
+  `DOTNET_SYSTEM_GLOBALIZATION_USENLS=1` before startup to request NLS.
+  `icu_version()` identifies the loaded ICU build. Names, ordinal casing,
+  linguistic ordering and short dates use the native backend.
+  The engine retains generated data for numeric patterns, calendar layouts,
+  month names and other culture metadata. Where native services are
+  unavailable it uses checked-in mappings and ICU4X collation. See [the two recorded runs](../../docs/oracles.md#host-behavior).
 - Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
   prints handles at edges, so a cycle never triggers recursive formatting.

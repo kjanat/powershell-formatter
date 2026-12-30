@@ -42,6 +42,7 @@ struct Icu {
     _common: Library,
     _i18n: Library,
     version: [u8; 4],
+    locale: unsafe extern "C" fn() -> *const std::ffi::c_char,
     upper: Case,
     lower: Case,
     generator_open: GeneratorOpen,
@@ -54,7 +55,10 @@ struct Icu {
 static ICU: LazyLock<Option<Icu>> = LazyLock::new(load);
 
 fn suffixes(soname: &str) -> impl Iterator<Item = String> + '_ {
-    let components = soname.trim_start_matches("suse").split('.');
+    let components = soname
+        .trim_start_matches("suse")
+        .split('.')
+        .filter(|s| !s.is_empty());
     std::iter::once(String::new()).chain(components.scan(String::new(), |suffix, part| {
         suffix.push('_');
         suffix.push_str(part);
@@ -62,15 +66,9 @@ fn suffixes(soname: &str) -> impl Iterator<Item = String> + '_ {
     }))
 }
 
-fn open(soname: &str, major: u8) -> Option<Icu> {
-    // SAFETY: Only system ICU library names with integer versions are used.
-    // The process loader and its configured search path must be trusted.
-    let (common, i18n) = unsafe {
-        (
-            Library::new(format!("libicuuc.so.{soname}")).ok()?,
-            Library::new(format!("libicui18n.so.{soname}")).ok()?,
-        )
-    };
+// The two handles may refer to one shared library. Keep both references
+// alive for as long as any function pointer can be called.
+fn bind(common: Library, i18n: Library, soname: &str, major: Option<u8>) -> Option<Icu> {
     for suffix in suffixes(soname) {
         // SAFETY: These signatures are the stable C ABI in uversion.h,
         // uchar.h, ucol.h, udatpg.h and udat.h. Both libraries live as long as the function
@@ -82,11 +80,14 @@ fn open(soname: &str, major: u8) -> Option<Icu> {
             };
             let mut version = [0; 4];
             get_version(version.as_mut_ptr());
-            if version[0] != major {
+            if major.is_some_and(|m| version[0] != m) {
                 return None;
             }
             return Some(Icu {
                 version,
+                locale: *common
+                    .get(format!("uloc_getDefault{suffix}").as_bytes())
+                    .ok()?,
                 get_rules: *i18n
                     .get::<GetRules>(format!("ucol_getRules{suffix}").as_bytes())
                     .ok()?,
@@ -143,7 +144,75 @@ fn open(soname: &str, major: u8) -> Option<Icu> {
     None
 }
 
+#[cfg(windows)]
 fn load() -> Option<Icu> {
+    if std::env::var("DOTNET_SYSTEM_GLOBALIZATION_USENLS")
+        .is_ok_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+    {
+        return None;
+    }
+    fn system(name: &str) -> Option<Library> {
+        use libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32;
+        use libloading::os::windows::Library as WinLibrary;
+        // SAFETY: Only the fixed system ICU names below are passed. Restrict
+        // both the DLL and its dependencies to System32, as the CLR does.
+        unsafe { WinLibrary::load_with_flags(name, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+            .ok()
+            .map(Into::into)
+    }
+    if let Some(icu) = system("icu.dll") {
+        bind(icu, system("icu.dll")?, "", None)
+    } else {
+        bind(system("icuuc.dll")?, system("icuin.dll")?, "", None)
+    }
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn load() -> Option<Icu> {
+    // SAFETY: Apple's ICU implementation is in the system dyld cache.
+    // Use an absolute install name, including when no file exists on disk.
+    let open = || unsafe { Library::new("/usr/lib/libicucore.dylib") }.ok();
+    bind(open()?, open()?, "", None)
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn load() -> Option<Icu> {
+    // SAFETY: Load ICU from the configured Unix loader path. Version suffixes
+    // are restricted to numbers, dots and the fixed SUSE prefix below.
+    fn open(soname: &str, major: u8) -> Option<Icu> {
+        // SAFETY: Both names use the same validated version, checked again
+        // against u_getVersion before accepting the function table.
+        let (common, i18n) = unsafe {
+            (
+                Library::new(format!("libicuuc.so.{soname}")).ok()?,
+                Library::new(format!("libicui18n.so.{soname}")).ok()?,
+            )
+        };
+        bind(common, i18n, soname, Some(major))
+    }
+
+    // Some platforms, notably OpenBSD, use an independent ABI number.
+    // Discover the symbol suffix on the unversioned pair there.
+    fn unversioned() -> Option<Icu> {
+        // SAFETY: Fixed names loaded via the system loader.
+        let common = unsafe { Library::new("libicuuc.so") }.ok()?;
+        let mut suffix = String::new();
+        for major in (50..=u8::MAX).rev() {
+            // SAFETY: Probe the stable version symbol without calling it.
+            if unsafe { common.get::<Version>(format!("u_getVersion_{major}").as_bytes()) }.is_ok()
+            {
+                suffix = major.to_string();
+                break;
+            }
+        }
+        // SAFETY: Companion library from the same loader search path.
+        let i18n = unsafe { Library::new("libicui18n.so") }.ok()?;
+        bind(common, i18n, &suffix, suffix.parse().ok())
+    }
+    if cfg!(any(target_os = "openbsd", target_os = "android")) {
+        return unversioned();
+    }
+
     // Follow the .NET Unix ICU shim's override, major, major.minor and
     // major.minor.patch search order, including SUSE package names.
     let requested = std::env::var("DOTNET_ICU_VERSION_OVERRIDE").ok();
@@ -177,17 +246,41 @@ fn load() -> Option<Icu> {
             }
         }
     }
-    None
+    unversioned()
 }
 
 pub fn version() -> Option<[u8; 4]> {
     Some(ICU.as_ref()?.version)
 }
+/// ICU owns the nul-terminated locale name. Copy it before returning.
+pub fn default_locale() -> Option<String> {
+    // SAFETY: This call takes no parameters and the library stays loaded.
+    let ptr = unsafe { (ICU.as_ref()?.locale)() };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: uloc_getDefault returns a nul-terminated ICU locale identifier.
+    Some(
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .ok()?
+            .to_owned(),
+    )
+}
+
 pub fn upper(c: char) -> Option<char> {
+    #[cfg(windows)]
+    if ICU.is_none() {
+        return crate::nls::upper(c);
+    }
     // SAFETY: Every Rust char is a valid ICU UChar32.
     char::from_u32(unsafe { (ICU.as_ref()?.upper)(c as i32) } as u32)
 }
 pub fn lower(c: char) -> Option<char> {
+    #[cfg(windows)]
+    if ICU.is_none() {
+        return crate::nls::lower(c);
+    }
     // SAFETY: Every Rust char is a valid ICU UChar32.
     char::from_u32(unsafe { (ICU.as_ref()?.lower)(c as i32) } as u32)
 }
@@ -304,6 +397,7 @@ pub struct Options {
     pub case_level: bool,
     pub ignore_symbols: bool,
     pub numeric: bool,
+    pub string_sort: bool,
 }
 
 impl Collator {

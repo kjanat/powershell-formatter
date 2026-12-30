@@ -67,10 +67,13 @@ The full PowerShell refresh includes both. The comparison profile cannot
 publish the baseline runtime tables or execution recording.
 
 The [host probes](../tests/powershell-oracle/check-host.ps1) run separately on
-Linux, macOS and Windows with the system's globalization and zone data. CI
-reports the historical Brussels offset, the upper calendar bound, Canadian
-English date formatting and case-insensitive key behavior. Host results never
-rewrite the baseline. See [examples of version-dependent behavior](powershell-quirks.md#host-variation-in-name-matching).
+Linux, macOS and Windows with the system's globalization and zone data.
+PowerShell and Rust run the same [fixed script](../tests/powershell-oracle/host-cases.ps1)
+and compare their output records directly. This covers both culture names,
+the historical Brussels offset, summer and winter offsets, short dates,
+key replacement, indexed removal and Turkish comparison. Both engines
+also check the upper calendar bound. Windows repeats the comparison in a
+fresh process using NLS. Host results never rewrite the baseline. See [examples of version-dependent behavior](powershell-quirks.md#host-variation-in-name-matching).
 
 ## Execution oracle
 

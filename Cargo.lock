@@ -993,6 +993,7 @@ name = "pwsh-icu"
 version = "0.2.0"
 dependencies = [
  "libloading",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

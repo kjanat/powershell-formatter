@@ -29,12 +29,14 @@ impl Call<'_> {
             [f, p] => (Some(f), p),
             _ => return Err(self.missing()),
         };
-        let name = match provider {
-            Value::Null => pwsh_runtime::current_culture(),
-            Value::Culture(c) => c.format_name(true),
-            Value::CultureComponent(c) if c.type_name == "DateTimeFormatInfo" => c.name.clone(),
+        let (name, overrides) = match provider {
+            Value::Null => pwsh_runtime::current_culture_info().format_settings(true),
+            Value::Culture(c) => c.format_settings(true),
+            Value::CultureComponent(c) if c.type_name == "DateTimeFormatInfo" => {
+                (c.name.clone(), c.use_user_override)
+            }
             Value::CultureComponent(c) if c.type_name == "NumberFormatInfo" => {
-                pwsh_runtime::current_culture()
+                pwsh_runtime::current_culture_info().format_settings(true)
             }
             _ => return Err(self.missing()),
         };
@@ -66,7 +68,7 @@ impl Call<'_> {
         for f in ALL.chars().filter(|&f| requested.is_none_or(|ch| ch == f)) {
             match f {
                 'd' | 'D' | 't' | 'T' | 'm' | 'M' | 'y' | 'Y' => {
-                    for pattern in p.patterns(f) {
+                    for pattern in p.patterns(f, overrides) {
                         items.push(self.format(frame, date, pattern, provider)?)
                     }
                 }
@@ -77,8 +79,10 @@ impl Call<'_> {
                         date
                     };
                     let date_fmt = if matches!(f, 'g' | 'G') { 'd' } else { 'D' };
-                    for day in p.patterns(date_fmt) {
-                        for time in p.patterns(if matches!(f, 'f' | 'g') { 't' } else { 'T' }) {
+                    for day in p.patterns(date_fmt, overrides) {
+                        for time in
+                            p.patterns(if matches!(f, 'f' | 'g') { 't' } else { 'T' }, overrides)
+                        {
                             items.push(self.format(frame, d, &format!("{day} {time}"), provider)?)
                         }
                     }

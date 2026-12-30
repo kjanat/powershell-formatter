@@ -136,7 +136,7 @@ versions recorded next to the fixtures); normal `cargo nextest run` does not.
 Formatting is syntax transformation, not evaluation: no code execution, no
 network, no module imports, no filesystem access beyond the files the CLI is
 told to read. The formatter and its Rust crates forbid unsafe code. The
-separate execution engine loads Linux ICU through a [private binding](docs/architecture.md#safety).
+separate execution engine uses host globalization APIs through a [private binding](docs/architecture.md#safety).
 Command casing data is injected as JSON — never obtained from a live shell. See
 [SECURITY.md](SECURITY.md).
 

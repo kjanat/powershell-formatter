@@ -217,12 +217,15 @@ impl Culture {
     pub fn for_provider(provider: &Value, date: bool, kind: char) -> Option<Self> {
         match provider {
             Value::Null => Self::lookup(&pwsh_runtime::current_culture(), kind),
-            Value::Culture(c) => Self::lookup(&c.format_name(date), kind),
+            Value::Culture(c) => {
+                let (name, overrides) = c.format_settings(date);
+                Self::lookup_with_overrides(&name, kind, overrides)
+            }
             Value::CultureComponent(c)
                 if matches!(c.type_name, "NumberFormatInfo" | "DateTimeFormatInfo") =>
             {
                 if date == (c.type_name == "DateTimeFormatInfo") {
-                    Self::lookup(&c.name, kind)
+                    Self::lookup_with_overrides(&c.name, kind, c.use_user_override)
                 } else {
                     Self::lookup(&pwsh_runtime::current_culture(), kind)
                 }
@@ -231,6 +234,9 @@ impl Culture {
         }
     }
     pub fn lookup(name: &str, kind: char) -> Option<Self> {
+        Self::lookup_with_overrides(name, kind, true)
+    }
+    pub fn lookup_with_overrides(name: &str, kind: char, overrides: bool) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         let lookup = |key: &str| match kind {
             'U' => TABLE.gregorian.get(key).or_else(|| TABLE.names.get(key)),
@@ -256,7 +262,9 @@ impl Culture {
             symbols: &TABLE.symbols[row[0]],
             date: {
                 let mut patterns = date.patterns;
-                if let Some((pattern, separator)) = crate::members::calendar::short_date(&name) {
+                if let Some((pattern, separator)) =
+                    crate::members::calendar::short_date(&name, overrides)
+                {
                     patterns[0] = pattern;
                     patterns[4] = separator;
                 }

@@ -26,7 +26,7 @@ sha1.workspace         = true
 [dev-dependencies]
 divan.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target."cfg(unix)".dependencies]
 tz-rs.workspace = true
 
 [lints]

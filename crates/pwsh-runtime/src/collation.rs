@@ -14,8 +14,10 @@ use std::cmp::Ordering;
 
 pub struct Collator(Backend, CompareOptions);
 enum Backend {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(unix, windows))]
     Native(std::rc::Rc<pwsh_icu::Collator>),
+    #[cfg(windows)]
+    Nls(pwsh_icu::nls::Collator),
     Portable(Box<CollatorBorrowed<'static>>),
 }
 
@@ -38,6 +40,11 @@ fn width_base(unit: u16) -> u16 {
 }
 
 impl Collator {
+    /// Whether comparison and sort keys use a native host service.
+    pub fn is_native(&self) -> bool {
+        !matches!(self.0, Backend::Portable(_))
+    }
+
     pub fn new(name: &str, ignore_case: bool) -> Option<Self> {
         Self::with_options(
             name,
@@ -60,10 +67,10 @@ impl Collator {
         } else {
             Strength::Tertiary
         };
-        #[cfg(target_os = "linux")]
-        if let Some(c) = pwsh_icu::Collator::new(
-            name,
-            pwsh_icu::Options {
+        #[cfg(any(unix, windows))]
+        {
+            let options = pwsh_icu::Options {
+                string_sort: flags.contains(CompareOptions::STRING_SORT),
                 ignore_width: flags.contains(CompareOptions::IGNORE_WIDTH),
                 ignore_kana: flags.contains(CompareOptions::IGNORE_KANA_TYPE),
                 strength: match strength {
@@ -74,9 +81,16 @@ impl Collator {
                 case_level: !ignore_case && strength == Strength::Primary,
                 numeric: flags.contains(CompareOptions::NUMERIC_ORDERING),
                 ignore_symbols: flags.contains(CompareOptions::IGNORE_SYMBOLS),
-            },
-        ) {
-            return Some(Self(Backend::Native(c), flags));
+            };
+            #[cfg(windows)]
+            if pwsh_icu::version().is_none()
+                && let Some(c) = pwsh_icu::nls::Collator::new(name, options)
+            {
+                return Some(Self(Backend::Nls(c), flags));
+            }
+            if let Some(c) = pwsh_icu::Collator::new(name, options) {
+                return Some(Self(Backend::Native(c), flags));
+            }
         }
         Self::portable(name, flags, strength)
     }
@@ -129,16 +143,18 @@ impl Collator {
 
     fn compare(&self, left: &[u16], right: &[u16]) -> Ordering {
         match &self.0 {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(unix, windows))]
             Backend::Native(c) => c.compare(left, right),
+            #[cfg(windows)]
+            Backend::Nls(c) => c.compare(left, right),
             Backend::Portable(c) => c.compare_utf16(left, right),
         }
     }
     pub fn compare_utf16(&self, left: &[u16], right: &[u16]) -> Ordering {
         // The native rules already include the requested distinctions.
-        #[cfg(target_os = "linux")]
-        if let Backend::Native(c) = &self.0 {
-            return c.compare(left, right);
+        #[cfg(any(unix, windows))]
+        if !matches!(&self.0, Backend::Portable(_)) {
+            return self.compare(left, right);
         }
         let a_units = self.portable_units(left);
         let b_units = self.portable_units(right);
@@ -210,8 +226,10 @@ impl Collator {
     /// width and kana distinctions can share a bucket and compare unequal.
     pub fn sort_key(&self, units: &[u16]) -> Vec<u8> {
         match &self.0 {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(unix, windows))]
             Backend::Native(c) => c.sort_key(units),
+            #[cfg(windows)]
+            Backend::Nls(c) => c.sort_key(units),
             Backend::Portable(c) => {
                 let mut key = Vec::new();
                 let Ok(()) = c.write_sort_key_utf16_to(&self.portable_units(units), &mut key);

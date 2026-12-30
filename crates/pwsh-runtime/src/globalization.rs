@@ -20,41 +20,27 @@ pub fn ordinal_uppercase(c: char) -> char {
 }
 
 #[derive(Clone)]
-pub(crate) struct Culture(CultureInfo);
+pub(crate) struct Culture {
+    formatting: CultureInfo,
+    ui: CultureInfo,
+}
 
 fn canonical_name(name: &str) -> String {
     name.parse::<icu_locale::Locale>()
         .map_or_else(|_| name.to_owned(), |locale| locale.to_string())
 }
 
+static DEFAULTS: std::sync::LazyLock<(String, Option<String>)> =
+    std::sync::LazyLock::new(pwsh_icu::locale::host);
+
 pub fn host_culture() -> &'static str {
-    static DEFAULT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        #[cfg(target_os = "linux")]
-        {
-            let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-                .into_iter()
-                .filter_map(|key| std::env::var(key).ok())
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
-            let name = locale.split(['.', '@']).next().unwrap_or_default();
-            if matches!(name, "" | "C" | "POSIX") {
-                return String::new();
-            }
-            let mut culture = canonical_name(&name.replace('_', "-"));
-            if let Some((_, modifier)) = locale.split_once('@')
-                && !modifier.is_empty()
-                && modifier.bytes().all(|c| c.is_ascii_alphanumeric())
-            {
-                culture.push('-');
-                culture.push_str(&modifier.to_ascii_uppercase());
-            }
-            culture
-        }
-        #[cfg(not(target_os = "linux"))]
-        "en-US".into()
-    });
-    &DEFAULT
+    &DEFAULTS.0
 }
+
+pub fn host_ui_culture() -> &'static str {
+    DEFAULTS.1.as_deref().unwrap_or_else(host_culture)
+}
+
 impl Default for Culture {
     fn default() -> Self {
         HOST.with(Clone::clone)
@@ -63,17 +49,31 @@ impl Default for Culture {
 
 thread_local! {
     static INVARIANT: CultureInfo = CultureInfo::new("", true, false);
-    static HOST: Culture = Culture::new(host_culture());
+    static HOST: Culture = {
+        let mut culture = Culture::new(host_culture());
+        if let Some(ui) = DEFAULTS.1.as_deref() {
+            culture.ui = culture_info(ui);
+        }
+        culture
+    };
     static ACTIVE: RefCell<Culture> = RefCell::new(Culture::default());
+}
+
+fn culture_info(name: &str) -> CultureInfo {
+    if name.is_empty() {
+        invariant_culture_info()
+    } else {
+        CultureInfo::new(name, true, true)
+    }
 }
 
 impl Culture {
     fn new(name: &str) -> Self {
-        Self(if name.is_empty() {
-            invariant_culture_info()
-        } else {
-            CultureInfo::new(name, true, true)
-        })
+        let formatting = culture_info(name);
+        Self {
+            ui: formatting.clone(),
+            formatting,
+        }
     }
 
     fn scope<R>(self, run: impl FnOnce() -> R) -> R {
@@ -89,11 +89,15 @@ impl Culture {
 }
 
 pub fn current_culture() -> Rc<str> {
-    ACTIVE.with_borrow(|c| c.0.name())
+    ACTIVE.with_borrow(|c| c.formatting.name())
 }
 
 pub fn current_culture_info() -> CultureInfo {
-    ACTIVE.with_borrow(|c| c.0.clone())
+    ACTIVE.with_borrow(|c| c.formatting.clone())
+}
+
+pub fn current_ui_culture_info() -> CultureInfo {
+    ACTIVE.with_borrow(|c| c.ui.clone())
 }
 
 pub fn invariant_culture_info() -> CultureInfo {
@@ -148,7 +152,7 @@ impl StringComparer {
     }
 
     pub fn for_culture(name: &str, ignore_case: bool) -> Self {
-        Self::from_info(Culture::new(name).0, Self::case_options(ignore_case))
+        Self::from_info(culture_info(name), Self::case_options(ignore_case))
     }
 
     fn case_options(ignore_case: bool) -> CompareOptions {
@@ -164,7 +168,7 @@ impl StringComparer {
         if options.intersects(CompareOptions::ORDINAL | CompareOptions::ORDINAL_IGNORE_CASE) {
             return None;
         }
-        Some(Self::from_info(Culture::new(name).0, options))
+        Some(Self::from_info(culture_info(name), options))
     }
 
     pub fn options(&self) -> CompareOptions {
@@ -203,13 +207,22 @@ impl From<StringComparison> for StringComparer {
 }
 
 impl Session {
-    /// Set the default formatting and comparison culture. An empty name selects invariant.
+    /// Set both formatting and UI culture. An empty name selects invariant.
     pub fn set_culture(&mut self, name: &str) {
         self.culture = Culture::new(&canonical_name(name));
     }
 
     pub fn culture(&self) -> &str {
-        &self.culture.0
+        &self.culture.formatting
+    }
+
+    /// Override UI resource selection independently of formatting and comparison.
+    pub fn set_ui_culture(&mut self, name: &str) {
+        self.culture.ui = culture_info(&canonical_name(name));
+    }
+
+    pub fn ui_culture(&self) -> &str {
+        &self.culture.ui
     }
 
     pub fn with_culture<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
