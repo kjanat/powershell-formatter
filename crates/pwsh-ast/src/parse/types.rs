@@ -110,6 +110,25 @@ struct Arguments {
 }
 
 impl Parser<'_> {
+    // Several unterminated wrappers may end at the same offset. Keep
+    // the innermost diagnostic and its continuation flag once.
+    fn missing_type_close(&mut self, at: usize, incomplete: bool) {
+        let id = "EndSquareBracketExpectedAtEndOfAttribute";
+        let span = Span::new(at, at);
+        if self
+            .errors
+            .last()
+            .is_some_and(|e| e.id == id && e.span == span)
+        {
+            return;
+        }
+        if incomplete {
+            self.missing(id, at);
+        } else {
+            self.error(id, span);
+        }
+    }
+
     pub(super) async fn bracket_type(&mut self) -> (Span, TypeName) {
         let open = self.input.advance().unwrap().span;
         self.newlines();
@@ -132,11 +151,12 @@ impl Parser<'_> {
             // The error follows the last consumed token. The expression
             // itself ends at the retained type, excluding dropped suffixes.
             if !name.name.is_empty() {
-                let at = self.input.position();
-                self.error(
-                    "EndSquareBracketExpectedAtEndOfAttribute",
-                    Span::new(at, at),
-                );
+                let at = if self.kind().is_none() {
+                    self.input.end_offset()
+                } else {
+                    self.input.position()
+                };
+                self.missing_type_close(at, false);
             }
             name.extent
         };
@@ -228,6 +248,38 @@ impl Parser<'_> {
         Some(())
     }
 
+    // Assembly tokens are literal text, including '$' and '@'. A space
+    // separates a following operand unless it adjoins a property separator.
+    fn assembly_spec(&mut self) -> Option<(Arc<str>, usize)> {
+        let mut spec = String::new();
+        let mut after_separator = true;
+        while let Some(token) = self.input.peek() {
+            if matches!(
+                token.kind,
+                K::RBracket | K::Semicolon | K::Newline | K::RParen | K::RCurly
+            ) {
+                break;
+            }
+            let text = token.text(self.source);
+            let separator = matches!(text, "," | "=");
+            if !separator && !after_separator && !self.input.leading_trivia().is_empty() {
+                break;
+            }
+            spec.push_str(if text == "," { ", " } else { text });
+            after_separator = separator;
+            self.input.advance();
+        }
+        let position = self.input.position();
+        let end = self
+            .input
+            .leading_trivia()
+            .iter()
+            .take_while(|t| t.text(self.source).trim().is_empty())
+            .last()
+            .map_or(position, |t| t.span.end);
+        (!spec.is_empty()).then(|| (spec.into(), end))
+    }
+
     pub(super) async fn type_name(&mut self, assembly: bool) -> Option<TypeName> {
         let mut spelling = Spelling::default();
         let mut parents = Vec::<Arguments>::new();
@@ -256,7 +308,17 @@ impl Parser<'_> {
                         invalid_rank_on = Some(current);
                         continue;
                     }
-                    let end = close?.span.end;
+                    let end = if let Some(close) = close {
+                        close.span.end
+                    } else {
+                        // A comma commits to a rectangular array. Keep
+                        // its rank even when the closing delimiter is lost.
+                        let at = commas?.end;
+                        self.missing_type_close(at, false);
+                        self.input
+                            .peek()
+                            .map_or(self.input.end_offset(), |t| t.span.end)
+                    };
                     spelling.text.push('[');
                     spelling.text.extend(std::iter::repeat_n(',', rank - 1));
                     spelling.text.push(']');
@@ -269,6 +331,12 @@ impl Parser<'_> {
                         arguments: vec![],
                         height,
                     });
+                } else if self.kind().is_none() {
+                    // Keep the preceding type and report the absent outer
+                    // bracket at its own position.
+                    if base.base.is_none() {
+                        self.missing("MissingTypename", open.span.end);
+                    }
                 } else if base.base.is_some() {
                     let span = self.input.peek()?.span;
                     self.skip_repeated_arguments(span)?;
@@ -286,26 +354,20 @@ impl Parser<'_> {
             }
 
             let allow_assembly = parents.last().map_or(assembly, |p| p.bracketed);
-            if allow_assembly && self.take(K::Comma).is_some() {
-                let start = self.input.peek()?.span.start;
-                while !matches!(
-                    self.kind(),
-                    None | Some(K::RBracket | K::Semicolon | K::Newline | K::RParen | K::RCurly)
-                ) {
-                    self.input.advance();
-                }
-                let end = self.input.position();
-                if end <= start {
-                    return None;
-                }
-                // An assembly after a rejected suffix still qualifies the
-                // element, but the invalid suffix stays outside its extent.
-                let extent_end = if invalid_rank_on == Some(current) {
-                    spelling.parts[current].extent.end
+            if allow_assembly && let Some(comma) = self.take(K::Comma) {
+                if let Some((spec, end)) = self.assembly_spec() {
+                    // An assembly after a rejected suffix still qualifies the
+                    // element, but the invalid suffix stays outside its extent.
+                    let extent_end = if invalid_rank_on == Some(current) {
+                        spelling.parts[current].extent.end
+                    } else {
+                        end
+                    };
+                    spelling.qualify(current, spec, extent_end);
                 } else {
-                    end
-                };
-                spelling.qualify(current, self.source[start..end].into(), extent_end);
+                    let at = comma.span.end;
+                    self.error("MissingAssemblyNameSpecification", Span::new(at, at));
+                }
             }
             let Some(parent) = parents.last_mut() else {
                 return Some(spelling.finish());
@@ -323,7 +385,14 @@ impl Parser<'_> {
                 current = self.type_leaf(&mut spelling, parents.len()).await?;
                 continue;
             }
-            let end = self.take(K::RBracket)?.span.end;
+            let end = if let Some(close) = self.take(K::RBracket) {
+                close.span.end
+            } else if self.kind().is_none() {
+                self.missing_type_close(self.input.end_offset(), true);
+                spelling.parts[current].extent.end
+            } else {
+                return None;
+            };
             spelling.text.push(']');
             let parent = parents.pop().unwrap();
             let base = &spelling.parts[parent.base];

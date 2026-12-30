@@ -210,3 +210,97 @@ fn deeply_qualified_types_materialize_the_requested_spelling_without_recursive_c
         .join()
         .unwrap();
 }
+
+#[test]
+fn incomplete_array_and_generic_suffixes_keep_the_element_type() {
+    for (source, name, incomplete) in [
+        ("[int[", "int", true),
+        ("[int[,", "int[,]", false),
+        ("[int[,,", "int[,,]", false),
+        ("[int[][", "int[]", false),
+        ("[int[foo", "int[foo]", true),
+        ("[int[foo]", "int[foo]", false),
+    ] {
+        let parsed = parse(source);
+        assert_eq!(expression(&parsed.ast).name, name, "{source}");
+        let errors = &parsed.errors;
+        assert_eq!(
+            errors.len(),
+            if source == "[int[" { 2 } else { 1 },
+            "{source} {errors:?}"
+        );
+        if source == "[int[" {
+            assert_eq!(errors[0].id, "MissingTypename");
+        }
+        assert_eq!(
+            errors.last().unwrap().id,
+            "EndSquareBracketExpectedAtEndOfAttribute"
+        );
+        assert_eq!(
+            errors.iter().any(|e| e.incomplete_input),
+            incomplete,
+            "{source}: {errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.span == Span::new(source.len(), source.len()))
+        );
+    }
+}
+
+#[test]
+fn assembly_spec_keeps_literal_sigil_names_but_recovers_before_an_operand() {
+    for spec in [
+        "$MyAssembly",
+        "@Example",
+        "Some$Assembly",
+        "Asm$1",
+        "Asm, Version=$ver",
+    ] {
+        let source = format!("[int[],{spec}]");
+        let parsed = parse(&source);
+        assert!(parsed.is_valid(), "{source} {:?}", parsed.errors);
+        assert_eq!(expression(&parsed.ast).assembly_name.as_deref(), Some(spec));
+    }
+    let trailing = "[int, A ";
+    let parsed = parse(trailing);
+    assert_eq!(parsed.errors.len(), 1);
+    assert_eq!(
+        parsed.errors[0].span,
+        Span::new(trailing.len(), trailing.len())
+    );
+    let parsed = parse("[int,Asm,Version = 1.0 ]");
+    let ty = expression(&parsed.ast);
+    assert_eq!(ty.full_name, "int,Asm, Version=1.0");
+    assert_eq!(
+        ty.extent.text(parsed.ast.source()),
+        "int,Asm,Version = 1.0 "
+    );
+    for suffix in [String::new(), format!("[{}]", ",".repeat(32))] {
+        let missing = parse(&format!("[int{suffix},]"));
+        let error = missing.errors.last().unwrap();
+        assert_eq!(error.id, "MissingAssemblyNameSpecification");
+        assert_eq!(error.span.start, 5 + suffix.len());
+        assert_eq!(expression(&missing.ast).name, "int");
+        let source = format!("[int{suffix},Asm $x");
+        let parsed = parse(&source);
+        let id = parsed
+            .ast
+            .find(parsed.ast.root(), Nested::Enter, |n| {
+                matches!(n, Node::TypeConstraint { .. })
+            })
+            .unwrap();
+        let Node::TypeConstraint { type_name } = &parsed.ast[id] else {
+            unreachable!()
+        };
+        assert_eq!(type_name.full_name, "int,Asm");
+        assert_eq!(
+            type_name.extent.text(&source),
+            if suffix.is_empty() { "int,Asm " } else { "int" }
+        );
+        let error = parsed.errors.last().unwrap();
+        assert_eq!(error.id, "EndSquareBracketExpectedAtEndOfAttribute");
+        assert_eq!(error.span.start, 8 + suffix.len());
+    }
+}

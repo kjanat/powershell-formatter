@@ -276,6 +276,11 @@ Only the 201- and 256-layer scripts produce a diagnostic. The CLR restricts
 **each individual array** to 32 dimensions. Rust reports
 `ArrayHasTooManyDimensions` for rank 33 and keeps the surrounding type.
 
+A related recovery difference concerns an unfinished suffix such as
+`[int[,`. Both parsers recover `int[,]` and report a missing bracket at
+offset 6. The SDK ends the recovered type at 7, one position past the
+source. Rust ends it at 6 so that slicing by its extent remains valid.
+
 [Raw SDK depth result](../tests/powershell-oracle/ast/fixtures/jagged-depth.json)
 · [Rank recovery](../tests/powershell-oracle/ast/fixtures/recovery-array-rank.json)
 · [Native boundary tests](../crates/pwsh-ast/tests/type_paths.rs)
