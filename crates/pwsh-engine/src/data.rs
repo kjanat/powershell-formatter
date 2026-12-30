@@ -1272,7 +1272,16 @@ pub(super) fn set_index(
                 coordinates(coords, rank, span)?
             };
             let index = array.offset(&coords).ok_or_else(unsupported)?;
-            if array.element_signature().is_some() {
+            // Interface and base-class slots can store a boxed value as is.
+            // Concrete slots still require PowerShell conversion (in
+            // particular, a null assigned to a string becomes empty).
+            let element = array.element_type();
+            let boxed = matches!(element, "ValueType" | "Enum" | "Array")
+                || pwsh_runtime::TypeId::find(element)
+                    .is_some_and(pwsh_runtime::TypeId::is_interface);
+            if array.element_signature().is_some()
+                || (boxed && frame.validate_element(element, &value).is_ok())
+            {
                 return frame
                     .replace(*h, index, value)
                     .map_err(|_| Error::Invocation {
@@ -1281,7 +1290,7 @@ pub(super) fn set_index(
                         message: "Object cannot be stored in an array of this type.".into(),
                     });
             }
-            let element = array.element_type().to_owned();
+            let element = element.to_owned();
             let value = convert(frame, &element, value, span)?;
             frame.replace(*h, index, value).map_err(|_| unsupported())
         }

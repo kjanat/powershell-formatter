@@ -293,3 +293,315 @@ fn boxed_scalar_stores_check_the_closed_interface_or_nullable_type() {
         );
     }
 }
+
+#[test]
+fn copy_to_checks_closed_array_elements_even_for_empty_arrays() {
+    assert_eq!(
+        records(
+            r#"
+        $list=[Collections.Generic.List[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $iface=[Collections.Generic.IEnumerable[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $a=$l.ToArray($list)
+        $b=$l.ToArray($iface)
+        $a.CopyTo($b,0)
+        $b.CopyTo($a,0)
+        $a.CopyTo($l.ToArray([Collections.Generic.List[string]]),0)
+        $a.CopyTo($l.ToArray($list.MakeArrayType()),0)
+        $a.CopyTo($l.ToArray([Collections.Generic.IEnumerable[string]]),0)
+        $b.CopyTo($l.ToArray([int]),0)
+        $b.Length
+        "#
+        ),
+        [
+            Err("ArrayTypeMismatchException"),
+            Err("ArrayTypeMismatchException"),
+            Err("ArrayTypeMismatchException"),
+            Ok(Value::Int32(0)),
+        ]
+    );
+}
+
+#[test]
+fn copy_to_supports_vector_interfaces_and_checks_each_downcast() {
+    assert_eq!(
+        records(
+            r#"
+        $iface=[Collections.Generic.IEnumerable[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $vector=$t.MakeArrayType()
+        $a=$l.ToArray($t)
+        $null=$l.Add($a)
+        $null=$l.Add($a)
+        $src=$l.ToArray($vector)
+        $dst=$l.ToArray($iface)
+        $dst[0]=$null
+        $src.CopyTo($dst,0)
+        $dst[0].Equals($a)
+        $dst[0]=$null
+        $dst.CopyTo($src,0)
+        $null -eq $src[0]
+        $list=[Collections.Generic.List[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $l.Clear()
+        $null=$l.Add($null)
+        $null=$l.Add($null)
+        $other=$l.ToArray($list)
+        $dst[1]=$a
+        $dst.CopyTo($other,0)
+        "#
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(true)),
+            Err("InvalidCastException")
+        ]
+    );
+}
+
+#[test]
+fn failed_copy_to_keeps_the_successful_prefix_and_the_unwritten_tail() {
+    assert_eq!(
+        records(
+            r#"
+        $null=$l.Add(1)
+        $null=$l.Add(2)
+        $dst=$l.ToArray([IComparable[int]])
+        $src=[object[]](42,'bad')
+        $src.CopyTo($dst,0)
+        $dst[0]
+        $dst[1]
+        $ints=[int[]](0,0)
+        $dst.CopyTo($ints,0)
+        $ints[0]
+        $ints[1]
+        $ints.CopyTo($dst,0)
+        $dst[0]
+        "#
+        ),
+        [
+            Err("InvalidCastException"),
+            Ok(Value::Int32(42)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Int32(42)),
+            Ok(Value::Int32(2)),
+            Ok(Value::Int32(42))
+        ]
+    );
+}
+
+#[test]
+fn nullable_element_storage_is_distinct_from_its_value_type() {
+    assert_eq!(
+        records(
+            r#"
+        $a=$l.ToArray([Nullable[int]])
+        $b=$l.ToArray([int])
+        $a.CopyTo($b,0)
+        $b.CopyTo($a,0)
+        $a.CopyTo($a,0)
+        $a.Length
+        "#
+        ),
+        [
+            Err("ArrayTypeMismatchException"),
+            Err("ArrayTypeMismatchException"),
+            Ok(Value::Int32(0))
+        ]
+    );
+}
+
+#[test]
+fn copy_to_does_not_render_shared_parameter_trees() {
+    let source = format!(
+        r#"
+        $d=$t.GetGenericTypeDefinition()
+        {}
+        $list=[Collections.Generic.List[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $iface=[Collections.Generic.IEnumerable[int]].GetGenericTypeDefinition().MakeGenericType($t)
+        $null=$l.Add($null)
+        $a=$l.ToArray($list)
+        $b=$l.ToArray($iface)
+        $a.CopyTo($b,0)
+        $b.CopyTo($a,0)
+        $null -eq $a[0]
+    "#,
+        "$t=$d.MakeGenericType($t,$t);".repeat(32)
+    );
+    assert_eq!(records(&source), [Ok(Value::Boolean(true))]);
+}
+
+#[test]
+fn copy_to_named_interfaces_checks_boxed_values_and_array_references() {
+    assert_eq!(
+        records(
+            r#"
+        $null=$l.Add(1)
+        $s=$l.ToArray([IComparable[int]])
+        $d=$l.ToArray([IComparable])
+        $d[0]=$null
+        $s.CopyTo($d,0)
+        $d[0]
+        $v=$l.ToArray([ValueType])
+        $v[0]=$null
+        $s.CopyTo($v,0)
+        $v[0]
+        $l.Clear()
+        $a=$l.ToArray([Collections.Generic.List[int]])
+        $null=$l.Add($a)
+        $s=$l.ToArray([Collections.Generic.List[int][]])
+        $d=$l.ToArray([Collections.IEnumerable])
+        $d[0]=$null
+        $s.CopyTo($d,0)
+        $d[0].Equals($a)
+        $v=$l.ToArray([Array])
+        $v[0]=$null
+        $s.CopyTo($v,0)
+        $v[0].Equals($a)
+    "#
+        ),
+        [
+            Ok(Value::Int32(1)),
+            Ok(Value::Int32(1)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(true))
+        ]
+    );
+}
+
+#[test]
+fn copy_to_enum_storage_preserves_unnamed_values_and_widens() {
+    assert_eq!(
+        records(
+            r#"
+        $src=[int[]](2,9,-1)
+        $null=$l.Add([DayOfWeek]::Sunday)
+        $dst=$l.ToArray([DayOfWeek]) * 3
+        $src.CopyTo($dst,0)
+        $dst[0]
+        $dst[1]
+        $wide=[long[]](0,0,0)
+        $dst.CopyTo($wide,0)
+        $wide[1]
+        $wide[2]
+        $bits=[uint[]](0,0,0)
+        $dst.CopyTo($bits,0)
+        $bits[2]
+        $bits.CopyTo($dst,0)
+        $dst.CopyTo($src,0)
+        $src[2]
+        $b=[byte[]](3,2,1)
+        $b.CopyTo($dst,0)
+        $dst[0]
+        $wide.CopyTo($dst,0)
+    "#
+        ),
+        [
+            Ok(pwsh_runtime::enums::DayOfWeek::Tuesday.into()),
+            Ok(Value::Enum(
+                pwsh_runtime::enums::EnumKind::DayOfWeek.from_storage(9)
+            )),
+            Ok(Value::Int64(9)),
+            Ok(Value::Int64(-1)),
+            Ok(Value::UInt32(u32::MAX)),
+            Ok(Value::Int32(-1)),
+            Ok(pwsh_runtime::enums::DayOfWeek::Wednesday.into()),
+            Err("ArrayTypeMismatchException")
+        ]
+    );
+}
+
+#[test]
+fn nested_array_copy_distinguishes_vectors_pointers_and_boxing() {
+    for (element, target) in [
+        (
+            "[Collections.Generic.List[int]].MakeArrayType(1)",
+            "object[][]",
+        ),
+        (
+            "[Collections.Generic.List[int]].MakePointerType().MakeArrayType()",
+            "object[][]",
+        ),
+        ("[int]", "IComparable[]"),
+        ("[int]", "ValueType[]"),
+    ] {
+        let source = format!(
+            r#"
+            $a=$l.ToArray({element})
+            $null=$l.Add($a)
+            $s=$l.ToArray([object])
+            $l.Clear()
+            $null=$l.Add($null)
+            $d=$l.ToArray([{target}])
+            $s.CopyTo($d,0)
+            $null -eq $d[0]
+        "#
+        );
+        assert_eq!(
+            records(&source),
+            [Err("InvalidCastException"), Ok(Value::Boolean(true))],
+            "{element} to {target}"
+        );
+    }
+    assert_eq!(
+        records(
+            r#"
+        $a=$l.ToArray([int[]])
+        $null=$l.Add($a)
+        $s=$l.ToArray([object])
+        $l.Clear()
+        $null=$l.Add($null)
+        $d=$l.ToArray([array[]])
+        $s.CopyTo($d,0)
+        $d[0].Equals($a)
+    "#
+        ),
+        [Ok(Value::Boolean(true))]
+    );
+}
+
+#[test]
+fn string_index_assignment_converts_null_but_array_copy_preserves_it() {
+    assert_eq!(
+        records(
+            r#"
+        $a=[string[]]('a','b')
+        $a[0]=$null
+        $null -eq $a[0]
+        $a[0].Length
+        $b=[object[]]($null,$null)
+        $b.CopyTo($a,0)
+        $null -eq $a[0]
+    "#
+        ),
+        [
+            Ok(Value::Boolean(false)),
+            Ok(Value::Int32(0)),
+            Ok(Value::Boolean(true))
+        ]
+    );
+}
+
+#[test]
+fn copy_errors_show_closed_types_without_assembly_qualifiers() {
+    let source = format!(
+        r#"{SETUP}
+        $a=$l.ToArray([Collections.Generic.List[int]].MakeArrayType(1))
+        $null=$l.Add($a)
+        $s=$l.ToArray([object])
+        $l.Clear()
+        $null=$l.Add($null)
+        $d=$l.ToArray([object[][]])
+        $s.CopyTo($d,0)
+        $s.CopyTo($l.ToArray([IComparable[int]]),0)
+    "#
+    );
+    let mut errors = Vec::new();
+    let result = run_with_streams(&mut Session::default(), &source, |record| {
+        if let Err(e) = record {
+            errors.push(e.stream_record().unwrap().1);
+        }
+        Continue(())
+    })
+    .unwrap();
+    assert_eq!(result, Continue(()));
+    assert_eq!(errors,["System.Object[][]","System.IComparable`1[System.Int32]"].map(|target|
+        format!(r#"Exception calling "CopyTo" with "2" argument(s): "Unable to cast object of type 'System.Collections.Generic.List`1[System.Int32][*][]' to type '{target}'.""#)));
+}

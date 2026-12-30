@@ -148,6 +148,16 @@ fn reference_element(name: &str) -> bool {
 
 fn reference_assignable(mut actual: &str, expected: &str) -> bool {
     while actual != expected {
+        if let Some(id) = crate::TypeId::find(actual)
+            && (id
+                .interfaces()
+                .iter()
+                .any(|name| name.strip_prefix("System.") == Some(expected))
+                || (expected == "ValueType" && id.is_value_type())
+                || (expected == "Enum" && crate::enums::EnumKind::resolve(actual).is_some()))
+        {
+            return true;
+        }
         let Some(parent) = reference_base(actual) else {
             return false;
         };
@@ -212,6 +222,15 @@ impl Array {
                 let name = sig.definition().unwrap_or_else(|| sig.suffix());
                 name.strip_prefix("System.").unwrap_or(name)
             }
+        }
+    }
+
+    /// Complete CLR element identity, including closed generic arguments
+    /// and jagged array modifiers. Keeps signature graphs shared.
+    pub fn element_type_ref(&self) -> TypeRef {
+        match self.element_signature() {
+            Some(element) => TypeRef::Signature(element.signature().clone()),
+            None => TypeRef::from(format!("System.{}", self.element_type())),
         }
     }
 
@@ -283,7 +302,33 @@ impl Array {
             return false;
         }
         if let Shape::Signature(shape) = &self.shape {
-            return expected == "Object" && shape.element.is_reference();
+            let sig = shape.element.signature();
+            for modifier in sig.modifiers().as_slice().iter().rev() {
+                let Some(rank) = modifier.array_rank() else {
+                    return false;
+                };
+                if expected == "Object" || reference_assignable("Array", expected) {
+                    return true;
+                }
+                let Some((inner, target_rank)) = split_array_type(expected) else {
+                    return false;
+                };
+                if rank.get() != target_rank
+                    || (target_rank == 1 && *modifier != TypeModifier::Vector)
+                {
+                    return false;
+                }
+                expected = inner;
+            }
+            return sig.definition_id().is_some_and(|id| {
+                !id.is_value_type()
+                    && (expected == "Object"
+                        || id
+                            .type_id()
+                            .interfaces()
+                            .iter()
+                            .any(|name| name.strip_prefix("System.") == Some(expected)))
+            });
         }
         let mut actual = self.element_type();
         while actual != expected {
@@ -295,9 +340,10 @@ impl Array {
                     actual = a;
                     expected = b;
                 }
+                (Some(_), None) => return reference_assignable("Array", expected),
                 _ => {
                     return Self::same_storage(actual, expected)
-                        || reference_assignable(actual, expected);
+                        || (reference_element(actual) && reference_assignable(actual, expected));
                 }
             }
         }
@@ -503,7 +549,8 @@ impl Frame<'_> {
         })))
     }
 
-    pub(super) fn validate_element(&self, element: &str, value: &Value) -> Result<(), Error> {
+    /// Check a named array slot using the same rules as construction and replacement.
+    pub fn validate_element(&self, element: &str, value: &Value) -> Result<(), Error> {
         self.session.validate(value)?;
         let valid = element == "Object"
             || match value {
@@ -514,15 +561,20 @@ impl Frame<'_> {
                 Value::Type(_) | Value::TypeSignature(_) => {
                     reference_assignable("Reflection.TypeInfo", element)
                 }
-                Value::Enum(v) => v.type_name().strip_prefix("System.") == Some(element),
+                Value::Enum(v) => v
+                    .type_name()
+                    .strip_prefix("System.")
+                    .is_some_and(|actual| reference_assignable(actual, element)),
                 Value::Metadata(m) => m
                     .type_name
                     .strip_prefix("System.")
                     .is_some_and(|actual| reference_assignable(actual, element)),
                 Value::Object(h) => {
-                    matches!(self.inspect(*h)?, Object::Array(a) if a.assignable_to(element))
+                    matches!(self.inspect(*h)?, Object::Array(a) if a.assignable_to(element) || (a.sequence().is_none() && reference_assignable("Array",element)))
                 }
-                _ => value.scalar_type() == Some(element),
+                _ => value
+                    .scalar_type()
+                    .is_some_and(|actual| reference_assignable(actual, element)),
             };
         valid.then_some(()).ok_or(Error::InvalidElementType)
     }

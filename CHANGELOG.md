@@ -36,6 +36,8 @@
 - **Breaking change** — Add `Value::BigInteger` for arbitrary-width integers, including dictionary keys.
 
 - Load managed PE images and interpret CIL in Rust, with session-owned static fields, managed objects and execution limits.
+- Check closed array element types before `CopyTo`, including empty copies. Preserve successful writes if a later element fails a downcast.
+- **Breaking change** — Handle `EnumValue::Unnamed` when matching CLR enum values. Array copies can transfer bits outside the declared domain.
 - Store bound operations and native enum values as typed Rust variants. Validate flag combinations at conversion.
 - Use system ICU on Unix and Windows, with Windows NLS support. Sessions inherit the host culture, UI language and time zone.
 - Retain each dictionary’s comparer for equality and hashing across insertions, lookups and index promotion.

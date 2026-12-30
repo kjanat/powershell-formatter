@@ -254,6 +254,38 @@ fn vector_element(ty: &TypeRef, target: &TypeModifiers) -> Option<TypeRef> {
     }
 }
 
+// Array.Copy checks the element types even when the range is empty.
+// Boxing, unboxing and reference downcasts are checked again on each store.
+// A possible interface conversion can also succeed for individual items.
+pub(in crate::members) fn copy_compatible(source: TypeRef, target: TypeRef) -> bool {
+    fn interface(ty: &TypeRef) -> bool {
+        match ty {
+            TypeRef::Named(_) => ty.catalog_id().is_some_and(TypeId::is_interface),
+            TypeRef::Signature(s) => {
+                s.modifiers().is_empty()
+                    && s.definition_id()
+                        .is_some_and(|id| id.type_id().is_interface())
+            }
+        }
+    }
+    if source == target {
+        return true;
+    }
+    match (value_type_ref(&source), value_type_ref(&target)) {
+        // Widening and signed pairs are handled by the numeric copy path.
+        // T and Nullable<T> have different storage despite assignability.
+        (true, true) => false,
+        (true, false) => type_assignable(source, target),
+        (false, true) => type_assignable(target, source),
+        (false, false) => {
+            interface(&source)
+                || interface(&target)
+                || type_assignable(source.clone(), target.clone())
+                || type_assignable(target, source)
+        }
+    }
+}
+
 pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
     // Every queued obligation must hold. The same ordered pair can recur
     // through several variant slots. Normalize names before memoizing so

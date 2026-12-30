@@ -20,6 +20,7 @@ use std::rc::Rc;
 mod catalog;
 mod generics;
 use catalog::Type;
+pub(super) use generics::copy_compatible;
 pub(super) use generics::generic_display;
 pub(super) use generics::type_assignable;
 #[cfg(test)]
