@@ -499,3 +499,202 @@ fn decimal_precedence_is_symmetric_for_arithmetic_and_comparison() {
     assert_eq!(a, b);
     assert_eq!(c.to_string(), "0.3000000000000000111022302463");
 }
+
+#[test]
+fn nested_exit_releases_caller_collectors_in_pipeline_order() {
+    for (source, expected) in [
+        (
+            "function F { 2; exit 3 }; $x = if ($true) { 1; F; 99 }; 100",
+            vec![1, 2],
+        ),
+        ("function F { 2; exit 3 }; $x = F", vec![2]),
+        (
+            "function F { 2; exit 3 }; $x = if (1) { 1; $a = F }",
+            vec![1, 2],
+        ),
+        (
+            "$x = if (1) { 1; 2,3 | ForEach-Object { $_; exit 3 } }",
+            vec![1, 2],
+        ),
+        (
+            "function F { 2; exit 3 }; function G { $y = if (1) { 1; F } }; G | ForEach-Object { $_ * 10 }",
+            vec![10, 20],
+        ),
+        (
+            "function F { $y = if (1) { 2; exit 3 } }; $x = if (1) { 1; F | ForEach-Object { $_ * 10 } }",
+            vec![1, 20],
+        ),
+    ] {
+        let mut records = vec![];
+        let result = pwsh_engine::run(&mut Session::default(), source, |value| {
+            records.push(value.value().clone());
+            Continue(())
+        });
+        assert!(
+            matches!(result, Err(Error::Exit(3))),
+            "{source}: {result:?}"
+        );
+        assert_eq!(
+            records,
+            expected.into_iter().map(Value::Int32).collect::<Vec<_>>(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn nested_exit_honors_cancellation_and_throw_discards_collectors() {
+    let mut session = Session::default();
+    let mut seen = vec![];
+    let result = pwsh_engine::run(
+        &mut session,
+        "function F { 2; exit 3 }; $x = if (1) { 1; F }",
+        |value| {
+            seen.push(value.value().clone());
+            Break(())
+        },
+    );
+    assert_eq!(result.unwrap(), Break(()));
+    assert_eq!(seen, [Value::Int32(1)]);
+    let result = pwsh_engine::run(
+        &mut session,
+        "function F { 2; throw 'stop' }; $x = if (1) { 1; F }",
+        |_| panic!(),
+    );
+    assert!(matches!(result, Err(Error::Throw { .. })));
+    assert_eq!(
+        scalars("function F { 2; return 3 }; $x = if (1) { 1; F }; 4; $x"),
+        [4, 1, 2, 3].map(Value::Int32)
+    );
+}
+
+#[test]
+fn comparisons_filter_left_collections_and_keep_the_original_elements() {
+    assert_eq!(
+        scalars("@('a','b','A') -eq 'a'; @('a','b','A') -ceq 'a'"),
+        ["a", "A", "a"].map(|s| Value::String(s.into()))
+    );
+    assert_eq!(
+        scalars("@(1,$null,2) -ne $null; @(1,$null,2) -eq $null"),
+        [Value::Int32(1), Value::Int32(2), Value::Null]
+    );
+    assert_eq!(
+        scalars("1,2,3 -gt 1; 1,2,3 -le 2"),
+        [2, 3, 1, 2].map(Value::Int32)
+    );
+    assert_eq!(
+        scalars("if (@('a','b') -eq 'a') { 1 }; if (@(0,1) -eq 0) { 2 }; if (@(1,2) -eq 3) { 3 }"),
+        [Value::Int32(1)]
+    );
+    assert_eq!(
+        scalars("$a = @(1,2) -eq '1'; $a.Length; $a[0]; $b = @(1,2) -eq 4; $b.Length"),
+        [1, 1, 0].map(Value::Int32)
+    );
+}
+
+#[test]
+fn enum_comparisons_bind_names_before_numeric_strings() {
+    for (right, expected) in [
+        ("-eq 'Continue'", true),
+        ("-ceq 'continue'", true),
+        ("-eq 'Cont'", true),
+        ("-gt 'Stop'", true),
+        ("-eq '2'", true),
+        ("-eq '2.0'", true),
+        ("-lt '9'", true),
+        ("-ne 'invalid'", true),
+        ("-eq 'invalid'", false),
+        ("-eq 'S'", false),
+    ] {
+        assert_eq!(
+            scalars(&format!("$ErrorActionPreference {right}")),
+            [Value::Boolean(expected)],
+            "{right}"
+        );
+    }
+    assert_eq!(
+        scalars("[DayOfWeek]::Tuesday -eq 'Tuesday'"),
+        [Value::Boolean(true)]
+    );
+    let error = pwsh_engine::run(
+        &mut Session::default(),
+        "$ErrorActionPreference -gt 'invalid'",
+        |_| panic!(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Invocation {
+            id: "SubstringDisambiguationEnumParseThrewAnException",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn character_multiplication_is_directional() {
+    let source = "[char]'a' * 2";
+    let err = pwsh_engine::run(&mut Session::default(), source, |_| panic!()).unwrap_err();
+    assert!(
+        matches!(err,Error::Invocation{id:"NotADefinedOperationForType",span,message} if span.text(source)==source && message=="The operation '[System.Char] * [System.Int32]' is not defined.")
+    );
+    assert_eq!(scalars("2 * [char]'a'"), [Value::Int32(194)]);
+    assert_eq!(scalars("[char]'a' * 2d"), scalars("194d"));
+}
+
+#[test]
+fn range_character_detection_uses_decimal_digit_category() {
+    for expr in ["'١'..'٣'", "'１'..'３'", "'a'..'٣'"] {
+        for source in [expr.to_owned(), format!("$r = {expr}; $r")] {
+            let err = pwsh_engine::run(&mut Session::default(), &source, |_| panic!()).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::Invocation {
+                        id: "System.FormatException",
+                        ..
+                    }
+                ),
+                "{expr}: {err:?}"
+            );
+        }
+    }
+    assert_eq!(
+        scalars("[char]'١'..[char]'٣'; '²'..'³'"),
+        ['١', '٢', '٣', '²', '³'].map(|c| Value::Char(c as u16))
+    );
+}
+
+#[test]
+fn failed_exit_expression_leaves_the_callers_assignment_active() {
+    let source = "function F { 2; exit (1/0); 4 }; $x = if (1) { 1; F; 5 }; 6; $x";
+    let mut records = vec![];
+    let result = pwsh_engine::run_with_streams(&mut Session::default(), source, |event| {
+        records.push(match event {
+            Ok(record) => Some(record.value().clone()),
+            Err(Error::Invocation {
+                id: "RuntimeException",
+                ..
+            }) => None,
+            other => panic!("{other:?}"),
+        });
+        Continue(())
+    });
+    assert_eq!(result.unwrap(), Continue(()));
+    assert_eq!(
+        records,
+        [None, Some(6), Some(1), Some(2), Some(4), Some(5)].map(|n| n.map(Value::Int32))
+    );
+}
+
+#[test]
+fn collection_filters_handle_cursors_and_do_not_recurse_into_cycles() {
+    assert_eq!(
+        scalars("$a=1,2,3; $e=$a.GetEnumerator(); $e -gt 1; $e.MoveNext()"),
+        [Value::Int32(2), Value::Int32(3), Value::Boolean(false)]
+    );
+    assert_eq!(
+        scalars("$a=1,2; $a[0]=$a; $same=$a -eq $a; $same.Length; $a -ne $a"),
+        [1, 2].map(Value::Int32)
+    );
+}

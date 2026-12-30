@@ -142,6 +142,7 @@ struct Scope<'a> {
     function: Option<&'a str>,
     assignment: Option<Assignment<'a>>,
     deferred_event: Option<Result<Event, Error>>,
+    exit: Option<i32>,
     begin: Option<NodeId>,
     process: Option<NodeId>,
     stages: Stages,
@@ -230,6 +231,7 @@ fn block(ast: &Program, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> 
         function: None,
         assignment: None,
         deferred_event: None,
+        exit: None,
         process: *process_block,
         stages,
         pending: None,
@@ -713,6 +715,24 @@ enum Stream {
 }
 
 impl Stream {
+    // Dictionaries and strings stay scalar. Comparison filters enumerate
+    // the same left operands as a pipeline, including live enumerators.
+    fn collection(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<Option<Self>, Error> {
+        let Value::Object(h) = *value else {
+            return Ok(None);
+        };
+        Ok(
+            match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+                Object::Array(_) => Some(Self::Array(h, 0)),
+                Object::Enumerator(_) | Object::FieldCursor(_) => Some(Self::Cursor(h, span)),
+                Object::List(_) | Object::View(_) | Object::StringCollection(_) => Some(
+                    Self::Cursor(members::cursors::start(frame, value, span)?, span),
+                ),
+                _ => None,
+            },
+        )
+    }
+
     fn next(&mut self, frame: &mut Frame<'_>) -> Result<Option<Value>, Error> {
         Ok(match self {
             Self::Cursor(h, span) => return members::cursors::next(frame, *h, *span),
@@ -759,27 +779,10 @@ fn output(
         )?));
     }
     Ok(match eval(ast, scopes, frame, id)? {
-        Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Array(_))) => {
-            Stream::Array(h, 0)
-        }
-        Some(Value::Object(h))
-            if matches!(
-                frame.inspect(h),
-                Ok(Object::Enumerator(_) | Object::FieldCursor(_))
-            ) =>
-        {
-            Stream::Cursor(h, ast.span(id))
-        }
-        Some(value @ Value::Object(h))
-            if matches!(
-                frame.inspect(h),
-                Ok(Object::List(_) | Object::View(_) | Object::StringCollection(_))
-            ) =>
-        {
-            let span = ast.span(id);
-            Stream::Cursor(members::cursors::start(frame, &value, span)?, span)
-        }
         Some(value) => {
+            if let Some(stream) = Stream::collection(frame, &value, ast.span(id))? {
+                return Ok(stream);
+            }
             // A direct pipeline input keeps the original box. Emitting a
             // scalar from a function or script block copies its value. The
             // array and cursor paths above pass through their boxed items.
@@ -959,7 +962,9 @@ fn step<'a>(
                     _ => return Err(Error::Unsupported(ast.span(id))),
                 },
             };
-            return Err(Error::Exit(code));
+            // Evaluate once before abandoning collectors. A nonterminating
+            // error in the operand must leave the assignment intact.
+            scopes.last_mut().unwrap().exit = Some(code);
         }
         Op::Throw(pipeline) => {
             let value = match pipeline {
@@ -1014,6 +1019,43 @@ pub fn execute(
     emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
     CompiledScript::parse(source)?.execute(session, input, emit)
+}
+
+// A return leaves one invocation. Exit also abandons assignments in
+// its callers. Follow the caller links, skipping suspended producers
+// that do not own the active pipeline. An inner scope must drain through
+// its saved stages before we can release the collector in its caller.
+fn release_collectors(scopes: &mut [Scope<'_>], exit: bool) -> Option<Pending> {
+    let mut index = scopes.len().checked_sub(1)?;
+    loop {
+        let scope = &mut scopes[index];
+        let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
+        let mut outputs = Vec::new();
+        if let Some((stages, first)) = captures.next() {
+            scope.stages = stages;
+            outputs = first.outputs;
+            for (_, inner) in captures {
+                outputs.extend(inner.outputs);
+            }
+        }
+        if let Some(assignment) = scope.assignment.take() {
+            if outputs.is_empty() {
+                outputs = assignment.outputs;
+            } else {
+                outputs.extend(assignment.outputs);
+            }
+        }
+        if !outputs.is_empty() {
+            return Some(Pending {
+                stream: Stream::Values(outputs.into_iter()),
+                stages: scope.stages.clone(),
+            });
+        }
+        if !exit {
+            return None;
+        }
+        index = scope.caller?;
+    }
 }
 
 fn execute_scoped(
@@ -1141,6 +1183,13 @@ fn execute_scoped(
             }
             continue;
         }
+        if let Some(code) = scope.exit {
+            if let Some(pending) = release_collectors(&mut scopes, true) {
+                scopes[top].pending = Some(pending);
+                continue;
+            }
+            return Err(Error::Exit(code));
+        }
         if let Some(Assignment {
             targets,
             mut outputs,
@@ -1194,6 +1243,7 @@ fn execute_scoped(
                     function: None,
                     assignment: None,
                     deferred_event: None,
+                    exit: None,
                     variables: HashMap::new(),
                     references: Default::default(),
                     functions: HashMap::new(),
@@ -1227,27 +1277,15 @@ fn execute_scoped(
             scopes.pop();
             continue;
         };
-        // A control transfer abandons the assignment but releases its
-        // collected records, outermost first. Leave the transfer at the
-        // current instruction until the downstream pipeline has drained.
-        // A terminating exception instead discards the unfinished RHS.
-        if !scope.branches.is_empty() && matches!(ast.op(id), Op::Return(_) | Op::Exit(_)) {
-            let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
-            if let Some((stages, mut first)) = captures.next() {
-                scope.stages = stages;
-                for (_, inner) in captures {
-                    first.outputs.extend(inner.outputs);
-                }
-                if !first.outputs.is_empty() {
-                    scope.pending = Some(Pending {
-                        stream: Stream::Values(first.outputs.into_iter()),
-                        stages: scope.stages.clone(),
-                    });
-                    continue;
-                }
-            }
+        if matches!(ast.op(id), Op::Return(_))
+            && let Some(pending) = release_collectors(&mut scopes, false)
+        {
+            // Retry the transfer after the normal pipeline loop has drained
+            // this scope's output. Cancellation and rooting work as usual.
+            scopes[top].pending = Some(pending);
+            continue;
         }
-        scope.remaining = rest;
+        scopes[top].remaining = rest;
         let event = match step(ast, &mut scopes, &mut frame, id) {
             Ok(None) => continue,
             Ok(Some(e)) => e,

@@ -88,11 +88,11 @@ fn compare_char(
     relation: Relation,
     ignore_case: bool,
     span: Span,
-) -> Result<Value, Error> {
+) -> Result<bool, Error> {
     let equality = matches!(relation, Relation::Eq | Relation::Ne);
     let other = match r.code_unit() {
         Ok(value) => value,
-        Err(_) if equality => return Ok(Value::Boolean(relation == Relation::Ne)),
+        Err(_) if equality => return Ok(relation == Relation::Ne),
         Err(reason) => {
             let left = data::scalar_string(&Value::Char(unit)).ok_or(Error::Unsupported(span))?;
             let right = data::scalar_string(r).ok_or(Error::Unsupported(span))?;
@@ -131,6 +131,35 @@ pub(super) fn compare(
     r: &Value,
     span: Span,
 ) -> Result<Value, Error> {
+    let Some(mut stream) = Stream::collection(frame, l, span)? else {
+        return compare_scalar(frame, relation, ignore_case, l, r, span).map(Value::Boolean);
+    };
+    // Always return an array, even for zero or one match. Compare just
+    // one level so nested, possibly cyclic arrays retain their identity.
+    let mut matched = Vec::new();
+    while let Some(item) = stream.next(frame)? {
+        if compare_scalar(frame, relation, ignore_case, &item, r, span)? {
+            if matched.len() >= data::MAX_ARRAY_ITEMS {
+                return Err(Error::Unsupported(span));
+            }
+            matched.push(item);
+        }
+    }
+    Ok(Value::Object(
+        frame
+            .array(matched)
+            .map_err(|_| Error::InvalidArgumentHandle)?,
+    ))
+}
+
+fn compare_scalar(
+    frame: &mut Frame<'_>,
+    relation: Relation,
+    ignore_case: bool,
+    l: &Value,
+    r: &Value,
+    span: Span,
+) -> Result<bool, Error> {
     let unsupported = || Error::Unsupported(span);
     let null = |v: &Value| matches!(v, Value::Null | Value::AutomationNull);
     if let Value::Char(unit) = l
@@ -138,15 +167,42 @@ pub(super) fn compare(
     {
         return compare_char(*unit, r, relation, ignore_case, span);
     }
+    if matches!(relation, Relation::Eq | Relation::Ne)
+        && (matches!(l, Value::Object(_)) || matches!(r, Value::Object(_)))
+        && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
+    {
+        return Ok(frame.equals(l, r) == (relation == Relation::Eq));
+    }
     let number;
-    let r = if let Value::String(text) = r
+    let r = if matches!(r, Value::String(_) | Value::Utf16(_))
         && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
         && !null(l)
     {
-        let Some(parsed) = data::numeric_string(text) else {
+        // Enum names bind even for case-sensitive equality. Numeric text
+        // can also compare outside the enum's named domain.
+        let conversion_error = if let Value::Enum(left) = l {
+            match members::types::cast(frame, left.type_name(), r, span) {
+                Some(Ok(Value::Enum(right))) => {
+                    return Ok(relation_result(relation, left.bits().cmp(&right.bits())));
+                }
+                Some(Err(error @ Error::Invocation { .. })) => Some(error),
+                Some(Err(error)) => return Err(error),
+                _ => return Err(unsupported()),
+            }
+        } else {
+            None
+        };
+        let parsed = match r {
+            Value::String(text) => data::numeric_string(text),
+            Value::Utf16(text) => String::from_utf16(text)
+                .ok()
+                .and_then(|s| data::numeric_string(&s)),
+            _ => unreachable!(),
+        };
+        let Some(parsed) = parsed else {
             return match relation {
-                Relation::Eq | Relation::Ne => Ok(Value::Boolean(relation == Relation::Ne)),
-                _ => Err(unsupported()),
+                Relation::Eq | Relation::Ne => Ok(relation == Relation::Ne),
+                _ => Err(conversion_error.unwrap_or_else(unsupported)),
             };
         };
         number = parsed;
@@ -156,7 +212,7 @@ pub(super) fn compare(
     };
     // NaN is unordered. Its only true numeric comparison is inequality.
     if (nan(l) || nan(r)) && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_)) {
-        return Ok(Value::Boolean(relation == Relation::Ne));
+        return Ok(relation == Relation::Ne);
     }
     let order = if null(l) || null(r) {
         // Null compares above negative numbers and below zero.
@@ -195,15 +251,15 @@ pub(super) fn compare(
     Ok(relation_result(relation, order))
 }
 
-fn relation_result(relation: Relation, order: Ordering) -> Value {
-    Value::Boolean(match relation {
+fn relation_result(relation: Relation, order: Ordering) -> bool {
+    match relation {
         Relation::Eq => order == Ordering::Equal,
         Relation::Ne => order != Ordering::Equal,
         Relation::Lt => order.is_lt(),
         Relation::Le => order.is_le(),
         Relation::Gt => order.is_gt(),
         Relation::Ge => order.is_ge(),
-    })
+    }
 }
 
 fn decimal(value: &Value, span: Span) -> Result<Decimal, Error> {

@@ -958,6 +958,7 @@ dependencies = [
 name = "pwsh-engine"
 version = "0.2.0"
 dependencies = [
+ "icu_properties",
  "pwsh-ast",
  "pwsh-runtime",
  "rust_decimal",

@@ -93,6 +93,34 @@ fn binary(
             _ => {}
         }
     }
+    // Decimal supplies its own multiplication operator. Primitive
+    // arithmetic cannot promote a Char on the left to its code unit.
+    if op == Binary::Multiply && matches!(l, Value::Char(_)) && !matches!(r, Value::Decimal(_)) {
+        let (id, message) = match &r {
+            Value::Null | Value::AutomationNull => (
+                "NotADefinedOperationForType",
+                "The operation '[System.Char] * [$null]' is not defined.".into(),
+            ),
+            _ if !matches!(r, Value::String(_) | Value::Utf16(_))
+                && let Some(name) = r.scalar_type() =>
+            {
+                (
+                    "NotADefinedOperationForType",
+                    format!("The operation '[System.Char] * [System.{name}]' is not defined."),
+                )
+            }
+            _ => {
+                let right = members::type_name(frame, &r, span)?;
+                (
+                    "MethodNotFound",
+                    format!(
+                        "Method invocation failed because [{right}] does not contain a method named 'op_Multiply'."
+                    ),
+                )
+            }
+        };
+        return Err(Error::Invocation { span, id, message });
+    }
     if op == Binary::Multiply && matches!(l, Value::String(_) | Value::Utf16(_)) {
         return operators::repeat(&l, &r, span);
     }

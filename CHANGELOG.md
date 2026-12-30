@@ -29,3 +29,5 @@
 - Execute dictionary assignments, positional function calls, returns and throws with a cancellable output sink.
 - Bind direct and captured method calls by parameter type. Add native reflection, date, culture, enum and serialization adapters.
 - Preserve the type of each `[ref]` capture across reassignment while keeping the underlying variable shared.
+- Compile reusable scripts with scalar arithmetic, comparisons, ranges and conditional branches.
+- Filter collections with comparison operators and preserve collected output when a nested call exits.

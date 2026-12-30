@@ -9,22 +9,20 @@ pub(super) struct Range {
 }
 
 fn character(value: &Value) -> Option<u16> {
-    match value {
-        Value::Char(unit) => Some(*unit),
-        Value::String(text) => {
-            let mut chars = text.chars();
-            let c = chars.next()?;
-            if chars.next().is_some() || c.is_ascii_digit() {
-                return None;
-            }
-            u16::try_from(c).ok()
-        }
-        Value::Utf16(units) => match units.as_ref() {
-            [unit] if !(48..=57).contains(unit) => Some(*unit),
-            _ => None,
-        },
-        _ => None,
-    }
+    use icu_properties::CodePointMapData;
+    use icu_properties::props::GeneralCategory;
+
+    // Explicit Char endpoints bypass the string digit test. A string
+    // endpoint must be one UTF-16 unit, including a lone surrogate.
+    let unit = match value {
+        Value::Char(unit) => return Some(*unit),
+        Value::String(_) | Value::Utf16(_) => value.code_unit().ok()?,
+        _ => return None,
+    };
+    let digit = char::from_u32(u32::from(unit)).is_some_and(|c| {
+        CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::DecimalNumber
+    });
+    (!digit).then_some(unit)
 }
 
 fn integer(value: &Value, span: Span) -> Result<i32, Error> {
@@ -33,21 +31,28 @@ fn integer(value: &Value, span: Span) -> Result<i32, Error> {
         id: "System.OverflowException",
         message: "Value was either too large or too small for an Int32.".into(),
     };
-    if let Value::String(text) = value {
-        return text
-            .trim()
-            .parse()
-            .map_err(|e: std::num::ParseIntError| match e.kind() {
-                IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => overflow(),
-                _ => Error::Invocation {
-                    span,
-                    id: "System.FormatException",
-                    message: format!("The input string '{text}' was not in a correct format."),
-                },
-            });
-    }
-    let number = data::integer(value).ok_or(Error::Unsupported(span))?;
-    i32::try_from(number).map_err(|_| overflow())
+    let decoded;
+    let text = match value {
+        Value::String(s) => s.as_ref(),
+        Value::Utf16(units) => {
+            decoded = String::from_utf16_lossy(units);
+            &decoded
+        }
+        _ => {
+            let number = data::integer(value).ok_or(Error::Unsupported(span))?;
+            return i32::try_from(number).map_err(|_| overflow());
+        }
+    };
+    text.trim()
+        .parse()
+        .map_err(|e: std::num::ParseIntError| match e.kind() {
+            IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => overflow(),
+            _ => Error::Invocation {
+                span,
+                id: "System.FormatException",
+                message: format!("The input string '{text}' was not in a correct format."),
+            },
+        })
 }
 
 impl Range {
@@ -88,5 +93,37 @@ impl Iterator for Range {
         } else {
             Value::Int32(n)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raw_utf16_endpoints_distinguish_digits_from_other_numbers() {
+        let raw = |c: char| Value::Utf16(vec![c as u16].into());
+        let span = Span::default();
+        for digit in ['١', '１'] {
+            assert!(matches!(
+                Range::new(&raw(digit), &raw(digit), span),
+                Err(Error::Invocation {
+                    id: "System.FormatException",
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            Range::new(&raw('2'), &raw('1'), span)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            [2, 1].map(Value::Int32)
+        );
+        assert_eq!(
+            Range::new(&raw('²'), &raw('³'), span)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            [0xb2, 0xb3].map(Value::Char)
+        );
+        assert_eq!(character(&Value::Utf16(vec![0xd800].into())), Some(0xd800));
     }
 }
