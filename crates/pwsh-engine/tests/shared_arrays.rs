@@ -305,16 +305,20 @@ fn copy_to_checks_closed_array_elements_even_for_empty_arrays() {
         $b=$l.ToArray($iface)
         $a.CopyTo($b,0)
         $b.CopyTo($a,0)
+        $a.Length
         $a.CopyTo($l.ToArray([Collections.Generic.List[string]]),0)
         $a.CopyTo($l.ToArray($list.MakeArrayType()),0)
         $a.CopyTo($l.ToArray([Collections.Generic.IEnumerable[string]]),0)
+        $b.Length
         $b.CopyTo($l.ToArray([int]),0)
         $b.Length
         "#
         ),
         [
+            Ok(Value::Int32(0)),
             Err("ArrayTypeMismatchException"),
             Err("ArrayTypeMismatchException"),
+            Ok(Value::Int32(0)),
             Err("ArrayTypeMismatchException"),
             Ok(Value::Int32(0)),
         ]

@@ -208,13 +208,6 @@ fn bound_method(frame: &Frame<'_>, member: &BoundMember) -> Option<&'static Memb
     catalog::lookup_operation(receiver_type(frame, &member.receiver)?, member.operation)
 }
 
-fn array_element_type(array: &pwsh_runtime::Array) -> TypeRef {
-    match array.element_signature() {
-        Some(element) => TypeRef::Signature(element.signature().clone()),
-        None => TypeRef::from(format!("System.{}", array.element_type())),
-    }
-}
-
 // PowerShell returns null for an unreadable OverloadDefinitions property.
 // Explicit getter and ToString calls surface the adapter error instead.
 fn signatures(
@@ -236,7 +229,7 @@ fn signatures(
         )
     {
         let indices = vec!["int "; a.dimensions().len()].join(", ");
-        let element = array_element_type(a);
+        let element = a.element_type_ref();
         let signature = if m.operation == Operation::Address {
             let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
             let suffix = format!("&, {} Address({indices})", assembly.name());
@@ -897,7 +890,7 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
             suffix.push_str(",[System.Management.Automation.VOID@P]");
         }
         suffix.push_str("]@C]]@P]]");
-        let element = array_element_type(a);
+        let element = a.element_type_ref();
         let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
         let suffix = format!(", {}]{suffix}", assembly.name());
         return render_method_type(
