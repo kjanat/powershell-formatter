@@ -37,7 +37,7 @@ fn drain(
 }
 
 pub(super) fn read(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -48,17 +48,19 @@ pub(super) fn read(
 // Allocate a cell only for a variable whose reference or boxed identity
 // escapes. Typed [ref] wrappers share this cell across assignments.
 fn variable_cell(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
     value: &Value,
 ) -> Option<(pwsh_runtime::Handle, pwsh_runtime::VariableKind)> {
-    let key = super::variable_key(variable(ast, id).ok()?);
-    let scope = ancestors(scopes).find(|s| s.variables.contains_key(&key))?;
+    let Op::Load(key) = ast.op(id) else {
+        return None;
+    };
+    let scope = ancestors(scopes).find(|s| s.variables.contains_key(key.as_ref()))?;
     let mut cells = scope.references.borrow_mut();
     let cell = *cells
-        .entry(key)
+        .entry(key.to_string())
         .or_insert_with(|| frame.reference(value.clone()).expect("live variable"));
     let kind = if scope.caller.is_none() {
         pwsh_runtime::VariableKind::Session
@@ -76,20 +78,15 @@ fn array(frame: &mut Frame<'_>, values: Vec<Value>) -> Value {
     )
 }
 
-pub(super) fn range(a: i32, b: i32) -> impl Iterator<Item = i32> {
-    let step = if a <= b { 1i64 } else { -1 };
-    (0..=a.abs_diff(b)).map(move |i| (i64::from(a) + step * i64::from(i)) as i32)
-}
-
 fn binary(
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
-    op: &str,
+    op: Binary,
     l: Value,
     r: Value,
     span: Span,
 ) -> Result<Value, Error> {
-    if op == "+" && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
+    if op == Binary::Add && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
         if matches!(r, Value::Object(_)) {
             refresh_separator(scopes, frame, span)?;
         }
@@ -109,123 +106,157 @@ fn binary(
         }
         return Ok(Value::from_utf16(&units));
     }
-    let (Value::Int32(a), Value::Int32(b)) = (l, r) else {
-        return Err(Error::Unsupported(span));
-    };
-    let n = match op {
-        ".." => {
-            if a.abs_diff(b) as usize >= data::MAX_ARRAY_ITEMS {
-                return Err(Error::Unsupported(span));
+    if let Binary::Compare(relation, ignore_case) = op {
+        return operators::compare(frame, relation, ignore_case, &l, &r, span);
+    }
+    if op == Binary::Range {
+        let range = range::Range::new(&l, &r, span)?;
+        return Ok(array(frame, range.materialize(span)?));
+    }
+    operators::arithmetic(op, &l, &r, span)
+}
+
+enum Work {
+    Visit(NodeId),
+    Unary(compile::Unary, Span),
+    Binary(Binary, Span),
+    Drain(Span),
+    Insert(pwsh_runtime::Handle, Span),
+    Apply(NodeId, usize),
+}
+
+fn schedule(
+    ast: &Program,
+    frame: &mut Frame<'_>,
+    id: NodeId,
+    work: &mut Vec<Work>,
+    values: &mut Vec<Option<Value>>,
+) -> Result<(), Error> {
+    let start = values.len();
+    work.push(Work::Apply(id, start));
+    let mut visit = |n| work.push(Work::Visit(n));
+    match &ast[id] {
+        Node::MemberExpression {
+            expression,
+            member,
+            is_static: false,
+            ..
+        } => {
+            if name(ast, *member).is_err() {
+                visit(*member);
             }
-            return Ok(array(frame, range(a, b).map(Value::Int32).collect()));
+            visit(*expression);
         }
-        "*" => i64::from(a) * i64::from(b),
-        "+" => i64::from(a) + i64::from(b),
-        "-" => i64::from(a) - i64::from(b),
-        _ => return Err(Error::Unsupported(span)),
-    };
-    Ok(i32::try_from(n).map_or(Value::Double(n as f64), Value::Int32))
+        Node::InvokeMemberExpression {
+            expression,
+            arguments,
+            is_static,
+            ..
+        } => {
+            for n in arguments.iter().flatten().rev() {
+                visit(*n)
+            }
+            if !is_static {
+                visit(*expression)
+            }
+        }
+        Node::IndexExpression { target, index, .. } => {
+            visit(*index);
+            visit(*target)
+        }
+        Node::ConvertExpression { child, .. } => visit(*child),
+        Node::ArrayLiteral { elements } => {
+            for n in elements.iter().rev() {
+                visit(*n)
+            }
+        }
+        Node::ArrayExpression { sub_expression } => {
+            let Node::StatementBlock {
+                statements,
+                traps: None,
+            } = &ast[*sub_expression]
+            else {
+                return Err(Error::Unsupported(ast.span(id)));
+            };
+            for n in statements.iter().rev() {
+                work.push(Work::Drain(ast.span(*n)));
+                work.push(Work::Visit(*n));
+            }
+        }
+        Node::Hashtable { key_value_pairs } => {
+            // Insert immediately after each pair. A duplicate
+            // prevents later expressions from running.
+            work.pop();
+            let h = frame.dictionary(Order::Unordered);
+            frame
+                .set_initial_capacity(h, key_value_pairs.len())
+                .map_err(|_| Error::Unsupported(ast.span(id)))?;
+            values.push(Some(Value::Object(h)));
+            for pair in key_value_pairs.iter().rev() {
+                work.push(Work::Insert(h, ast.span(pair.key)));
+                work.push(Work::Visit(pair.value));
+                work.push(Work::Visit(pair.key));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // Postorder evaluation keeps long chains off the native call stack. A void
 // method emits nothing as a statement and yields null in a value context.
 pub(super) fn eval(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     root: NodeId,
 ) -> Result<Option<Value>, Error> {
-    enum Work {
-        Visit(NodeId),
-        Drain(Span),
-        Insert(pwsh_runtime::Handle, Span),
-        Apply(NodeId, usize),
-    }
     let mut work = vec![Work::Visit(root)];
     let mut values: Vec<Option<Value>> = Vec::new();
     while let Some(task) = work.pop() {
         let id = match task {
             Work::Visit(id) => {
-                let start = values.len();
-                work.push(Work::Apply(id, start));
-                let mut visit = |n| work.push(Work::Visit(n));
-                match &ast[id] {
-                    Node::Pipeline { .. } => visit(single(ast, id)?),
-                    Node::CommandExpression {
-                        expression,
-                        redirections,
-                    } if redirections.is_empty() => visit(*expression),
-                    Node::ParenExpression { pipeline } => visit(*pipeline),
-                    Node::MemberExpression {
-                        expression,
-                        member,
-                        is_static: false,
-                        ..
-                    } => {
-                        if name(ast, *member).is_err() {
-                            visit(*member);
-                        }
-                        visit(*expression);
-                    }
-                    Node::InvokeMemberExpression {
-                        expression,
-                        arguments,
-                        is_static,
-                        ..
-                    } => {
-                        for n in arguments.iter().flatten().rev() {
-                            visit(*n)
-                        }
-                        if !is_static {
-                            visit(*expression)
-                        }
-                    }
-                    Node::IndexExpression { target, index, .. } => {
-                        visit(*index);
-                        visit(*target)
-                    }
-                    Node::BinaryExpression { left, right, .. } => {
-                        visit(*right);
-                        visit(*left)
-                    }
-                    Node::ConvertExpression { child, .. } | Node::UnaryExpression { child, .. } => {
-                        visit(*child)
-                    }
-                    Node::ArrayLiteral { elements } => {
-                        for n in elements.iter().rev() {
-                            visit(*n)
-                        }
-                    }
-                    Node::ArrayExpression { sub_expression } => {
-                        let Node::StatementBlock {
-                            statements,
-                            traps: None,
-                        } = &ast[*sub_expression]
-                        else {
-                            return Err(Error::Unsupported(ast.span(id)));
+                match ast.op(id) {
+                    Op::Constant(slot) => values.push(Some(ast.constants[*slot].clone())),
+                    Op::Load(key) => {
+                        let value = match key.as_ref() {
+                            "NULL" => Value::Null,
+                            "TRUE" => Value::Boolean(true),
+                            "FALSE" => Value::Boolean(false),
+                            _ => lookup(scopes, frame, key)
+                                .cloned()
+                                .or_else(|| crate::commands::default_preference(key))
+                                .unwrap_or(Value::Null),
                         };
-                        for n in statements.iter().rev() {
-                            work.push(Work::Drain(ast.span(*n)));
-                            work.push(Work::Visit(*n));
-                        }
+                        values.push(Some(value));
                     }
-                    Node::Hashtable { key_value_pairs } => {
-                        // Insert immediately after each pair. A duplicate
-                        // prevents later expressions from running.
-                        work.pop();
-                        let h = frame.dictionary(Order::Unordered);
-                        frame
-                            .set_initial_capacity(h, key_value_pairs.len())
-                            .map_err(|_| Error::Unsupported(ast.span(id)))?;
-                        values.push(Some(Value::Object(h)));
-                        for pair in key_value_pairs.iter().rev() {
-                            work.push(Work::Insert(h, ast.span(pair.key)));
-                            work.push(Work::Visit(pair.value));
-                            work.push(Work::Visit(pair.key));
-                        }
+                    Op::Forward(child) => work.push(Work::Visit(*child)),
+                    Op::Unary(op, child) => {
+                        work.push(Work::Unary(*op, ast.span(id)));
+                        work.push(Work::Visit(*child));
                     }
-                    _ => {}
+                    Op::Binary(op, left, right) => {
+                        work.push(Work::Binary(*op, ast.span(id)));
+                        work.push(Work::Visit(*right));
+                        work.push(Work::Visit(*left));
+                    }
+                    Op::Unsupported(span) => return Err(Error::Unsupported(*span)),
+                    Op::Adapter => {
+                        schedule(ast, frame, id, &mut work, &mut values)?;
+                    }
+                    _ => return Err(Error::Unsupported(ast.span(id))),
                 }
+                continue;
+            }
+            Work::Unary(op, span) => {
+                let value = values.pop().unwrap().unwrap_or(Value::Null);
+                values.push(Some(operators::unary(frame, op, value, span)?));
+                continue;
+            }
+            Work::Binary(op, span) => {
+                let right = values.pop().unwrap().unwrap_or(Value::Null);
+                let left = values.pop().unwrap().unwrap_or(Value::Null);
+                values.push(Some(binary(scopes, frame, op, left, right, span)?));
                 continue;
             }
             Work::Insert(h, span) => {
@@ -277,11 +308,6 @@ pub(super) fn eval(
         let (id, start) = id;
         let span = ast.span(id);
         let unsupported = || Error::Unsupported(span);
-        match &ast[id] {
-            Node::Pipeline { .. } | Node::ParenExpression { .. } => continue,
-            Node::CommandExpression { redirections, .. } if redirections.is_empty() => continue,
-            _ => {}
-        }
         let args = values.split_off(start);
         if matches!(&ast[id], Node::ArrayExpression { .. }) {
             let items = args.into_iter().flatten().collect();
@@ -290,20 +316,6 @@ pub(super) fn eval(
         }
         let mut args = args.into_iter().map(|v| v.unwrap_or(Value::Null));
         let result = match &ast[id] {
-            Node::VariableExpression { .. } => {
-                let key = super::variable_key(variable(ast, id)?);
-                match key.as_str() {
-                    "NULL" => Value::Null,
-                    "TRUE" => Value::Boolean(true),
-                    "FALSE" => Value::Boolean(false),
-                    _ => lookup(scopes, frame, &key)
-                        .cloned()
-                        .or_else(|| crate::commands::default_preference(&key))
-                        .unwrap_or(Value::Null),
-                }
-            }
-            Node::ConstantExpression { value } => data::constant(value, span)?,
-            Node::StringConstantExpression { value, .. } => Value::String(value.as_str().into()),
             Node::ArrayLiteral { .. } => array(frame, args.collect()),
             Node::TypeExpression { type_name } => {
                 if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
@@ -397,20 +409,6 @@ pub(super) fn eval(
                 let keys = args.next().unwrap();
                 data::index(frame, &target, keys, span)?
             }
-            Node::BinaryExpression { operator, .. } => binary(
-                scopes,
-                frame,
-                operator.extent.text(ast.source()),
-                args.next().unwrap(),
-                args.next().unwrap(),
-                span,
-            )?,
-            Node::UnaryExpression { operator, .. } if operator.kind == "Minus" => {
-                match args.next().unwrap() {
-                    Value::Int32(n) => Value::Int32(n.checked_neg().ok_or_else(unsupported)?),
-                    _ => return Err(unsupported()),
-                }
-            }
             Node::MemberExpression {
                 expression,
                 member,
@@ -480,7 +478,7 @@ pub(super) fn eval(
                             &types,
                             &args.collect::<Vec<_>>(),
                             span,
-                            arguments.as_deref().map(|ids| (ast, ids)),
+                            arguments.as_deref().map(|ids| (&**ast, ids)),
                         )?);
                         continue;
                     }
@@ -515,7 +513,7 @@ pub(super) fn eval(
                             &types,
                             &args.collect::<Vec<_>>(),
                             span,
-                            arguments.as_deref().map(|ids| (ast, ids)),
+                            arguments.as_deref().map(|ids| (&**ast, ids)),
                         )?);
                         continue;
                     }
@@ -525,7 +523,7 @@ pub(super) fn eval(
                         key,
                         &args.collect::<Vec<_>>(),
                         span,
-                        arguments.as_deref().map(|ids| (ast, ids)),
+                        arguments.as_deref().map(|ids| (&**ast, ids)),
                     )?);
                     continue;
                 }

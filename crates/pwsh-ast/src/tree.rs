@@ -14,7 +14,8 @@ use std::ops::Range;
 pub struct NodeId(NonZeroUsize);
 
 impl NodeId {
-    fn index(self) -> usize {
+    /// Zero-based position in [Ast::nodes], local to this tree.
+    pub fn index(self) -> usize {
         self.0.get() - 1
     }
 }
@@ -231,6 +232,15 @@ impl Index<NodeId> for Ast {
 impl Ast {
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    /// All nodes in arena order, including nested script blocks. Each child
+    /// precedes its parent, allowing dense side tables indexed by [NodeId::index].
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = (NodeId, &Node)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (NodeId(NonZeroUsize::new(i + 1).unwrap()), &entry.node))
     }
 
     pub fn source(&self) -> &str {

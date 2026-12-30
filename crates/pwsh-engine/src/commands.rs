@@ -356,7 +356,7 @@ pub(super) fn runtime_error(
 }
 
 pub(super) fn builtin(
-    ast: &Ast,
+    ast: &Program,
     scopes: &mut [Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,

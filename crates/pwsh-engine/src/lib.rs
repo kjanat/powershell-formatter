@@ -1,15 +1,48 @@
 //! Native PowerShell execution with streaming output and session-owned values.
+//!
+//! Pass a parsed tree to [compile] once and reuse the program across sessions.
+//! Each run gets new locals. A host can keep a returned object by holding its
+//! [Retained] record. [CompiledScript::execute_until] also supports cancellation
+//! during silent work.
+//!
+//! ```
+//! use pwsh_engine::{compile, Event};
+//! use pwsh_runtime::{Session, Value};
+//! use std::ops::ControlFlow;
+//!
+//! let tree = pwsh_ast::parse("$x = 2 + 3 * 4; if ($x -eq 14) { $x }");
+//! let program = compile(tree).unwrap();
+//! let mut session = Session::default();
+//! for _ in 0..2 {
+//!     let mut output = Vec::new();
+//!     let flow = program.execute(&mut session, &[], |_, event| {
+//!         let Event::Success(record) = event else { panic!() };
+//!         output.push(record.value().clone());
+//!         ControlFlow::Continue(())
+//!     }).unwrap();
+//!     assert!(flow.is_continue());
+//!     assert_eq!(output, [Value::Int32(14)]);
+//! }
+//! ```
 mod commands;
+mod compile;
 mod data;
 mod expressions;
 mod members;
+mod operators;
+mod range;
 mod utf16;
 pub use commands::Event;
 pub use commands::Progress;
+use compile::Binary;
+pub use compile::CompiledScript;
+use compile::Op;
+use compile::Program;
+pub use compile::compile;
+use data::Argument;
 use expressions::enumerable;
 use expressions::eval;
 use expressions::read;
-use pwsh_ast::Ast;
 use pwsh_ast::InvocationOperator;
 use pwsh_ast::Node;
 use pwsh_ast::NodeId;
@@ -96,7 +129,15 @@ impl Error {
     }
 }
 
+// A selected arm runs in the same scope. An assignment whose RHS is an
+// if statement temporarily diverts success records to its own collector.
+struct Resume<'a> {
+    rest: &'a [NodeId],
+    capture: Option<(Stages, Assignment<'a>)>,
+}
+
 struct Scope<'a> {
+    branches: Vec<Resume<'a>>,
     remaining: &'a [NodeId],
     function: Option<&'a str>,
     assignment: Option<Assignment<'a>>,
@@ -128,7 +169,11 @@ impl Scope<'_> {
                 roots.push(Value::Object(*h));
             }
         }
-        if let Some(assignment) = &self.assignment {
+        for assignment in self.assignment.iter().chain(
+            self.branches
+                .iter()
+                .filter_map(|b| b.capture.as_ref().map(|(_, a)| a)),
+        ) {
             roots.extend_from_slice(&assignment.outputs);
             for target in &assignment.targets {
                 match target {
@@ -148,7 +193,7 @@ impl Scope<'_> {
     }
 }
 
-fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
+fn block(ast: &Program, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
     let Node::ScriptBlock {
         using_statements,
         attributes,
@@ -179,6 +224,7 @@ fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
         },
     };
     Ok(Scope {
+        branches: Vec::new(),
         remaining,
         begin: *begin_block,
         function: None,
@@ -196,7 +242,7 @@ fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
     })
 }
 
-fn name(ast: &Ast, id: NodeId) -> Result<&str, Error> {
+fn name(ast: &Program, id: NodeId) -> Result<&str, Error> {
     match &ast[id] {
         Node::StringConstantExpression { value, .. } => Ok(value),
         _ => Err(Error::Unsupported(ast.span(id))),
@@ -213,10 +259,18 @@ fn variable_key(name: &str) -> String {
     if key == "PSITEM" { "_".into() } else { key }
 }
 
-fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
-    let path = variable(ast, id)?;
-    let key = variable_key(path);
-    if matches!(key.as_str(), "TRUE" | "FALSE") || (parameter && key == "NULL") {
+fn writable(ast: &Program, id: NodeId, parameter: bool) -> Result<String, Error> {
+    let Op::Load(key) = ast.op(id) else {
+        return Err(Error::Unsupported(ast.span(id)));
+    };
+    if matches!(key.as_ref(), "TRUE" | "FALSE") || (parameter && key.as_ref() == "NULL") {
+        let Node::VariableExpression {
+            variable_path: path,
+            ..
+        } = &ast[id]
+        else {
+            unreachable!()
+        };
         return Err(Error::VariableNotWritable(BindingError {
             span: ast.span(id),
             // Binding reports the declared name, assignment the constant's name.
@@ -227,28 +281,7 @@ fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
             },
         }));
     }
-    Ok(key)
-}
-
-fn variable(ast: &Ast, id: NodeId) -> Result<&str, Error> {
-    match &ast[id] {
-        Node::VariableExpression {
-            variable_path,
-            splatted: false,
-        } if !variable_path.contains(':') => Ok(variable_path),
-        _ => Err(Error::Unsupported(ast.span(id))),
-    }
-}
-
-fn single(ast: &Ast, id: NodeId) -> Result<NodeId, Error> {
-    match &ast[id] {
-        Node::Pipeline {
-            pipeline_elements,
-            background: false,
-        } if pipeline_elements.len() == 1 => Ok(pipeline_elements[0]),
-        Node::Pipeline { .. } => Err(Error::Unsupported(ast.span(id))),
-        _ => Ok(id),
-    }
+    Ok(key.to_string())
 }
 
 enum Target<'a> {
@@ -258,12 +291,13 @@ enum Target<'a> {
 }
 
 struct Assignment<'a> {
+    rhs: NodeId,
     targets: Vec<Target<'a>>,
     outputs: Vec<Value>,
 }
 
 fn assign<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     mut id: NodeId,
@@ -271,16 +305,7 @@ fn assign<'a>(
     // Evaluate receivers before the RHS can rebind their variables. Delay
     // writes and assignment errors until each target's turn, right to left.
     let mut targets = Vec::new();
-    while let Node::AssignmentStatement {
-        left,
-        right,
-        operator,
-        ..
-    } = &ast[id]
-    {
-        if operator.kind != "Equals" {
-            return Err(Error::Unsupported(operator.extent));
-        }
+    while let Op::Assign(left, right) = ast.op(id) {
         targets.push(match &ast[*left] {
             Node::MemberExpression {
                 expression,
@@ -323,16 +348,32 @@ fn assign<'a>(
         });
         id = *right;
     }
+    if matches!(ast.op(id), Op::Branch(..)) {
+        return branch(
+            ast,
+            scopes,
+            frame,
+            id,
+            Some(Assignment {
+                rhs: id,
+                targets,
+                outputs: Vec::new(),
+            }),
+        );
+    }
     // Command pipelines may suspend the assignment across function calls.
     // Keep both the receiver and accumulated results rooted until it resumes.
     if let Node::Pipeline {
         pipeline_elements, ..
     } = &ast[id]
         && (pipeline_elements.len() > 1
-            || matches!(ast[pipeline_elements[0]], Node::Command { .. }))
+            || pipeline_elements
+                .first()
+                .is_some_and(|&n| matches!(ast[n], Node::Command { .. })))
     {
         let owner = scopes.len() - 1;
         scopes[owner].assignment = Some(Assignment {
+            rhs: id,
             targets,
             outputs: Vec::new(),
         });
@@ -348,7 +389,7 @@ fn assign<'a>(
 }
 
 fn store(
-    ast: &Ast,
+    ast: &Program,
     scopes: &mut [Scope<'_>],
     frame: &mut Frame<'_>,
     targets: Vec<Target<'_>>,
@@ -493,7 +534,7 @@ fn store(
 }
 
 fn call<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &[Scope<'a>],
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -639,7 +680,7 @@ fn refresh_separator(scopes: &[Scope<'_>], frame: &mut Frame<'_>, span: Span) ->
 #[derive(Clone, Copy)]
 enum Stage {
     ForEach { script: NodeId, owner: usize },
-    Assign { owner: usize },
+    Assign { owner: usize, branch: Option<usize> },
 }
 
 // Each input traverses the same immutable pipeline. A consumer advances
@@ -667,7 +708,7 @@ enum Stream {
     Values(std::vec::IntoIter<Value>),
     Array(pwsh_runtime::Handle, usize),
     Cursor(pwsh_runtime::Handle, Span),
-    Range(i32, i32),
+    Range(range::Range),
     Done,
 }
 
@@ -688,17 +729,7 @@ impl Stream {
                 Some(next)
             }
             Self::Done => None,
-            Self::Range(n, end) => {
-                let value = Value::Int32(*n);
-                if n == end {
-                    *self = Self::Done;
-                } else if n < end {
-                    *n += 1
-                } else {
-                    *n -= 1
-                }
-                Some(value)
-            }
+            Self::Range(range) => range.next(),
         })
     }
 }
@@ -709,32 +740,23 @@ struct Pending {
 }
 
 fn output(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
     direct_input: bool,
 ) -> Result<Stream, Error> {
     // Feed ranges lazily so cancellation never constructs the remainder.
-    if let Node::CommandExpression {
-        expression,
-        redirections,
-    } = &ast[id]
-        && redirections.is_empty()
-        && let Node::BinaryExpression {
-            left,
-            right,
-            operator,
-            ..
-        } = &ast[*expression]
-        && operator.extent.text(ast.source()) == ".."
+    if let Op::Forward(expression) = ast.op(id)
+        && let Op::Binary(Binary::Range, left, right) = ast.op(*expression)
     {
         let a = read(ast, scopes, frame, *left)?;
         let b = read(ast, scopes, frame, *right)?;
-        if let (Value::Int32(a), Value::Int32(b)) = (a, b) {
-            return Ok(Stream::Range(a, b));
-        }
-        return Err(Error::Unsupported(ast.span(id)));
+        return Ok(Stream::Range(range::Range::new(
+            &a,
+            &b,
+            ast.span(*expression),
+        )?));
     }
     Ok(match eval(ast, scopes, frame, id)? {
         Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Array(_))) => {
@@ -775,7 +797,7 @@ fn output(
 }
 
 fn pipeline<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -829,7 +851,10 @@ fn pipeline<'a>(
         inherited.clone()
     } else {
         if scopes[owner].assignment.is_some() {
-            stages.push(Stage::Assign { owner });
+            stages.push(Stage::Assign {
+                owner,
+                branch: None,
+            });
         } else {
             stages.extend_from_slice(&inherited.steps[inherited.start..]);
         }
@@ -865,25 +890,67 @@ fn pipeline<'a>(
     Ok(None)
 }
 
+fn branch<'a>(
+    ast: &'a Program,
+    scopes: &mut [Scope<'a>],
+    frame: &mut Frame<'_>,
+    id: NodeId,
+    assignment: Option<Assignment<'a>>,
+) -> Result<Option<Event>, Error> {
+    let Op::Branch(clauses, otherwise) = ast.op(id) else {
+        unreachable!()
+    };
+    let mut selected = *otherwise;
+    for clause in clauses {
+        if read(ast, scopes, frame, clause.condition)?.boolean(frame, ast.span(clause.condition))? {
+            selected = Some(clause.body);
+            break;
+        }
+    }
+    let owner = scopes.len() - 1;
+    let scope = &mut scopes[owner];
+    let Some(body) = selected else {
+        scope.assignment = assignment;
+        return Ok(None);
+    };
+    let Node::StatementBlock {
+        statements,
+        traps: None,
+    } = &ast[body]
+    else {
+        return Err(Error::Unsupported(ast.span(body)));
+    };
+    let capture = assignment.map(|a| {
+        let stage = Stage::Assign {
+            owner,
+            branch: Some(scope.branches.len()),
+        };
+        let stages = Stages {
+            steps: Rc::from([stage]),
+            start: 0,
+        };
+        (std::mem::replace(&mut scope.stages, stages), a)
+    });
+    scope.branches.push(Resume {
+        rest: scope.remaining,
+        capture,
+    });
+    scope.remaining = statements;
+    Ok(None)
+}
+
 fn step<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     id: NodeId,
 ) -> Result<Option<Event>, Error> {
     let scope = scopes.last_mut().unwrap();
-    match &ast[id] {
-        Node::FunctionDefinition {
-            name,
-            is_filter: false,
-            is_workflow: false,
-            ..
-        } => {
-            let owner = scope.shared.unwrap_or(scopes.len() - 1);
-            scopes[owner].functions.insert(identifier(name), id);
-        }
-        Node::AssignmentStatement { .. } => return assign(ast, scopes, frame, id),
-        Node::ExitStatement { pipeline } => {
+    match ast.op(id) {
+        Op::Unsupported(span) => return Err(Error::Unsupported(*span)),
+        Op::Branch(..) => return branch(ast, scopes, frame, id, None),
+        Op::Assign(..) => return assign(ast, scopes, frame, id),
+        Op::Exit(pipeline) => {
             let code = match pipeline {
                 None => 0,
                 Some(p) => match read(ast, scopes, frame, *p)? {
@@ -894,7 +961,7 @@ fn step<'a>(
             };
             return Err(Error::Exit(code));
         }
-        Node::ThrowStatement { pipeline, .. } => {
+        Op::Throw(pipeline) => {
             let value = match pipeline {
                 Some(p) => read(ast, scopes, frame, *p)?,
                 None => Value::Null,
@@ -912,14 +979,27 @@ fn step<'a>(
                 value: frame.retain(value).expect("frame value"),
             });
         }
-        Node::ReturnStatement { pipeline: result } => {
+        Op::Return(result) => {
             scope.remaining = &[];
             scope.process = None;
             if let Some(p) = result {
                 return pipeline(ast, scopes, frame, *p);
             }
         }
-        _ => return pipeline(ast, scopes, frame, id),
+        _ => {
+            if let Node::FunctionDefinition {
+                name,
+                is_filter: false,
+                is_workflow: false,
+                ..
+            } = &ast[id]
+            {
+                let owner = scope.shared.unwrap_or(scopes.len() - 1);
+                scopes[owner].functions.insert(identifier(name), id);
+            } else {
+                return pipeline(ast, scopes, frame, id);
+            }
+        }
     }
     Ok(None)
 }
@@ -931,30 +1011,24 @@ pub fn execute(
     session: &mut Session,
     source: &str,
     input: &[String],
-    mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
+    emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    session.with_culture(|session| execute_scoped(session, source, input, &mut emit))
+    CompiledScript::parse(source)?.execute(session, input, emit)
 }
 
 fn execute_scoped(
     session: &mut Session,
-    source: &str,
+    ast: &Program,
     input: &[String],
+    mut cancelled: impl FnMut() -> bool,
     mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    let parsed = pwsh_ast::parse_with_casing(source, Default::default(), ordinal_uppercase);
-    if let Some(error) = parsed.errors.first() {
-        return Err(Error::Parse(error.span));
-    }
-    let ast = &parsed.ast;
-    if matches!(
-        ast[ast.root()],
-        Node::ScriptBlock {
-            param_block: Some(_),
-            ..
-        }
-    ) {
-        return Err(Error::Unsupported(ast.span(ast.root())));
+    if let Node::ScriptBlock {
+        param_block: Some(param),
+        ..
+    } = &ast[ast.root()]
+    {
+        return Err(Error::Unsupported(ast.span(*param)));
     }
     let mut scopes = vec![block(ast, ast.root(), Stages::default())?];
     let mut frame = session.frame();
@@ -963,6 +1037,9 @@ fn execute_scoped(
     let mut inputs = input.iter();
     let mut empty_process = input.is_empty();
     while !scopes.is_empty() {
+        if cancelled() {
+            return Ok(ControlFlow::Break(()));
+        }
         if frame.live_objects() >= threshold {
             for scope in &scopes {
                 scope.trace(&mut roots);
@@ -1004,13 +1081,17 @@ fn execute_scoped(
                 continue;
             }
             match pending.stages.split_first() {
-                Some((Stage::Assign { owner }, _)) => {
-                    let sink = scopes[owner]
-                        .assignment
-                        .as_mut()
-                        .expect("active assignment");
+                Some((Stage::Assign { owner, branch }, _)) => {
+                    let sink = match branch {
+                        None => scopes[owner].assignment.as_mut(),
+                        Some(depth) => scopes[owner].branches[depth]
+                            .capture
+                            .as_mut()
+                            .map(|(_, a)| a),
+                    }
+                    .expect("active assignment");
                     if sink.outputs.len() >= data::MAX_ARRAY_ITEMS {
-                        return Err(Error::Unsupported(ast.span(ast.root())));
+                        return Err(Error::Unsupported(ast.span(sink.rhs)));
                     }
                     sink.outputs.push(value);
                 }
@@ -1063,6 +1144,7 @@ fn execute_scoped(
         if let Some(Assignment {
             targets,
             mut outputs,
+            ..
         }) = scope.assignment.take()
         {
             let value = match outputs.len() {
@@ -1106,6 +1188,7 @@ fn execute_scoped(
                 };
                 let value = value.unwrap_or(Value::Null);
                 let consumer = Scope {
+                    branches: Vec::new(),
                     remaining: statements,
                     begin: None,
                     function: None,
@@ -1133,9 +1216,37 @@ fn execute_scoped(
             scope.process = None;
         }
         let Some((&id, rest)) = scope.remaining.split_first() else {
+            if let Some(resume) = scope.branches.pop() {
+                scope.remaining = resume.rest;
+                if let Some((stages, assignment)) = resume.capture {
+                    scope.stages = stages;
+                    scope.assignment = Some(assignment);
+                }
+                continue;
+            }
             scopes.pop();
             continue;
         };
+        // A control transfer abandons the assignment but releases its
+        // collected records, outermost first. Leave the transfer at the
+        // current instruction until the downstream pipeline has drained.
+        // A terminating exception instead discards the unfinished RHS.
+        if !scope.branches.is_empty() && matches!(ast.op(id), Op::Return(_) | Op::Exit(_)) {
+            let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
+            if let Some((stages, mut first)) = captures.next() {
+                scope.stages = stages;
+                for (_, inner) in captures {
+                    first.outputs.extend(inner.outputs);
+                }
+                if !first.outputs.is_empty() {
+                    scope.pending = Some(Pending {
+                        stream: Stream::Values(first.outputs.into_iter()),
+                        stages: scope.stages.clone(),
+                    });
+                    continue;
+                }
+            }
+        }
         scope.remaining = rest;
         let event = match step(ast, &mut scopes, &mut frame, id) {
             Ok(None) => continue,

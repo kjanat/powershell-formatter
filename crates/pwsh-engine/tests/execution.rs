@@ -164,6 +164,8 @@ fn pipeline_contracts() {
     for (name, values) in [
         ("function-output", &[2, 4, 6][..]),
         ("range", &[2, 4, 6, 8, 10]),
+        ("branch", &[14]),
+        ("branch-flow", &[3, 2, 1, 3]),
     ] {
         let records = values
             .iter()

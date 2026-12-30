@@ -127,10 +127,13 @@ fn integral(name: &str, n: i128) -> Option<Value> {
 // Use the literal parser for radix, units and suffixes. Conversion is
 // data-only: the constant must occupy the entire trimmed string. In
 // particular trailing statements, comments and parentheses are invalid.
-fn numeric_string(text: &str) -> Option<Value> {
+pub(super) fn numeric_string(text: &str) -> Option<Value> {
     let text = text.trim();
     if text.is_empty() {
         return Some(Value::Int32(0));
+    }
+    if let Ok(n) = text.parse::<i32>() {
+        return Some(Value::Int32(n));
     }
     if let Ok(n) = text.parse::<i64>() {
         return Some(Value::Int64(n));

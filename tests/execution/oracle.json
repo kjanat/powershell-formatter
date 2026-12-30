@@ -5,7 +5,7 @@
     "Worker.cs": "16367680aaa90733",
     "Publish.ps1": "1b1c40e60578349f",
     "Capture.cs": "7398e7c69266c5d0",
-    "manifest.json": "47cf72a3bc865e83",
+    "manifest.json": "96b344bb2c57340d",
     "environment": {
       "powershell": "7.7.1",
       "dotnet": "11.0.1",
@@ -24,6 +24,152 @@
   },
   "culture": "en-US",
   "cases": {
+    "branch": {
+      "source": "$x = 2 + 3 * 4\nif ($x -eq 14) { $x }",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "14"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "branch-flow": {
+      "source": "$x = 5; if ($x -lt 0) { throw 'bad' } elseif ($x -ge 5) { if ($x % 2 -ne 0) { $x = $x - 2 } } else { 99 }; $x..1; if ($false) { 0 } else { return $x }; 42",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "3"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "2"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "3"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "integer-operations": {
+      "source": "8 / 2; 5 / 2; -7 % 3; 7L * 6; 2147483647 + 1; 1 -le 2; 3 -gt 2; 'A' -eq 'a'; 'A' -ceq 'a'; 1 / 0; 9",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "4"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "2.5"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "-1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int64",
+              "value": "42"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "2147483648"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Boolean",
+              "value": true
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Boolean",
+              "value": true
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Boolean",
+              "value": true
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Boolean",
+              "value": false
+            }
+          },
+          {
+            "stream": "error",
+            "id": "RuntimeException",
+            "message": "Attempted to divide by zero."
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "9"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
     "function-output": {
       "source": "function F { 1; return 2,3; 4 }\nF | ForEach-Object { $_ * 2 }",
       "input": [],

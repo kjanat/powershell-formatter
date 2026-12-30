@@ -1,0 +1,343 @@
+use pwsh_ast::BlockKind;
+use pwsh_ast::Builder;
+use pwsh_ast::Constant;
+use pwsh_ast::Node;
+use pwsh_ast::ParseResult;
+use pwsh_ast::Span;
+use pwsh_engine::CompiledScript;
+use pwsh_engine::Error;
+use pwsh_engine::Event;
+use pwsh_engine::compile;
+use pwsh_runtime::Session;
+use pwsh_runtime::Value;
+use std::ops::ControlFlow::Break;
+use std::ops::ControlFlow::Continue;
+
+fn collect(script: &CompiledScript, session: &mut Session, input: &[String]) -> Vec<Value> {
+    let mut values = Vec::new();
+    assert_eq!(
+        script
+            .execute(session, input, |_, e| {
+                let Event::Success(v) = e else {
+                    panic!("{e:?}")
+                };
+                values.push(v.value().clone());
+                Continue(())
+            })
+            .unwrap(),
+        Continue(())
+    );
+    values
+}
+
+fn scalars(source: &str) -> Vec<Value> {
+    collect(
+        &CompiledScript::parse(source).unwrap(),
+        &mut Session::default(),
+        &[],
+    )
+}
+
+// The source intentionally differs from the decoded value. Reading it again
+// would produce a different answer, even if the parser used identical options.
+fn synthetic(expression: Node) -> ParseResult {
+    let mut b = Builder::new("99");
+    let span = Span::new(0, 2);
+    let expression = b.add(span, expression).unwrap();
+    let command = b
+        .add(
+            span,
+            Node::CommandExpression {
+                expression,
+                redirections: vec![],
+            },
+        )
+        .unwrap();
+    let pipeline = b
+        .add(
+            span,
+            Node::Pipeline {
+                pipeline_elements: vec![command],
+                background: false,
+            },
+        )
+        .unwrap();
+    let end = b
+        .add(
+            span,
+            Node::NamedBlock {
+                traps: None,
+                statements: vec![pipeline],
+                block_kind: BlockKind::End,
+                unnamed: true,
+            },
+        )
+        .unwrap();
+    let root = b
+        .add(
+            span,
+            Node::ScriptBlock {
+                using_statements: vec![],
+                attributes: vec![],
+                param_block: None,
+                dynamic_param_block: None,
+                begin_block: None,
+                process_block: None,
+                end_block: Some(end),
+                clean_block: None,
+                requirements: None,
+            },
+        )
+        .unwrap();
+    ParseResult {
+        ast: b.finish(root).unwrap(),
+        errors: vec![],
+    }
+}
+
+#[test]
+fn consumes_decoded_literals_and_rejects_recovery_even_without_diagnostics() {
+    let tree = synthetic(Node::ConstantExpression {
+        value: Constant {
+            type_name: "System.Int64".into(),
+            value: "14".into(),
+        },
+    });
+    let script = compile(tree).unwrap();
+    assert_eq!(script.source(), "99");
+    assert_eq!(
+        collect(&script, &mut Session::default(), &[]),
+        [Value::Int64(14)]
+    );
+    let invalid = synthetic(Node::ErrorExpression { nested_ast: None });
+    assert!(matches!(compile(invalid), Err(Error::Parse(span)) if span == Span::new(0, 2)));
+    let error = pwsh_engine::execute(
+        &mut Session::default(),
+        "42; if ($false) { 1 + }",
+        &[],
+        |_, _| panic!("executed a prefix"),
+    );
+    assert!(matches!(error, Err(Error::Parse(_))));
+}
+
+#[test]
+fn reuse_after_failure_does_not_leak_variables_or_heap_objects() {
+    let source = r#"
+        process {
+            if ($seen) { throw 'leak' }
+            $seen = @{}
+            $seen.self = $seen
+            if ($_ -eq 'stop') { throw 'stop' }
+            $_
+        }"#;
+    let program = compile(pwsh_ast::parse(source)).unwrap();
+    let mut session = Session::default();
+    for word in ["first", "second"] {
+        let error = program.execute(&mut session, &["stop".into()], |_, _| {
+            panic!("unexpected record")
+        });
+        assert!(matches!(error, Err(Error::Throw { ref id, .. }) if id == "stop"));
+        drop(error);
+        assert_eq!(session.live_objects(), 0);
+        assert_eq!(
+            collect(&program, &mut session, &[word.into()]),
+            [Value::String(word.into())]
+        );
+        assert_eq!(session.live_objects(), 0);
+    }
+    assert_eq!(
+        collect(&program, &mut Session::default(), &["fresh".into()]),
+        [Value::String("fresh".into())]
+    );
+}
+
+#[test]
+fn cancellation_before_output_and_during_a_range_releases_the_frame() {
+    let mut session = Session::default();
+    let script =
+        CompiledScript::parse("$a=@{}; $a.self=$a; if ($true) { 1..2147483647 }; throw 'late'")
+            .unwrap();
+    let mut polls = 0;
+    assert_eq!(
+        script
+            .execute_until(
+                &mut session,
+                &[],
+                || {
+                    polls += 1;
+                    polls == 3
+                },
+                |_, _| panic!()
+            )
+            .unwrap(),
+        Break(())
+    );
+    assert_eq!(session.live_objects(), 0);
+    let mut records = 0;
+    assert_eq!(
+        script
+            .execute(&mut session, &[], |_, e| {
+                records += 1;
+                let Event::Success(v) = e else { panic!() };
+                assert_eq!(*v.value(), Value::Int32(records));
+                if records == 3 {
+                    Break(())
+                } else {
+                    Continue(())
+                }
+            })
+            .unwrap(),
+        Break(())
+    );
+    assert_eq!(session.live_objects(), 0);
+    assert_eq!(records, 3);
+    assert_eq!(
+        collect(&CompiledScript::parse("42").unwrap(), &mut session, &[]),
+        [Value::Int32(42)]
+    );
+}
+
+#[test]
+fn unsupported_operations_keep_original_byte_extents_and_dead_arms_are_skipped() {
+    for (expr, text) in [
+        ("1 -ShL 2", "-ShL"),
+        ("$a += 1", "+="),
+        ("$env:PATH", "$env:PATH"),
+        ("1 -like 2", "-like"),
+    ] {
+        let script = CompiledScript::parse(&format!("$s = '雪'; if ($true) {{ {expr} }}")).unwrap();
+        let Err(Error::Unsupported(span)) =
+            script.execute(&mut Session::default(), &[], |_, _| panic!())
+        else {
+            panic!("{expr}")
+        };
+        assert_eq!(span.text(script.source()), text);
+    }
+    assert_eq!(
+        scalars("if (0) { 1 -shl 2 } elseif (2 –IEq 2) { 7 } elseif ($env:PATH) { 1 }"),
+        [Value::Int32(7)]
+    );
+}
+
+#[test]
+fn branch_collectors_nest_preserve_scope_and_unwind_on_return() {
+    assert_eq!(
+        scalars("$x = if (1) { $y = if (0) { 4 } else { 1; 2 }; $y; 3 }; $x; $y"),
+        [1, 2, 3, 1, 2].map(Value::Int32)
+    );
+    assert_eq!(
+        scalars("function F { if ($true) { if ($true) {return 9}; 8 }; 7 }; F; 6"),
+        [Value::Int32(9), Value::Int32(6)]
+    );
+    assert_eq!(
+        scalars("$a = 42; $a = if ($false) { 0 }; $a; 1"),
+        [Value::Int32(1)]
+    );
+    assert_eq!(
+        scalars("$a = if (1) { @{n=42}; 1..100 | ForEach-Object { $null = @{} } }; $a.n"),
+        [Value::Int32(42)]
+    );
+}
+
+#[test]
+fn signed_bounds_fractional_results_and_comparisons() {
+    assert_eq!(
+        scalars(
+            "-2147483648 / -1; -2147483648 % -1; 5L / 2; 4L / 2; -7 % 2; 4294967295u + 1; 1uy + 2uy"
+        ),
+        [
+            Value::Double(2147483648.0),
+            Value::Int32(0),
+            Value::Double(2.5),
+            Value::Int64(2),
+            Value::Int32(-1),
+            Value::Double(4294967296.0),
+            Value::Int32(3)
+        ]
+    );
+    assert_eq!(
+        scalars(
+            "$a = 9007199254740993L; $a -gt 9007199254740992L; $a -ne 1; -1 -lt $null; $null -lt 0; !0; -not $false; 'A' -cne 'a'; 'A' -ieq 'a'"
+        ),
+        [true; 8].map(Value::Boolean)
+    );
+    assert_eq!(
+        scalars("3..1; 2147483646..2147483647; -2147483647..-2147483648"),
+        [3, 2, 1, 2147483646, 2147483647, -2147483647, -2147483648].map(Value::Int32)
+    );
+}
+
+#[test]
+fn streaming_and_materialized_ranges_use_identical_endpoint_rules() {
+    for (expr, expected) in [
+        ("3L..1L", [3, 2, 1].map(Value::Int32)),
+        ("'1'..'3'", [1, 2, 3].map(Value::Int32)),
+        ("'c'..'a'", [99, 98, 97].map(Value::Char)),
+        ("[char]49..[char]51", [49, 50, 51].map(Value::Char)),
+    ] {
+        assert_eq!(scalars(expr), expected);
+        assert_eq!(scalars(&format!("$r = {expr}; $r")), expected);
+    }
+    for (source, id) in [
+        ("2147483648L..2", "System.OverflowException"),
+        ("'abc'..2", "System.FormatException"),
+    ] {
+        let err = pwsh_engine::run(&mut Session::default(), source, |_| panic!()).unwrap_err();
+        assert!(
+            matches!(err, Error::Invocation { id: actual, span, .. } if id == actual && span.text(source) == source)
+        );
+    }
+}
+
+#[test]
+fn long_arithmetic_chains_compile_execute_and_drop_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let source = format!("$x = 0{}; if ($x -eq 8192) {{ $x }}", " + 1".repeat(8192));
+            assert_eq!(scalars(&source), [Value::Int32(8192)]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn numeric_and_text_left_operands_select_different_operations() {
+    assert_eq!(
+        scalars("1 + '2'; '1' + 2; 1 -lt '1.4'; 1 -eq 'abc'; 1 -eq '01'; '01' -eq 1"),
+        [
+            Value::Int32(3),
+            Value::String("12".into()),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Boolean(true),
+            Value::Boolean(false)
+        ]
+    );
+}
+
+#[test]
+fn interrupted_assignments_flush_to_the_caller_only_on_control_transfer() {
+    let source = r#"
+        function F {
+            $x = if (1) { 1; $y = if (1) { 2; return 3 }; 4 }
+            5
+        }
+        F | ForEach-Object { $_ * 2 }"#;
+    assert_eq!(scalars(source), [2, 4, 6].map(Value::Int32));
+    let mut records = vec![];
+    let mut session = Session::default();
+    let result = pwsh_engine::run(&mut session, "$x = if (1) { 7; exit 9 }", |value| {
+        records.push(value.value().clone());
+        Continue(())
+    });
+    assert!(matches!(result, Err(Error::Exit(9))));
+    assert_eq!(records, [Value::Int32(7)]);
+    let result = pwsh_engine::run(
+        &mut session,
+        "$x = if (1) { 7; throw 'stop' }",
+        |_| panic!(),
+    );
+    assert!(matches!(result, Err(Error::Throw { .. })));
+}
