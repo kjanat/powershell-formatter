@@ -403,6 +403,50 @@ fn coverage_counts_only_matching_cases() {
     assert_eq!(classify([&correct]).0, Support::Supported);
 }
 
+// Like the AST audit, check both sides of each reviewed difference and
+// compare every other field unchanged. The matrix still counts the original
+// mismatch, so intentional divergences never earn parity credit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Difference {
+    path: String,
+    upstream: Value,
+    native: Value,
+}
+
+#[test]
+fn reviewed_execution_differences_are_exact() {
+    let mut differences: BTreeMap<String, Vec<Difference>> =
+        serde_json::from_str(include_str!("../../../tests/execution/differences.json")).unwrap();
+    for (case, fixture) in SNAPSHOT["cases"].as_object().unwrap() {
+        let input: Vec<String> = serde_json::from_value(fixture["input"].clone()).unwrap();
+        let actual = native_result(fixture["source"].as_str().unwrap(), &input).unwrap();
+        let Some(changes) = differences.remove(case) else {
+            compare(case, &actual).unwrap();
+            continue;
+        };
+        let mut expected = fixture["result"].clone();
+        let mut paths = BTreeSet::new();
+        assert!(!changes.is_empty());
+        for change in changes {
+            let path = change.path;
+            assert!(paths.insert(path.clone()));
+            let field = expected
+                .pointer_mut(&path)
+                .expect("existing recording field");
+            assert_eq!(*field, change.upstream, "{case} {path} changed upstream");
+            assert_ne!(*field, change.native);
+            *field = change.native;
+        }
+        projection::compare(case, &expected, &actual).unwrap();
+    }
+    assert!(
+        differences.is_empty(),
+        "unknown cases: {:?}",
+        differences.keys()
+    );
+}
+
 #[test]
 fn matrix_requires_native_evidence() {
     let matrix: BTreeMap<String, BTreeMap<String, Feature>> = serde_json::from_str(MATRIX).unwrap();

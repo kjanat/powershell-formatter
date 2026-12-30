@@ -374,3 +374,76 @@ fn repetition_preserves_text_and_checks_the_count_before_allocation() {
         Err(Error::Unsupported(_))
     ));
 }
+
+#[test]
+fn promotion_never_changes_the_magnitude_of_an_integer() {
+    let values = scalars(
+        "$u = 9007199254740993ul; -$u; 0 - $u; -(-$u); $u + (-$u); $m = 18446744073709551615ul; -$m; $m + 2ul",
+    );
+    for (value, expected) in values.iter().zip([
+        "-9007199254740993",
+        "-9007199254740993",
+        "9007199254740993",
+        "0",
+        "-18446744073709551615",
+        "18446744073709551617",
+    ]) {
+        let Value::Decimal(number) = value else {
+            panic!("{value:?}")
+        };
+        assert_eq!(number.to_string(), expected);
+    }
+    assert_eq!(values.len(), 6);
+    assert_eq!(
+        scalars("$a=9007199254740992ul; -$a; $b=9007199254740994ul; -$b; $c=0ul; -$c; $d=1u; -$d"),
+        [
+            Value::Double(-9007199254740992.),
+            Value::Double(-9007199254740994.),
+            Value::UInt64(0),
+            Value::Double(-1.)
+        ]
+    );
+    let result = pwsh_engine::run(
+        &mut Session::default(),
+        "$x=18446744073709551615ul; $x * $x",
+        |_| panic!(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Invocation {
+            id: "System.OverflowException",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn null_addition_preserves_the_right_operand_and_mixed_division_is_decimal() {
+    assert_eq!(
+        scalars("$null + '2'; $missing + 'two'; $null + 1uy; $null + $null; $null + $false"),
+        [
+            Value::String("2".into()),
+            Value::String("two".into()),
+            Value::Byte(1),
+            Value::Null,
+            Value::Boolean(false)
+        ]
+    );
+    let decimals = scalars(
+        "9007199254740993ul / -2; 1ul / -2; -1 / 6ul; (1ul / -2) * 3; 18446744073709551615ul / -13; 1.00d / 2",
+    );
+    assert_eq!(decimals.len(), 6);
+    for (v, expected) in decimals.iter().zip([
+        "-4503599627370496.5",
+        "-0.5",
+        "-0.1666666666666666666666666667",
+        "-1.5",
+        "-1418980313362273201.1538461538",
+        "0.50",
+    ]) {
+        let Value::Decimal(number) = v else {
+            panic!("{v:?}")
+        };
+        assert_eq!(number.to_string(), expected);
+    }
+}

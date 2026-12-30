@@ -2,6 +2,7 @@ use super::*;
 use compile::Relation;
 use compile::Unary;
 use data::Argument;
+use rust_decimal::Decimal;
 use std::cmp::Ordering;
 
 pub(super) fn unary(
@@ -18,8 +19,7 @@ pub(super) fn unary(
         }
         return Ok(Value::Decimal(decimal));
     }
-    // The unsigned cases use the same promotion as 0 - value, including
-    // Double for an unsigned underflow. See the operator-types recording.
+    // Negation and subtraction from zero share the same lossless promotion.
     match op {
         Unary::Not => Ok(Value::Boolean(!value.boolean(frame, span)?)),
         Unary::Plus => arithmetic(Binary::Add, &Value::Int32(0), &value, span),
@@ -132,7 +132,7 @@ pub(super) fn compare(
             .and_then(|a| a.partial_cmp(&data::real(r)?))
             .ok_or_else(unsupported)?
     } else if matches!(l, Value::Decimal(_)) || matches!(r, Value::Decimal(_)) {
-        return Err(unsupported());
+        decimal(l, span)?.cmp(&decimal(r, span)?)
     } else {
         data::integer(l)
             .ok_or_else(unsupported)?
@@ -148,6 +148,91 @@ pub(super) fn compare(
     }))
 }
 
+fn decimal(value: &Value, span: Span) -> Result<Decimal, Error> {
+    if let Value::Decimal(d) = value {
+        let [lo, mid, hi] = d.coefficient;
+        return Ok(Decimal::from_parts(
+            lo,
+            mid,
+            hi,
+            d.negative,
+            d.scale().into(),
+        ));
+    }
+    let n = data::integer(value).ok_or(Error::Unsupported(span))?;
+    Decimal::try_from_i128_with_scale(n, 0).map_err(|_| overflow(span))
+}
+
+fn decimal_value(value: Decimal) -> Value {
+    let d = value.unpack();
+    Value::Decimal(
+        pwsh_runtime::Decimal::new([d.lo, d.mid, d.hi], d.negative, d.scale as u8)
+            .expect("96-bit decimal with scale <= 28"),
+    )
+}
+
+fn divide_by_zero(span: Span) -> Error {
+    Error::Invocation {
+        span,
+        id: "RuntimeException",
+        message: "Attempted to divide by zero.".into(),
+    }
+}
+
+fn decimal_arithmetic(op: Binary, a: Decimal, b: Decimal, span: Span) -> Result<Value, Error> {
+    let result = match op {
+        Binary::Add => a.checked_add(b),
+        Binary::Subtract => a.checked_sub(b),
+        Binary::Multiply => a.checked_mul(b),
+        Binary::Divide | Binary::Remainder if b.is_zero() => return Err(divide_by_zero(span)),
+        Binary::Divide => a.checked_div(b).map(|q| {
+            // Discard padding introduced by long division, keeping the
+            // scale supplied by the operands (1.00 / 2 is 0.50).
+            let mut result = q.normalize();
+            let scale = a.scale().saturating_sub(b.scale());
+            if result.scale() < scale {
+                result.rescale(scale);
+            }
+            result
+        }),
+        Binary::Remainder => a.checked_rem(b),
+        _ => return Err(Error::Unsupported(span)),
+    }
+    .ok_or_else(|| overflow(span))?;
+    Ok(decimal_value(result))
+}
+
+fn overflow(span: Span) -> Error {
+    Error::Invocation {
+        span,
+        id: "System.OverflowException",
+        message: "Arithmetic result cannot be represented exactly.".into(),
+    }
+}
+
+// Preserve the shell's overflow type wherever its 53 significant bits
+// suffice. Test the exact integer before converting, including when rounding
+// would cross a power of two and a saturating cast could hide the loss.
+fn promote(magnitude: u128, negative: bool, span: Span) -> Result<Value, Error> {
+    let significant =
+        (u128::BITS - magnitude.leading_zeros()).saturating_sub(magnitude.trailing_zeros());
+    if significant <= f64::MANTISSA_DIGITS {
+        let value = magnitude as f64;
+        return Ok(Value::Double(if negative { -value } else { value }));
+    }
+    if magnitude >> 96 != 0 {
+        return Err(overflow(span));
+    }
+    let words = [
+        magnitude as u32,
+        (magnitude >> 32) as u32,
+        (magnitude >> 64) as u32,
+    ];
+    Ok(Value::Decimal(
+        pwsh_runtime::Decimal::new(words, negative, 0).unwrap(),
+    ))
+}
+
 // Widen before operating so MIN / -1 and MIN % -1 never trap. Restore the
 // operand width for exact results, promoting overflow and fractional quotients.
 pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result<Value, Error> {
@@ -159,9 +244,6 @@ pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result
     let (left, right) = (numeric(l)?, numeric(r)?);
     let (l, r) = (left.as_ref().unwrap_or(l), right.as_ref().unwrap_or(r));
     let either = |predicate: fn(&Value) -> bool| predicate(l) || predicate(r);
-    if either(|v| matches!(v, Value::Decimal(_))) {
-        return Err(unsupported());
-    }
     if either(|v| matches!(v, Value::Double(_) | Value::Single(_))) {
         let a = data::real(l).ok_or_else(unsupported)?;
         let b = data::real(r).ok_or_else(unsupported)?;
@@ -174,50 +256,46 @@ pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result
             _ => return Err(unsupported()),
         }));
     }
+    if either(|v| matches!(v, Value::Decimal(_))) {
+        return decimal_arithmetic(op, decimal(l, span)?, decimal(r, span)?, span);
+    }
     let a = data::integer(l).ok_or_else(unsupported)?;
     let b = data::integer(r).ok_or_else(unsupported)?;
+    let unsigned64 = either(|v| matches!(v, Value::UInt64(_)));
+    // A negative signed operand promotes the pair before division, including
+    // fractional quotients. Neither input should pass through a float.
+    if unsigned64 && (a < 0 || b < 0) {
+        return decimal_arithmetic(op, decimal(l, span)?, decimal(r, span)?, span);
+    }
     let n = match op {
         Binary::Add => a + b,
         Binary::Subtract => a - b,
         Binary::Multiply => match a.checked_mul(b) {
             Some(n) => n,
-            None => return Ok(Value::Double(a as f64 * b as f64)),
+            None => {
+                let magnitude = a
+                    .unsigned_abs()
+                    .checked_mul(b.unsigned_abs())
+                    .ok_or_else(|| overflow(span))?;
+                return promote(magnitude, (a < 0) != (b < 0), span);
+            }
         },
-        Binary::Divide | Binary::Remainder if b == 0 => {
-            return Err(Error::Invocation {
-                span,
-                id: "RuntimeException",
-                message: "Attempted to divide by zero.".into(),
-            });
-        }
+        Binary::Divide | Binary::Remainder if b == 0 => return Err(divide_by_zero(span)),
         Binary::Divide if a % b != 0 => return Ok(Value::Double(a as f64 / b as f64)),
         Binary::Divide => a / b,
         Binary::Remainder => a % b,
         _ => return Err(unsupported()),
     };
-    let fallback = |_| Value::Double(n as f64);
-    Ok(if either(|v| matches!(v, Value::UInt64(_))) {
-        if a < 0 || b < 0 {
-            let magnitude = n.unsigned_abs();
-            if magnitude >> 96 != 0 {
-                return Err(unsupported());
-            }
-            let words = [
-                magnitude as u32,
-                (magnitude >> 32) as u32,
-                (magnitude >> 64) as u32,
-            ];
-            Value::Decimal(pwsh_runtime::Decimal::new(words, n < 0, 0).unwrap())
-        } else {
-            u64::try_from(n).map_or_else(fallback, Value::UInt64)
-        }
+    let result = if unsigned64 {
+        u64::try_from(n).map(Value::UInt64)
     } else if either(|v| matches!(v, Value::Int64(_)))
         || ((a < 0 || b < 0) && either(|v| matches!(v, Value::UInt32(_))))
     {
-        i64::try_from(n).map_or_else(fallback, Value::Int64)
+        i64::try_from(n).map(Value::Int64)
     } else if either(|v| matches!(v, Value::UInt32(_))) {
-        u32::try_from(n).map_or_else(fallback, Value::UInt32)
+        u32::try_from(n).map(Value::UInt32)
     } else {
-        i32::try_from(n).map_or_else(fallback, Value::Int32)
-    })
+        i32::try_from(n).map(Value::Int32)
+    };
+    result.or_else(|_| promote(n.unsigned_abs(), n < 0, span))
 }

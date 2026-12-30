@@ -93,6 +93,12 @@ is live, before another statement can mutate its values. A native error can
 never supply an expected record. The matrix reports fixture coverage, so a
 matching row makes no claim about unrelated scripts or command parameters.
 
+[Reviewed differences](differences.json) pin both sides of an intentional
+divergence at specific JSON paths. The offline test verifies the original
+recording and compares the complete native result with only those fields
+changed. The matrix still counts the original mismatch. See
+[unsigned negation](../../docs/powershell-quirks.md#unsigned-negation-can-lose-precision).
+
 Use `pwsh_engine::execute` for success, diagnostic and progress events.
 Returning `ControlFlow::Break(())` cancels suspended producers as well as the
 current consumer. Ranges stream one item at a time. Materializing a range,

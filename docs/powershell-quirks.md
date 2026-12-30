@@ -299,5 +299,13 @@ nonzero unsigned integer underflows its original type, just as subtracting
 it from zero does. The promoted double cannot represent every integer above
 2⁵³. Negating unsigned zero keeps its unsigned type.
 
-The engine follows this numeric promotion rule. Casting the operand to
-`Decimal` before negation preserves the exact value `-9007199254740993`.
+**We treat the silent change in magnitude as a correctness bug.** This is
+our assessment, pending upstream confirmation. The engine keeps `Double`
+when it can represent the integer result exactly. Otherwise it promotes to
+`Decimal`, yielding `-9007199254740993` here. PowerShell gives the same
+exact value with the explicit cast above. If neither type can represent an
+integer result exactly, the engine reports overflow.
+
+The [reviewed difference](../tests/execution/differences.json) pins both
+values. The [matrix](../tests/execution/matrix.json) counts the discrepancy
+as partial compatibility.

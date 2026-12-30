@@ -12,6 +12,7 @@ publish                = false
 [dependencies]
 pwsh-ast                        = { path = "../pwsh-ast" }
 pwsh-runtime                    = { path = "../pwsh-runtime" }
+rust_decimal.workspace          = true
 smallvec.workspace              = true
 unicode-normalization.workspace = true
 

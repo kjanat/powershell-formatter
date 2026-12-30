@@ -960,6 +960,7 @@ version = "0.2.0"
 dependencies = [
  "pwsh-ast",
  "pwsh-runtime",
+ "rust_decimal",
  "serde",
  "serde_json",
  "smallvec",
