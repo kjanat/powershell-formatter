@@ -107,7 +107,7 @@ fn enum_kind(name: &str) -> Option<EnumKind> {
 /// through their text, while enum values follow IConvertible.ToType.
 pub(crate) fn convert_type(frame: &Frame<'_>, value: Value, span: Span) -> Result<Value, Error> {
     match &value {
-        Value::Type(_) | Value::Null => return Ok(value),
+        Value::Type(_) | Value::TypeSignature(_) | Value::Null => return Ok(value),
         Value::AutomationNull => return Ok(Value::Null),
         Value::String(s) => {
             if let Ok(ty) = literal(s, span) {
@@ -411,6 +411,7 @@ fn dictionary(
             else {
                 return Err(missing());
             };
+            crate::limits::collection(frame, d.entries().len(), span)?;
             pairs.extend(d.entries().map(|(k, v)| (k.clone(), v.clone())));
             (
                 i32::try_from(pairs.len()).map_err(|_| missing())?,
@@ -602,4 +603,85 @@ pub(crate) fn construct_with_capture(
             .map_err(|_| missing()),
         _ => Err(missing()),
     }
+}
+
+// PowerShell spells generic type arguments using accelerators. Count each
+// shared signature once, then emit the requested text in one traversal.
+pub(crate) fn signature_text(
+    frame: &Frame<'_>,
+    root: &pwsh_runtime::TypeSignature,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    use pwsh_runtime::TypeSignature;
+    if root.definition().is_none() {
+        return if root.suffix().ends_with(']') {
+            Ok(None)
+        } else {
+            Ok(Some(String::new()))
+        };
+    }
+    fn base(s: &TypeSignature) -> &str {
+        s.definition().unwrap().split('`').next().unwrap()
+    }
+    // Signature clones share the same immutable result field. Wrappers
+    // can differ while referring to the same underlying signature.
+    fn key(sig: &TypeSignature) -> (*const Value, &str) {
+        (std::ptr::from_ref(sig.result()), sig.suffix())
+    }
+    let mut sizes = std::collections::HashMap::new();
+    let mut stack = vec![(root, false)];
+    while let Some((sig, visited)) = stack.pop() {
+        if sizes.contains_key(&key(sig)) {
+            continue;
+        }
+        if !visited {
+            stack.push((sig, true));
+            for value in sig.parameters() {
+                if let Value::TypeSignature(child) = value {
+                    if child.definition().is_none() {
+                        return Ok(None);
+                    }
+                    stack.push((child, false));
+                }
+            }
+            continue;
+        }
+        let mut units = base(sig).encode_utf16().count()
+            + sig.suffix().len()
+            + sig.parameters().len().max(1)
+            + 1;
+        for value in sig.parameters() {
+            let count = match value {
+                Value::TypeSignature(child) => sizes[&key(child)],
+                Value::Type(name) => type_text(name).encode_utf16().count(),
+                _ => unreachable!(),
+            };
+            units = units.saturating_add(count);
+        }
+        crate::limits::string(frame, units, span)?;
+        sizes.insert(key(sig), units);
+    }
+    let mut out = String::with_capacity(sizes[&key(root)]);
+    let mut stack = vec![(root, 0)];
+    while let Some((sig, i)) = stack.pop() {
+        if i == 0 {
+            out.push_str(base(sig));
+            out.push('[');
+        }
+        let Some(arg) = sig.parameters().get(i) else {
+            out.push(']');
+            out.push_str(sig.suffix());
+            continue;
+        };
+        if i > 0 {
+            out.push(',');
+        }
+        stack.push((sig, i + 1));
+        match arg {
+            Value::TypeSignature(child) => stack.push((child, 0)),
+            Value::Type(name) => out.push_str(&type_text(name)),
+            _ => unreachable!(),
+        }
+    }
+    Ok(Some(out))
 }

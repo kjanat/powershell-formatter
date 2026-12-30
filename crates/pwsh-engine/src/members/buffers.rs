@@ -228,6 +228,9 @@ pub(super) fn invoke(
                 e
             }
         })?;
+        if let Some(value) = &result {
+            crate::limits::value(frame, value, span)?;
+        }
         // The CLR byte formatter encodes custom literal code units
         // independently. Even a paired surrogate is invalid in that path.
         let invalid_unit = || {

@@ -11,9 +11,7 @@ fn extend(
     span: Span,
 ) -> Result<(), Error> {
     while let Some(item) = stream.next(frame)? {
-        if items.len() >= data::MAX_ARRAY_ITEMS {
-            return Err(Error::Unsupported(span));
-        }
+        limits::collection(frame, items.len() + 1, span)?;
         items.push(item);
     }
     Ok(())
@@ -40,9 +38,7 @@ pub(super) fn add(
     if let Some(stream) = Stream::collection(frame, right, span)? {
         extend(frame, &mut items, stream, span)?;
     } else if *right != Value::AutomationNull {
-        if items.len() >= data::MAX_ARRAY_ITEMS {
-            return Err(Error::Unsupported(span));
-        }
+        limits::collection(frame, items.len() + 1, span)?;
         items.push(right.clone());
     }
     frame
@@ -87,9 +83,6 @@ fn merge(
             });
         }
         let length = d.entries().len();
-        if length > data::MAX_ARRAY_ITEMS - count {
-            return Err(Error::Unsupported(span));
-        }
         // PowerShell enumerates Keys, then reads each value through
         // the indexer. A modified SyncRoot may differ from that index.
         // A slice-backed nth is constant time. Borrow the source again
@@ -127,6 +120,7 @@ fn merge(
                     ),
                 });
             }
+            limits::collection(frame, count + 1, span)?;
             frame
                 .insert_key(result, count, key, value)
                 .map_err(|_| Error::InvalidArgumentHandle)?;
@@ -174,21 +168,38 @@ pub(super) fn repeat(
         return Ok(left.clone());
     }
     let mut items = Vec::new();
-    if count != 0 || element.is_none() {
-        let stream = Stream::collection(frame, left, span)?.ok_or(Error::Unsupported(span))?;
-        extend(frame, &mut items, stream, span)?;
-    }
-    let n = items.len();
-    let len = n
-        .checked_mul(count)
-        .filter(|&len| len <= data::MAX_ARRAY_ITEMS)
-        .ok_or(Error::Unsupported(span))?;
-    items.truncate(len);
-    if n > 0 && count > 1 {
-        items.reserve_exact(len - n);
-        for _ in 1..count {
-            items.extend_from_within(..n)
+    if element.is_some() {
+        let Object::Array(array) = frame
+            .inspect(*h)
+            .map_err(|_| Error::InvalidArgumentHandle)?
+        else {
+            unreachable!()
+        };
+        let len = array.len().saturating_mul(count);
+        limits::collection(frame, len, span)?;
+        items
+            .try_reserve_exact(len)
+            .map_err(|_| Error::Unsupported(span))?;
+        if len != 0 {
+            items.extend_from_slice(array);
         }
+    } else {
+        let mut stream = Stream::collection(frame, left, span)?.ok_or(Error::Unsupported(span))?;
+        // A zero repeat consumes cursors but never buffers discarded items.
+        while let Some(item) = stream.next(frame)? {
+            if count != 0 {
+                limits::collection(frame, (items.len() + 1).saturating_mul(count), span)?;
+                items.push(item);
+            }
+        }
+        let additional = items.len().saturating_mul(count.saturating_sub(1));
+        items
+            .try_reserve_exact(additional)
+            .map_err(|_| Error::Unsupported(span))?;
+    }
+    let len = items.len() * count;
+    while items.len() < len {
+        items.extend_from_within(..items.len().min(len - items.len()));
     }
     frame
         .typed_array(element.as_deref().unwrap_or("Object"), vec![len], items)

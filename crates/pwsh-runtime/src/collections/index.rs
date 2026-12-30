@@ -138,6 +138,7 @@ fn fingerprint(value: &Value, comparer: &DictionaryComparer) -> u64 {
         Value::CultureComponent(c) => c.hash(&mut hash),
         Value::Metadata(m) => m.hash(&mut hash),
         Value::Type(t) => t.hash(&mut hash),
+        Value::TypeSignature(t) => t.hash(&mut hash),
         Value::Comparer(c) => c.hash(&mut hash),
         Value::Enum(v) => v.hash(&mut hash),
         Value::Null | Value::AutomationNull | Value::NullString => {}

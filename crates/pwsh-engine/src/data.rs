@@ -2,6 +2,7 @@
 //! CLR names stored in the heap, independent of aliases in the script.
 use crate::Error;
 use crate::expressions::enumerable;
+use crate::limits;
 use crate::utf16::Buffer;
 use crate::utf16::Utf16;
 use num_bigint::BigInt;
@@ -345,25 +346,43 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
     })
 }
 
-pub(super) fn join_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
-    match bind_string(frame, value, span)? {
-        ClrString::Text(text) => Some(text.to_string()),
-        ClrString::Utf16(units) => String::from_utf16(&units).ok(),
-        ClrString::Null => None,
-    }
+pub(super) fn join_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    Ok(match bind_string(frame, value, span)? {
+        Some(ClrString::Text(text)) => Some(text.to_string()),
+        Some(ClrString::Utf16(units)) => String::from_utf16(&units).ok(),
+        Some(ClrString::Null) | None => None,
+    })
 }
 
-// String parameters accept every CLR code unit. Only callers requiring
-// Rust text (e.g. diagnostic strings) should use join_string.
-pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<ClrString> {
-    Some(match value {
-        Value::NullString => ClrString::Null,
-        Value::String(s) => ClrString::Text(s.clone()),
-        Value::Utf16(s) => ClrString::Utf16(s.clone()),
-        Value::Char(c @ 0xd800..=0xdfff) => ClrString::Utf16([*c].into()),
-        Value::Object(_) => ClrString::from_utf16(&bind_utf16(frame, value, span)?),
-        _ => scalar_string(value)?.into(),
-    })
+// A missing conversion is an overload choice. A host budget failure must
+// escape binding even when another overload would accept the argument.
+pub(super) fn bind_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<ClrString>, Error> {
+    let result = match value {
+        Value::NullString => Some(ClrString::Null),
+        Value::TypeSignature(s) if s.definition().is_none() && !s.suffix().ends_with(']') => {
+            Some(ClrString::Null)
+        }
+        Value::TypeSignature(s) => {
+            crate::members::types::signature_text(frame, s, span)?.map(ClrString::from)
+        }
+        Value::String(s) => Some(ClrString::Text(s.clone())),
+        Value::Utf16(s) => Some(ClrString::Utf16(s.clone())),
+        Value::Char(c @ 0xd800..=0xdfff) => Some(ClrString::Utf16([*c].into())),
+        Value::Object(_) => bind_utf16(frame, value, span)?.map(|s| ClrString::from_utf16(&s)),
+        _ => scalar_string(value).map(ClrString::from),
+    };
+    if let Some(text) = &result {
+        limits::value(frame, &Value::from(text.clone()), span)?;
+    }
+    Ok(result)
 }
 
 /// Bind a non-null method argument without converting aggregate output to a
@@ -372,51 +391,98 @@ pub(super) fn bind_utf16<'a>(
     frame: &mut Frame<'_>,
     value: &'a Value,
     span: Span,
-) -> Option<Utf16<'a>> {
-    let h = match value {
-        Value::NullString => return None,
-        Value::String(_) | Value::Utf16(_) => return Utf16::string(value),
-        Value::Char(c) => return Some(Utf16::unit(*c)),
-        Value::Rune(c) => return Some(Utf16::rune(*c)),
-        Value::Object(h) => *h,
-        _ => return Some(Utf16::encode(&scalar_string(value)?)),
+) -> Result<Option<Utf16<'a>>, Error> {
+    let result = match encode_argument(frame, value, span) {
+        // A stale list view cannot be converted. The caller chooses the
+        // conversion error (cast or method argument) for this context.
+        Err(Error::Invocation {
+            id: "ExceptionInGetEnumerator" | "BadEnumeration",
+            ..
+        }) => None,
+        result => result?,
     };
-    match frame.inspect(h).ok()? {
-        Object::Dictionary(_) => {
-            return Some(Utf16::encode(
-                &crate::members::type_name(frame, value, span).ok()?,
-            ));
+    if let Some(units) = &result {
+        limits::string(frame, units.len(), span)?;
+    }
+    Ok(result)
+}
+
+fn encode_argument<'a>(
+    frame: &mut Frame<'_>,
+    value: &'a Value,
+    span: Span,
+) -> Result<Option<Utf16<'a>>, Error> {
+    let h = match value {
+        Value::NullString => return Ok(None),
+        Value::TypeSignature(s) => {
+            return Ok(
+                crate::members::types::signature_text(frame, s, span)?.map(|s| Utf16::encode(&s))
+            );
         }
-        Object::Member(_) => return Some(Utf16::encode(&members_string(frame, value, span)?)),
+        Value::String(_) | Value::Utf16(_) => return Ok(Utf16::string(value)),
+        Value::Char(c) => return Ok(Some(Utf16::unit(*c))),
+        Value::Rune(c) => return Ok(Some(Utf16::rune(*c))),
+        Value::Object(h) => *h,
+        _ => return Ok(scalar_string(value).map(|s| Utf16::encode(&s))),
+    };
+    match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+        Object::Dictionary(_) => {
+            return Ok(Some(Utf16::encode(&crate::members::type_name(
+                frame, value, span,
+            )?)));
+        }
+        Object::Member(_) => {
+            return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s)));
+        }
         _ => {}
     }
     // A cast joins the top-level elements using the output field
     // separator. Nested containers use ToString(), even for self-references.
-    let items = enumerable(frame, value.clone(), span).ok()?;
-    let mut units = Buffer::with_capacity(items.len());
+    // Read one element at a time, so a small string budget does not require
+    // copying a large array of aliases before the first check.
+    let mut stream = match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+        Object::Array(_) | Object::StringCollection(_) | Object::List(_) | Object::View(_) => {
+            crate::Stream::collection(frame, value, span)?.ok_or(Error::Unsupported(span))?
+        }
+        _ => return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s))),
+    };
+    let mut units = Buffer::default();
     let field_separator = frame.output_field_separator.clone();
     let separator = field_separator
         .as_ref()
         .map_or(Utf16::Borrowed(&[32]), Utf16::clr);
-    for (i, item) in items.iter().enumerate() {
-        if i != 0 {
+    let mut first = true;
+    while let Some(item) = stream.next(frame)? {
+        if !first {
+            crate::limits::string(frame, units.len().saturating_add(separator.len()), span)?;
             units.extend_from_slice(&separator);
         }
-        match item {
-            Value::NullString => {}
-            Value::Char(c) => units.push(*c),
-            Value::Utf16(s) => units.extend_from_slice(s),
-            Value::String(s) => units.extend(s.encode_utf16()),
-            Value::Object(_) => units.extend(members_string(frame, item, span)?.encode_utf16()),
-            _ => units.extend(scalar_string(item)?.encode_utf16()),
-        }
+        first = false;
+        let part = match &item {
+            Value::NullString => continue,
+            Value::Char(c) => Utf16::unit(*c),
+            Value::Utf16(_) | Value::String(_) => Utf16::string(&item).unwrap(),
+            Value::TypeSignature(signature) => {
+                limits::string(frame, units.len().saturating_add(signature.units()), span)?;
+                Utf16::encode(&signature.to_string())
+            }
+            other => {
+                let text = if matches!(other, Value::Object(_)) {
+                    members_string(frame, other, span)?
+                } else {
+                    scalar_string(other)
+                };
+                let Some(text) = text else { return Ok(None) };
+                Utf16::encode(&text)
+            }
+        };
+        crate::limits::string(frame, units.len().saturating_add(part.len()), span)?;
+        units.extend_from_slice(&part);
     }
-    // When the separator's ToString returned CLR null, PowerShell can
-    // return an empty join but falls back to ToString for nonempty output.
     if !units.is_empty() && matches!(field_separator, Some(ClrString::Null)) {
-        return Some(Utf16::encode(&members_string(frame, value, span)?));
+        return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s)));
     }
-    Some(Utf16::Encoded(units))
+    Ok(Some(Utf16::Encoded(units)))
 }
 
 fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Error> {
@@ -583,7 +649,6 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
         return scalar(frame, name, number, span).or_else(|| hex_integer(name, s));
     }
     Some(match name {
-        "String" => bind_string(frame, &value, span)?.into(),
         "Boolean" => Value::Boolean(value.boolean(frame, span).ok()?),
         "Single" => Value::Single(real(&value)? as f32),
         "Double" => Value::Double(real(&value)?),
@@ -617,20 +682,35 @@ pub(super) fn convert(
     // retain identity, even when the same inner array appears multiple times.
     enum Work<'a> {
         Cast(&'a str, Value),
+        Elements(&'a str, crate::Stream),
         Finish(&'a str, usize),
     }
     let mut work = vec![Work::Cast(&name, value)];
     let mut results = Vec::new();
-    let mut remaining = MAX_ARRAY_ITEMS;
+    let mut total = 0usize;
+    let mut charge = |frame: &Frame<'_>, len: usize| {
+        limits::collection(frame, len, span)?;
+        total = total.checked_add(len).ok_or_else(unsupported)?;
+        limits::total(frame, total, span)
+    };
     while let Some(step) = work.pop() {
         match step {
+            Work::Elements(element, mut stream) => {
+                if let Some(value) = stream.next(frame)? {
+                    work.push(Work::Elements(element, stream));
+                    work.push(Work::Cast(element, value));
+                }
+            }
             Work::Cast(name, value) => {
                 if name == "Boolean" {
                     results.push(Value::Boolean(value.boolean(frame, span)?));
                     continue;
                 }
                 let Some((element, rank)) = split_array_type(name) else {
-                    results.push(match (name, value) {
+                    let converted = match (name, value) {
+                        ("String", value) => bind_string(frame, &value, span)?
+                            .ok_or_else(unsupported)?
+                            .into(),
                         ("Type", value) => crate::members::types::convert_type(frame, value, span)?,
                         ("Numerics.BigInteger", value @ Value::String(_)) => {
                             let n = big_integer(&value).ok_or_else(|| {
@@ -659,7 +739,9 @@ pub(super) fn convert(
                             decimal_text(frame, &String::from_utf16_lossy(&s), span)?
                         }
                         (_, value) => scalar(frame, name, value, span).ok_or_else(unsupported)?,
-                    });
+                    };
+                    limits::value(frame, &converted, span)?;
+                    results.push(converted);
                     continue;
                 };
                 if matches!(value, Value::Null | Value::AutomationNull) {
@@ -708,16 +790,23 @@ pub(super) fn convert(
                 if element == "Char"
                     && let Value::Utf16(s) = &value
                 {
-                    remaining = remaining.checked_sub(s.len()).ok_or_else(unsupported)?;
+                    charge(frame, s.len())?;
                     results.extend(s.iter().copied().map(Value::Char));
                 } else if element == "Char"
                     && let Value::String(s) = &value
                 {
-                    remaining = remaining
-                        .checked_sub(s.encode_utf16().count())
-                        .ok_or_else(unsupported)?;
+                    charge(frame, s.encode_utf16().count())?;
                     results.extend(s.encode_utf16().map(Value::Char));
                 } else {
+                    if let Value::Object(h) = &value
+                        && let Ok(Object::Array(array)) = frame.inspect(*h)
+                    {
+                        // Check the whole layer before visiting it. A cursor
+                        // avoids staging a copy and a work item per element.
+                        charge(frame, array.len())?;
+                        work.push(Work::Elements(element, crate::Stream::Array(*h, 0)));
+                        continue;
+                    }
                     let entries = enumerable(frame, value.clone(), span).map_err(|error| {
                         let Error::Invocation { message, .. } = error else {
                             return error;
@@ -732,14 +821,16 @@ pub(super) fn convert(
                             message,
                         }
                     })?;
-                    remaining = remaining
-                        .checked_sub(entries.len())
-                        .ok_or_else(unsupported)?;
+                    charge(frame, entries.len())?;
                     work.extend(entries.into_iter().rev().map(|v| Work::Cast(element, v)));
                 }
             }
             Work::Finish(element, start) => {
-                let items = results.split_off(start);
+                let items = if start == 0 {
+                    std::mem::take(&mut results)
+                } else {
+                    results.split_off(start)
+                };
                 let handle = frame
                     .typed_array(element, vec![items.len()], items)
                     .map_err(|_| unsupported())?;
@@ -749,10 +840,6 @@ pub(super) fn convert(
     }
     results.pop().ok_or_else(unsupported)
 }
-
-// Limit materialization before allocating. A valid Int32 length can exceed
-// the host's address space, especially with several jagged dimensions.
-pub(super) const MAX_ARRAY_ITEMS: usize = 1 << 20;
 
 pub(super) fn new_array(
     frame: &mut Frame<'_>,
@@ -784,12 +871,20 @@ pub(super) fn new_array(
             .copied()
             .try_fold(1usize, usize::checked_mul)
             .ok_or_else(unsupported)?;
-        layers.push((element, lengths, parents, len));
-        parents = parents.checked_mul(len).ok_or_else(unsupported)?;
-        total = total.checked_add(parents).ok_or_else(unsupported)?;
-        if total > MAX_ARRAY_ITEMS {
+        if lengths.iter().any(|&n| n > pwsh_runtime::Array::MAX_LENGTH) {
             return Err(unsupported());
         }
+        if parents != 0 {
+            limits::collection(frame, len, span)?;
+        }
+        layers.push((element, lengths, parents, len));
+        limits::total(
+            frame,
+            total.saturating_add(parents.saturating_mul(len)),
+            span,
+        )?;
+        parents = parents.checked_mul(len).ok_or_else(unsupported)?;
+        total = total.checked_add(parents).ok_or_else(unsupported)?;
         dims = rest;
         name = element;
     }
@@ -797,12 +892,17 @@ pub(super) fn new_array(
     // arrays, whereas [int[][]]::new(n) leaves n null references.
     let mut children: Option<std::vec::IntoIter<Value>> = None;
     for (element, dimensions, parents, len) in layers.into_iter().rev() {
-        let mut arrays = Vec::with_capacity(parents);
+        let mut arrays = Vec::new();
+        arrays
+            .try_reserve_exact(parents)
+            .map_err(|_| unsupported())?;
         for _ in 0..parents {
-            let items = match &mut children {
-                Some(children) => children.take(len).collect(),
-                None => vec![Value::default_for(element).ok_or_else(unsupported)?; len],
-            };
+            let mut items = Vec::new();
+            items.try_reserve_exact(len).map_err(|_| unsupported())?;
+            match &mut children {
+                Some(children) => items.extend(children.take(len)),
+                None => items.resize(len, Value::default_for(element).ok_or_else(unsupported)?),
+            }
             let h = frame
                 .typed_array(element, dimensions.clone(), items)
                 .map_err(|_| unsupported())?;
@@ -1010,7 +1110,7 @@ pub(super) fn set_index(
         Object::StringCollection(items) => {
             let index = position(items.len(), subscript(&key).ok_or_else(unsupported)?)
                 .ok_or_else(unsupported)?;
-            let text = bind_string(frame, &value, span).ok_or_else(unsupported)?;
+            let text = bind_string(frame, &value, span)?.ok_or_else(unsupported)?;
             frame
                 .replace_string(*h, index, text)
                 .map_err(|_| unsupported())
@@ -1055,6 +1155,11 @@ pub(super) fn set_index(
                     message: capacity_error(n),
                 })
             } else {
+                if !matches!(key, Value::Null | Value::AutomationNull)
+                    && map.get_key(frame.key(&key)).is_none()
+                {
+                    limits::dictionary_insert(frame, map, span)?;
+                }
                 frame.set_key(*h, key, value).map_err(|e| {
                     if e == pwsh_runtime::Error::IndexOutOfBounds {
                         Error::Invocation {
@@ -1072,10 +1177,15 @@ pub(super) fn set_index(
     }
 }
 
-fn members_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
-    match crate::members::invoke(frame, value.clone(), "ToString", &[], span).ok()?? {
-        Value::String(s) => Some(s.to_string()),
-        _ => None,
+fn members_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    match crate::members::invoke(frame, value.clone(), "ToString", &[], span) {
+        Ok(Some(Value::String(s))) => Ok(Some(s.to_string())),
+        Err(e @ Error::ResourceLimit { .. }) => Err(e),
+        _ => Ok(None),
     }
 }
 

@@ -165,6 +165,7 @@ fn same_payload(a: &Value, b: &Value) -> bool {
         (Value::Metadata(a), Value::Metadata(b)) => Rc::ptr_eq(a, b),
         // Types and named comparer singletons are represented by their CLR name.
         (Value::Type(a), Value::Type(b)) => a == b,
+        (Value::TypeSignature(a), Value::TypeSignature(b)) => a == b,
         (Value::Comparer(a), Value::Comparer(b)) => a.same_instance(b),
         (Value::Null, Value::Null)
         | (Value::NullString, Value::NullString)

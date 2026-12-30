@@ -49,6 +49,7 @@ pub fn invariant_lowercase(c: char) -> char {
 }
 
 mod float;
+mod type_signature;
 // Share identifier semantics without linking the syntax tree into the runtime.
 #[path = "../../pwsh-ast/src/ordinal.rs"]
 mod ordinal;
@@ -62,6 +63,7 @@ pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
 pub use float::powershell_single;
+pub use type_signature::TypeSignature;
 mod collation;
 pub use collation::Collator;
 mod globalization;
@@ -182,6 +184,7 @@ pub enum Value {
     Char(u16),
     /// CLR type name, including the namespace and array rank if applicable.
     Type(Rc<str>),
+    TypeSignature(TypeSignature),
     String(Rc<str>),
     /// CLR strings that contain unpaired UTF-16 surrogates.
     Utf16(Rc<[u16]>),
@@ -468,10 +471,29 @@ struct Slot {
     object: Object,
 }
 
+/// Optional resource budgets for native PowerShell execution. Each field is
+/// independent. `None` imposes no host policy, while `Some(0)` permits zero.
+/// These do not change managed VM limits or restrict direct host heap operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExecutionLimits {
+    /// Elements per materialization, including dictionary entries, pipeline
+    /// captures and the total slots of a single jagged construction or cast.
+    pub collection_items: Option<usize>,
+    /// UTF-16 code units in a string value.
+    pub string_units: Option<usize>,
+    /// Magnitude bits in an integer of type BigInteger. Zero uses zero bits.
+    pub big_integer_bits: Option<u64>,
+    /// Simultaneously active function invocations, excluding pipeline stages.
+    pub call_depth: Option<usize>,
+    /// Interpreter dispatches per execution, measured at cancellation points.
+    pub steps: Option<u64>,
+}
+
 /// One long-lived heap. Dropping the session invalidates all its handles,
 /// including retained ones. Slots are reused with a fresh process-wide ID.
 #[derive(Default)]
 pub struct Session {
+    execution_limits: ExecutionLimits,
     culture: globalization::Culture,
     time_zone: Option<TimeZone>,
     clock: Option<std::time::SystemTime>,
@@ -489,6 +511,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// Configure subsequent native executions, including calls to retained methods.
+    pub fn set_execution_limits(&mut self, limits: ExecutionLimits) {
+        self.execution_limits = limits;
+    }
+
+    pub fn execution_limits(&self) -> ExecutionLimits {
+        self.execution_limits
+    }
+
     pub fn frame(&mut self) -> Frame<'_> {
         Frame {
             session: self,
@@ -657,6 +688,10 @@ impl Drop for Frame<'_> {
 }
 
 impl Frame<'_> {
+    pub fn execution_limits(&self) -> ExecutionLimits {
+        self.session.execution_limits()
+    }
+
     fn allocate(&mut self, object: Object) -> Handle {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let generation = NEXT

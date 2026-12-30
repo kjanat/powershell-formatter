@@ -88,18 +88,137 @@ fn satisfies(param: &catalog::GenericParameter, arg: &str, definition: &str, res
         if constraint == "System.ValueType" && value {
             return true;
         }
-        if let Some(p) = parameter(arg)
-            && parts(p.parameter.constraints).any(|s| s == constraint)
-        {
-            return true;
-        }
         let target = if constraint == definition {
             result
         } else {
             constraint
         };
+        // TSelf on the open definition only promises that definition's
+        // original argument list. Substituting different siblings changes
+        // the constraint even when the interface name stays the same.
+        if let Some(p) = parameter(arg)
+            && parts(p.parameter.constraints).any(|s| s == target)
+        {
+            return true;
+        }
         assignable(arg, target)
     })
+}
+
+// Branching constructions can refer to the same previous type in several
+// positions. Keep typed edges, including through subsequent unary wrappers.
+fn signature(definition: &str, args: Vec<Value>, suffix: &str) -> Option<Value> {
+    let mut open = false;
+    let mut assemblies = Vec::with_capacity(args.len());
+    for v in &args {
+        let name = match v {
+            Value::Type(name) => {
+                open |= contains_parameters(name);
+                name
+            }
+            Value::TypeSignature(s) => {
+                open |= s.open();
+                s.definition()?
+            }
+            _ => return None,
+        };
+        assemblies.push(assembly(name));
+    }
+    let sig = pwsh_runtime::TypeSignature::generic(definition.into(), args, assemblies, open)?;
+    Some(Value::TypeSignature(sig.with_suffix(suffix)))
+}
+
+// Normalize literal and reflected closed types to the same representation
+// as MakeGenericType. Existing catalogue entries are already interned.
+pub(super) fn shared(name: &str) -> Option<Value> {
+    if !name.contains("],[") || catalog::lookup(root(name)).is_some() {
+        return None;
+    }
+    let mut work = vec![(name, false)];
+    let mut values = Vec::new();
+    while let Some((text, finish)) = work.pop() {
+        let inner = root(text);
+        let definition = generic(inner);
+        let args = type_arguments(inner);
+        if args.is_empty() || catalog::lookup(inner).is_some() {
+            values.push(Value::Type(expand_type(text).into()));
+        } else if finish {
+            let start = values.len().checked_sub(args.len())?;
+            if args.len() > 1
+                || values[start..]
+                    .iter()
+                    .any(|v| matches!(v, Value::TypeSignature(_)))
+            {
+                let children = values.split_off(start);
+                values.push(signature(definition, children, &text[inner.len()..])?);
+            } else {
+                values.truncate(start);
+                values.push(Value::Type(expand_type(text).into()));
+            }
+        } else {
+            work.push((text, true));
+            work.extend(args.into_iter().rev().map(|arg| (arg, false)));
+        }
+    }
+    values.pop()
+}
+
+pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
+    let mut pending = vec![(source, target)];
+    while let Some((source, target)) = pending.pop() {
+        if source == target {
+            continue;
+        }
+        match (source, target) {
+            (Value::Type(a), Value::Type(b)) if assignable(&encode(a), &encode(b)) => {}
+            (Value::TypeSignature(s), Value::Type(t)) => {
+                if rank(s.suffix()).is_some()
+                    && (t.as_ref() == "System.Array" || assignable("System.Array", t))
+                {
+                    continue;
+                }
+                if s.suffix().is_empty() && s.definition().is_some_and(|d| subtype(d, t)) {
+                    continue;
+                }
+                return false;
+            }
+            (Value::TypeSignature(a), Value::TypeSignature(b))
+                if a.definition() == b.definition() && a.suffix() == b.suffix() =>
+            {
+                let Some(def) = a.definition().and_then(catalog::lookup) else {
+                    return false;
+                };
+                if a.parameters().len() != def.parameters.len()
+                    || b.parameters().len() != def.parameters.len()
+                {
+                    return false;
+                }
+                for ((left, right), p) in a
+                    .parameters()
+                    .iter()
+                    .zip(b.parameters())
+                    .zip(def.parameters)
+                {
+                    if left == right {
+                        continue;
+                    }
+                    if [left, right]
+                        .iter()
+                        .any(|v| matches!(v,Value::Type(name) if value_type(name)))
+                    {
+                        return false;
+                    }
+                    match p.flags.intersection(Attributes::VARIANCE_MASK) {
+                        Attributes::COVARIANT => pending.push((left, right)),
+                        Attributes::CONTRAVARIANT => pending.push((right, left)),
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 const ARITY: &str = "The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')";
@@ -135,6 +254,15 @@ pub(super) fn invoke(
                 names.push(None);
                 continue;
             }
+            if let Value::TypeSignature(signature) = value {
+                if let Some(def) = signature.definition() {
+                    names.push(Some(format!("{def}{}", signature.suffix())));
+                } else {
+                    crate::limits::string(frame, signature.units(), call.span)?;
+                    names.push(Some(signature.to_string()));
+                }
+                continue;
+            }
             let arg = type_arg(value).ok_or_else(|| {
                 let (v, target) = if elements.is_some() {
                     (&args[0], "System.Type[]")
@@ -158,6 +286,21 @@ pub(super) fn invoke(
     }
     let names = names.into_iter().flatten().collect::<Vec<_>>();
     let name = make(def, &names).map_err(|detail| call.error("ArgumentException", detail))?;
+    let values = elements.unwrap_or(args);
+    if values
+        .iter()
+        .any(|v| matches!(v, Value::TypeSignature(s) if s.definition().is_some()))
+    {
+        let children = values
+            .iter()
+            .zip(names)
+            .map(|(value, name)| match value {
+                Value::TypeSignature(_) => value.clone(),
+                _ => ty(&name),
+            })
+            .collect();
+        return signature(def.name, children, "").ok_or_else(|| call.missing());
+    }
     Ok(ty(&name))
 }
 
@@ -182,8 +325,13 @@ pub(super) fn make(def: &Type, args: &[String]) -> Result<String, String> {
     for (index, (arg, param)) in args.iter().zip(def.parameters).enumerate() {
         if !satisfies(param, arg, def.name, &result) {
             let names = parts(def.arguments).collect::<Vec<_>>().join(",");
+            let kind = if parameter(arg).is_some() {
+                "type parameter"
+            } else {
+                "type"
+            };
             return Err(format!(
-                "GenericArguments[{index}], '{}', on '{}[{names}]' violates the constraint of type '{}'.",
+                "GenericArguments[{index}], '{}', on '{}[{names}]' violates the constraint of {kind} '{}'.",
                 display_type(&expand_type(arg)),
                 def.name,
                 param.name

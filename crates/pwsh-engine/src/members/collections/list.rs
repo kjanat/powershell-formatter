@@ -113,6 +113,17 @@ impl Call<'_> {
         Ok(None)
     }
 
+    // A range can be smaller than its backing list. Growth affects the
+    // entire list, and Clone copies even the elements outside the range.
+    fn check_backing_size(&self, frame: &Frame<'_>, additional: usize) -> Result<(), Error> {
+        if frame.execution_limits().collection_items.is_none() && additional == 0 {
+            return Ok(());
+        }
+        let root = frame.list_root(self.h).map_err(|e| self.runtime(e))?;
+        let total = frame.list_count(root).map_err(|e| self.runtime(e))?;
+        crate::limits::collection(frame, total.saturating_add(additional), self.span)
+    }
+
     pub(super) fn list(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {
         let h = self.h;
         let runtime = |e| self.runtime(e);
@@ -153,6 +164,7 @@ impl Call<'_> {
                 return Ok(None);
             }
             (Op::Clone, []) => {
+                self.check_backing_size(frame, 0)?;
                 return frame
                     .clone_list(h)
                     .map(|h| Some(Value::Object(h)))
@@ -230,6 +242,9 @@ impl Call<'_> {
                 (0, len, items)
             }
         };
+        if replacement.len() > removed {
+            self.check_backing_size(frame, replacement.len() - removed)?;
+        }
         frame
             .splice_list(h, start, removed, replacement)
             .map_err(runtime)?;

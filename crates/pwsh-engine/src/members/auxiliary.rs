@@ -103,6 +103,7 @@ pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
         Value::DateOnly(n) => return *n,
         Value::TimeSpan(n) | Value::TimeOnly(n) => return (*n ^ (*n >> 32)) as i32,
         Value::Type(s) => s.hash(&mut hasher),
+        Value::TypeSignature(p) => p.hash(&mut hasher),
         _ => std::mem::discriminant(v).hash(&mut hasher),
     }
     hasher.finish() as i32
@@ -111,6 +112,10 @@ pub(super) fn hash(frame: &Frame<'_>, v: &Value) -> i32 {
 pub(super) fn display(frame: &Frame<'_>, v: &Value, span: Span) -> Result<Value, Error> {
     Ok(string(match v {
         Value::Type(name) => display_type(name),
+        Value::TypeSignature(p) => {
+            crate::limits::string(frame, p.units(), span)?;
+            p.to_string()
+        }
         Value::Metadata(info) => info.text.to_string(),
         Value::Rune(c) => c.to_string(),
         Value::Culture(s) => s.to_string(),
@@ -379,7 +384,7 @@ pub(super) fn comparison(
             if *right == Value::NullString {
                 return Ok(Value::Boolean(false));
             }
-            let right = data::bind_utf16(frame, right, span).ok_or_else(|| Error::Invocation {
+            let right = data::bind_utf16(frame, right, span)?.ok_or_else(|| Error::Invocation {
                 span,
                 id: "MethodCountCouldNotFindBest",
                 message: invoke::count_error(method.name(), args.len()),

@@ -58,9 +58,7 @@ pub(super) fn repeat(
     if count == 1 {
         return Ok(text.clone());
     }
-    if len.saturating_mul(count) > data::MAX_ARRAY_ITEMS {
-        return Err(Error::Unsupported(span));
-    }
+    limits::string(frame, len.saturating_mul(count), span)?;
     match text {
         Value::String(s) => Ok(Value::String(s.repeat(count).into())),
         Value::Utf16(units) => Ok(Value::from_utf16(&units.repeat(count))),
@@ -127,9 +125,7 @@ pub(super) fn compare(
     let mut matched = Vec::new();
     while let Some(item) = stream.next(frame)? {
         if compare_scalar(frame, relation, ignore_case, &item, r, span)? {
-            if matched.len() >= data::MAX_ARRAY_ITEMS {
-                return Err(Error::Unsupported(span));
-            }
+            limits::collection(frame, matched.len() + 1, span)?;
             matched.push(item);
         }
     }
@@ -187,7 +183,7 @@ fn compare_scalar(
                 ));
             };
             let left = members::diagnostic_text(frame, l, span);
-            let right = data::join_string(frame, r, span).unwrap_or(source);
+            let right = data::join_string(frame, r, span)?.unwrap_or(source);
             return Err(Error::Invocation {
                 span,
                 id: "ComparisonFailure",
@@ -261,8 +257,8 @@ fn compare_scalar(
         };
         rank(l).cmp(&rank(r))
     } else if matches!(l, Value::String(_) | Value::Utf16(_)) {
-        let left = data::bind_utf16(frame, l, span).ok_or_else(unsupported)?;
-        let right = data::bind_utf16(frame, r, span).ok_or_else(unsupported)?;
+        let left = data::bind_utf16(frame, l, span)?.ok_or_else(unsupported)?;
+        let right = data::bind_utf16(frame, r, span)?.ok_or_else(unsupported)?;
         let collator = pwsh_runtime::Collator::new("", ignore_case).ok_or_else(unsupported)?;
         collator.compare_utf16(&left, &right)
     } else if let Value::Boolean(b) = l {

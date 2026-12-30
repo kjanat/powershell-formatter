@@ -91,8 +91,8 @@ fn reference_assignable(mut actual: &str, expected: &str) -> bool {
 }
 
 impl Array {
-    // CLR Array.MaxLength applies to each dimension even if another is zero.
-    const MAX_LENGTH: usize = 0x7fff_ffc7;
+    /// CLR Array.MaxLength also applies to each dimension when another is zero.
+    pub const MAX_LENGTH: usize = 0x7fff_ffc7;
 
     pub fn dimensions(&self) -> &[usize] {
         match &self.shape {
@@ -336,7 +336,9 @@ impl Frame<'_> {
                     element == "Globalization.Calendar" && c.type_name.ends_with("Calendar")
                 }
                 Value::Null => reference_element(element),
-                Value::Type(_) => reference_assignable("Reflection.TypeInfo", element),
+                Value::Type(_) | Value::TypeSignature(_) => {
+                    reference_assignable("Reflection.TypeInfo", element)
+                }
                 Value::Enum(v) => v.type_name().strip_prefix("System.") == Some(element),
                 Value::Metadata(m) => m
                     .type_name

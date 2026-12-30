@@ -175,7 +175,7 @@ impl Call<'_> {
     }
 
     fn string_arg(&self, frame: &mut Frame<'_>, index: usize) -> Result<Utf16<'_>> {
-        data::bind_utf16(frame, &self.args[index], self.span).ok_or_else(|| self.no_overload())
+        data::bind_utf16(frame, &self.args[index], self.span)?.ok_or_else(|| self.no_overload())
     }
 
     fn unit(&self, v: &Value, index: usize, parameter: &str) -> Result<u16> {
@@ -216,11 +216,28 @@ impl Call<'_> {
 
     fn char_array(&self, frame: &Frame<'_>, index: usize, parameter: &str) -> Result<Utf16<'_>> {
         let v = &self.args[index];
+        // A ReadOnlySpan can borrow the same units without binding a Char[].
+        // Count UTF-16 elements before staging a converted array.
+        let charge = |len| {
+            if self.overload.params[index] == Param::CharArray {
+                crate::limits::collection(frame, len, self.span)?;
+            }
+            Ok::<(), Error>(())
+        };
         match v {
             Value::Null => Ok(Utf16::Borrowed(&[])),
-            Value::String(s) => Ok(Utf16::encode(s)),
-            Value::Utf16(u) => Ok(Utf16::Borrowed(u)),
+            Value::String(s) => {
+                if frame.execution_limits().collection_items.is_some() {
+                    charge(s.encode_utf16().count())?;
+                }
+                Ok(Utf16::encode(s))
+            }
+            Value::Utf16(u) => {
+                charge(u.len())?;
+                Ok(Utf16::Borrowed(u))
+            }
             Value::Object(h) if let Ok(Object::Array(a)) = frame.inspect(*h) => {
+                charge(a.len())?;
                 a.iter().map(|item| {
                     item.code_unit().map_err(|reason| {
                         let param = self.parameter(index, parameter);
@@ -239,16 +256,23 @@ impl Call<'_> {
                 }).collect()
             }
             Value::Boolean(_) => Err(self.unit_error(
-                v, index, parameter, "System.Char[]",
+                v,
+                index,
+                parameter,
+                "System.Char[]",
                 "Invalid cast from 'System.Boolean' to 'System.Char[]'.",
             )),
-            _ => v.code_unit().map(Utf16::unit).map_err(|reason| {
-                let text = data::scalar_string(v).unwrap_or_default();
-                let detail = format!(
-                    r#"Cannot convert value "{text}" to type "System.Char". Error: "{reason}""#
-                );
-                self.unit_error(v, index, parameter, "System.Char[]", &detail)
-            }),
+            _ => {
+                let unit = v.code_unit().map_err(|reason| {
+                    let text = data::scalar_string(v).unwrap_or_default();
+                    let detail = format!(
+                        r#"Cannot convert value "{text}" to type "System.Char". Error: "{reason}""#
+                    );
+                    self.unit_error(v, index, parameter, "System.Char[]", &detail)
+                })?;
+                charge(1)?;
+                Ok(Utf16::unit(unit))
+            }
         }
     }
 
@@ -403,17 +427,25 @@ impl Call<'_> {
                 format!("String contains invalid Unicode code points. (Parameter '{param}')"),
             )
         })?;
-        let s: String = match form {
-            NormalizationForm::FormC => text.nfc().collect(),
-            NormalizationForm::FormD => text.nfd().collect(),
-            NormalizationForm::FormKC => text.nfkc().collect(),
-            NormalizationForm::FormKD => text.nfkd().collect(),
+        let normalize = |chars: &mut dyn Iterator<Item = char>| {
+            if self.method == Op::IsNormalized {
+                return Ok(Value::Boolean(text.chars().eq(chars)));
+            }
+            let mut result = String::new();
+            let mut units = 0;
+            for c in chars {
+                units += c.len_utf16();
+                crate::limits::string(frame, units, self.span)?;
+                result.push(c);
+            }
+            Ok(string(result))
         };
-        Ok(if self.method == Op::Normalize {
-            string(s)
-        } else {
-            Value::Boolean(text == s)
-        })
+        match form {
+            NormalizationForm::FormC => normalize(&mut text.nfc()),
+            NormalizationForm::FormD => normalize(&mut text.nfd()),
+            NormalizationForm::FormKC => normalize(&mut text.nfkc()),
+            NormalizationForm::FormKD => normalize(&mut text.nfkd()),
+        }
     }
 
     fn replace_lines(&self, frame: &mut Frame<'_>) -> Result<Value> {
@@ -433,11 +465,14 @@ impl Call<'_> {
                 if c == 13 && chars.peek() == Some(&10) {
                     chars.next();
                 }
-                if out.len().saturating_add(replacement.len()) > data::MAX_ARRAY_ITEMS {
-                    return Err(Error::Unsupported(self.span));
-                }
+                crate::limits::string(
+                    frame,
+                    out.len().saturating_add(replacement.len()),
+                    self.span,
+                )?;
                 out.extend_from_slice(&replacement);
             } else {
+                crate::limits::string(frame, out.len() + 1, self.span)?;
                 out.push(c)
             }
         }
@@ -472,6 +507,7 @@ impl Call<'_> {
         let source = self.int(0, "sourceIndex")?;
         let dest = match data::convert(frame, "Char[]", destination.clone(), self.span) {
             Ok(value) => value,
+            Err(error @ Error::ResourceLimit { .. }) => return Err(error),
             Err(error) => {
                 // Bind the element errors to the method's array parameter.
                 self.char_array(frame, 1, "destination")?;
@@ -526,9 +562,7 @@ impl Call<'_> {
                 if width <= units.len() {
                     return from_units(self.text, self.span);
                 }
-                if width > data::MAX_ARRAY_ITEMS {
-                    return Err(Error::Unsupported(self.span));
-                }
+                crate::limits::string(frame, width, self.span)?;
                 let extra = width - units.len();
                 result = Buffer::with_capacity(width);
                 result.extend_from_slice(units);
@@ -545,7 +579,9 @@ impl Call<'_> {
                 let addition = self.string_arg(frame, 1)?;
                 self.at_most(index.into(), len, "startIndex")?;
                 let pos = index as usize;
-                result = Buffer::with_capacity(units.len() + addition.len());
+                let width = units.len().saturating_add(addition.len());
+                crate::limits::string(frame, width, self.span)?;
+                result = Buffer::with_capacity(width);
                 result.extend_from_slice(&units[..pos]);
                 result.extend_from_slice(&addition);
                 result.extend_from_slice(&units[pos..]);
@@ -561,6 +597,7 @@ impl Call<'_> {
                     self.at_most(start.into(), len - i64::from(count), "startIndex")?;
                     &units[start as usize..start as usize + n]
                 };
+                crate::limits::collection(frame, slice.len(), self.span)?;
                 let items = slice.iter().copied().map(Value::Char).collect();
                 return Ok(Value::Object(
                     frame

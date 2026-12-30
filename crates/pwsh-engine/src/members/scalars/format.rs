@@ -56,7 +56,7 @@ pub(super) fn to_string(
     }
     let format = match fmt {
         None => ClrString::Null,
-        Some(v) => data::bind_string(frame, v, call.span).ok_or_else(missing)?,
+        Some(v) => data::bind_string(frame, v, call.span)?.ok_or_else(missing)?,
     };
     if let Value::DateTime(date) = value {
         return date::date_text(
@@ -136,13 +136,12 @@ pub(super) fn to_string(
     };
     let kind = spec.to_ascii_uppercase();
     let invalid = || (call.exception)("FormatException", "Format specifier was invalid.".into());
+    // G and R bound significant digits but do not pad the result. Check
+    // formats that actually generate padding before allocating it.
     let precision = if standard && fmt.len() > 1 {
         let n = fmt[1..].parse::<usize>().map_err(|_| invalid())?;
         if n > 999_999_999 {
             return Err(invalid());
-        }
-        if n > data::MAX_ARRAY_ITEMS {
-            return Err(Error::Unsupported(call.span));
         }
         Some(n)
     } else {
@@ -165,6 +164,11 @@ pub(super) fn to_string(
         } else {
             ""
         };
+        crate::limits::string(
+            frame,
+            sign.encode_utf16().count() + padding + digits.len(),
+            call.span,
+        )?;
         return Ok(string(format!("{sign}{}{digits}", "0".repeat(padding))));
     }
     let roundtrip = match value {
@@ -185,6 +189,9 @@ pub(super) fn to_string(
                 Value::Double(f) => *f,
                 _ => unreachable!(),
             };
+            if let Some(places) = precision {
+                crate::limits::string(frame, places + 1, call.span)?;
+            }
             return Ok(string(hex_float(n, spec, precision, &culture)));
         }
         if kind == 'R' || (kind == 'G' && precision.unwrap_or(0) == 0) {
@@ -207,6 +214,7 @@ pub(super) fn to_string(
     let body = match kind {
         'C' | 'F' | 'P' | 'N' => {
             let places = precision.unwrap_or(culture.precision());
+            crate::limits::string(frame, places + 1, call.span)?;
             if kind == 'P' {
                 digits.shift(2)
             }
@@ -215,6 +223,7 @@ pub(super) fn to_string(
         }
         'E' => {
             let places = precision.unwrap_or(6);
+            crate::limits::string(frame, places + 1, call.span)?;
             digits.round(places as i32 + 1);
             digits.scientific(places, spec, 3, &culture)
         }

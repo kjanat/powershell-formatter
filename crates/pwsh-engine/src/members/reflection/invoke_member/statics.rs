@@ -33,9 +33,7 @@ pub(super) fn create(
                 let detail=format!("count ('{count}') must be a non-negative value. (Parameter 'count')\nActual value was {count}.");
                 call.error("ArgumentOutOfRangeException",detail)
             })?;
-            if count > data::MAX_ARRAY_ITEMS {
-                return Err(unsupported());
-            }
+            crate::limits::string(frame, count, call.span)?;
             Value::from_utf16(&vec![*c; count])
         }
         ("System.String", [Value::Object(h), rest @ ..]) => {
@@ -55,6 +53,7 @@ pub(super) fn create(
             } else {
                 &chars[..]
             };
+            crate::limits::string(frame, chars.len(), call.span)?;
             let units = chars
                 .iter()
                 .map(|value| match value {
@@ -90,23 +89,18 @@ fn concatenate(
 ) -> Result<Value, Error> {
     let mut result = Vec::new();
     for (i, v) in values.iter().enumerate() {
-        if i != 0 {
-            result.extend_from_slice(separator)
-        }
-        match v {
-            Value::Null | Value::NullString => {}
-            Value::Char(c) => result.push(*c),
-            Value::Utf16(s) => result.extend_from_slice(s),
-            Value::String(s) => result.extend(s.encode_utf16()),
-            _ => result.extend(
-                data::join_string(frame, v, span)
-                    .ok_or(Error::Unsupported(span))?
-                    .encode_utf16(),
-            ),
-        }
-        if result.len() > data::MAX_ARRAY_ITEMS {
-            return Err(Error::Unsupported(span));
-        }
+        let part = match v {
+            Value::Null | Value::NullString => crate::utf16::Utf16::Borrowed(&[]),
+            _ => data::bind_utf16(frame, v, span)?.ok_or(Error::Unsupported(span))?,
+        };
+        let sep = if i == 0 { &[][..] } else { separator };
+        let len = result
+            .len()
+            .saturating_add(sep.len())
+            .saturating_add(part.len());
+        crate::limits::string(frame, len, span)?;
+        result.extend_from_slice(sep);
+        result.extend_from_slice(&part);
     }
     Ok(Value::from_utf16(&result))
 }

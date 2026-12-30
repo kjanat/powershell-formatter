@@ -41,12 +41,26 @@ fn progress_error(id: &str, message: impl Into<String>) -> Event {
     })
 }
 
-fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Error> {
+fn argument_text(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
+    let text = match value {
+        Value::TypeSignature(s) => crate::members::types::signature_text(frame, s, span)?,
+        _ => data::scalar_string(value),
+    }
+    .ok_or(Error::Unsupported(span))?;
+    crate::limits::text(frame, &text, span)?;
+    Ok(text)
+}
+
+fn progress(
+    frame: &Frame<'_>,
+    params: &mut HashMap<String, Value>,
+    span: Span,
+) -> Result<Event, Error> {
     let unsupported = || Error::Unsupported(span);
     let mut string = |key: &str| {
         params
             .remove(key)
-            .map(|v| data::scalar_string(&v).ok_or_else(unsupported))
+            .map(|v| argument_text(frame, &v, span))
             .transpose()
     };
     let activity = string("ACTIVITY")?.filter(|s| !s.is_empty());
@@ -54,7 +68,7 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
     let current_operation = params
         .remove("CURRENTOPERATION")
         .filter(|v| !matches!(v, Value::Null | Value::AutomationNull))
-        .map(|v| data::scalar_string(&v).ok_or_else(unsupported))
+        .map(|v| argument_text(frame, &v, span))
         .transpose()?;
     let completed = switch(params.remove("COMPLETED"), span)?;
     let mut number = |key: &str, default| match params.remove(key) {
@@ -467,7 +481,7 @@ pub(super) fn builtin(
         stream_action = explicit;
     }
     let mut take = |key: &str| params.remove(key);
-    let text = |v: &Value| data::scalar_string(v).ok_or_else(unsupported);
+    let text = |v: &Value| argument_text(frame, v, ast.span(id));
     let quiet = stream_action == Action::Ignore
         || (stream_action == Action::SilentlyContinue && cmd != "WRITE-INFORMATION");
     let event = match cmd {
@@ -476,7 +490,7 @@ pub(super) fn builtin(
             Event::Information(frame.retain(value).map_err(|_| unsupported())?)
         }
         "WRITE-PROGRESS" => {
-            let event = progress(&mut params, ast.span(id))?;
+            let event = progress(frame, &mut params, ast.span(id))?;
             if let Event::Error(error) = event {
                 return command_error(scopes, frame, error);
             }

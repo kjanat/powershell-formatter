@@ -5,6 +5,8 @@ mod console;
 mod environment;
 mod heap;
 mod metadata;
+#[cfg(test)]
+mod tests;
 use super::Frame;
 use super::Handle;
 use super::Object;
@@ -189,6 +191,10 @@ impl Session {
         Ok(name)
     }
 
+    /// Configure instruction, call depth, array length and allocation limits
+    /// for each subsequent interpreter run. The undrained UTF-16 console
+    /// buffer has a separate byte cap equal to `limits.heap_bytes`.
+    /// These limits do not govern loading metadata or binding arguments.
     pub fn set_managed_limits(&mut self, limits: ManagedLimits) {
         self.managed.limits = limits
     }
@@ -235,14 +241,27 @@ impl Target {
 }
 impl Runtime {
     fn signature(&self, name: &str) -> Result<Sig> {
-        // Direct host calls do not necessarily pass through the parser.
-        if name.matches('[').take(65).count() > 64 {
+        self.signature_at(name, 0)
+    }
+
+    // Host type names can bypass pwsh-ast. Match its longest type path
+    // (docs/syntax-coverage.md), counting the leaf and each array or generic
+    // wrapper. Sibling arguments do not add to each other's recursion depth.
+    fn signature_at(&self, name: &str, depth: usize) -> Result<Sig> {
+        const MAX_TYPE_DEPTH: usize = 64;
+        if depth >= MAX_TYPE_DEPTH {
             return Err(ManagedError::UnknownType(name.into()));
         }
         if let Some(inner) = name.strip_suffix("[]") {
-            return Ok(Sig::SzArray(Box::new(self.signature(inner)?)));
+            return Ok(Sig::SzArray(Box::new(self.signature_at(inner, depth + 1)?)));
         }
-        let folded = key(name);
+        // A constructed generic cannot be a primitive. Avoid retaining
+        // copies of its entire argument list at each recursive call.
+        let folded = if name.contains('[') {
+            String::new()
+        } else {
+            key(name)
+        };
         let simple = folded.strip_prefix("SYSTEM.").unwrap_or(&folded);
         let prim = match simple {
             "INT" => Some(P::I4),
@@ -275,7 +294,7 @@ impl Runtime {
         if let Some(p) = prim {
             return Ok(Sig::Primitive(p));
         }
-        let target = self.target(name)?;
+        let target = self.target_at(name, depth)?;
         let sig = Sig::of_type(&TypeDefOrRef::TypeDef(target.ty));
         Ok(if target.types.is_empty() {
             sig
@@ -288,21 +307,25 @@ impl Runtime {
     }
 
     fn target(&self, name: &str) -> Result<Target> {
+        self.target_at(name, 0)
+    }
+
+    fn target_at(&self, name: &str, depth: usize) -> Result<Target> {
         let (def, types) =
             if let Some((base, args)) = name.strip_suffix(']').and_then(|s| s.split_once('[')) {
-                let mut depth = 0u32;
-                let types = args
-                    .split(|c| {
-                        match c {
-                            '[' => depth += 1,
-                            ']' => depth = depth.saturating_sub(1),
-                            ',' if depth == 0 => return true,
-                            _ => {}
-                        }
-                        false
-                    })
-                    .map(|a| self.signature(a.trim()))
-                    .collect::<Result<Vec<_>>>()?;
+                let mut nesting = 0usize;
+                let mut types = Vec::new();
+                for arg in args.split(|c| {
+                    match c {
+                        '[' => nesting += 1,
+                        ']' => nesting = nesting.saturating_sub(1),
+                        ',' if nesting == 0 => return true,
+                        _ => {}
+                    }
+                    false
+                }) {
+                    types.push(self.signature_at(arg.trim(), depth + 1)?);
+                }
                 let base = key(base);
                 let def = if self.types.contains_key(&base) && base.contains('`') {
                     base
@@ -513,6 +536,9 @@ impl Frame<'_> {
     }
 
     /// Call a public static member on a Type, an instance member, or a bound Invoke.
+    /// Host-supplied type names follow the parser's maximum of 64 nodes
+    /// along each path, including the leaf and each generic or array suffix.
+    /// The number of sibling arguments is determined by the definition.
     pub fn invoke_managed(
         &mut self,
         receiver: &Value,

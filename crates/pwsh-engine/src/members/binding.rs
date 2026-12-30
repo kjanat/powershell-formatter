@@ -59,7 +59,7 @@ impl Parameter for Param {
             Value::DateOnly(_) => DateOnly,
             Value::TimeOnly(_) => TimeOnly,
             Value::String(_) | Value::Utf16(_) => String,
-            Value::Type(_) => RuntimeType,
+            Value::Type(_) | Value::TypeSignature(_) => RuntimeType,
             Value::DateTime(_) => DateTime,
             Value::TimeSpan(_) => TimeSpan,
             Value::CultureComponent(c) if c.type_name == "NumberFormatInfo" => NumberFormatInfo,
@@ -447,7 +447,7 @@ impl Call<'_> {
         v: &Value,
         name: &str,
     ) -> Result<pwsh_runtime::ClrString, Error> {
-        match crate::data::bind_string(frame, v, self.span).ok_or_else(|| self.missing())? {
+        match crate::data::bind_string(frame, v, self.span)?.ok_or_else(|| self.missing())? {
             pwsh_runtime::ClrString::Null => Err(self.null(name)),
             text => Ok(text),
         }

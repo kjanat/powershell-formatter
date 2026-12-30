@@ -55,7 +55,7 @@ pub(super) fn invoke(
             let strings;
             let (left, right) = if call.overload.params == [Param::String, Param::String] {
                 let mut bind = |v: &Value| {
-                    data::bind_string(frame, v, call.span)
+                    data::bind_string(frame, v, call.span)?
                         .map(Value::from)
                         .ok_or_else(|| call.missing())
                 };

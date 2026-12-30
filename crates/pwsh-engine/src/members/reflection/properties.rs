@@ -154,10 +154,74 @@ pub(in crate::members) fn property(
             _ => return Ok(None),
         }));
     }
-    let Value::Type(name) = receiver else {
-        return Ok(None);
+    let name = match receiver {
+        Value::Type(name) => encode(name),
+        Value::TypeSignature(signature) if let Some(def) = signature.definition() => {
+            let suffix = signature.suffix();
+            let constructed = suffix.is_empty();
+            let answer = match key {
+                Property::FullName | Property::AssemblyQualifiedName if signature.open() => {
+                    Some(Value::Null)
+                }
+                Property::FullName | Property::AssemblyQualifiedName => {
+                    let qualified = key == Property::AssemblyQualifiedName;
+                    let extra = if qualified {
+                        assembly(def).len() + 2
+                    } else {
+                        0
+                    };
+                    crate::limits::string(
+                        frame,
+                        signature.full_name_units().saturating_add(extra),
+                        span,
+                    )?;
+                    let mut text = signature.full_name();
+                    if qualified {
+                        text.push_str(", ");
+                        text.push_str(assembly(def));
+                    }
+                    Some(string(text))
+                }
+                Property::GenericTypeArguments if constructed => {
+                    crate::limits::collection(frame, signature.parameters().len(), span)?;
+                    Some(array(frame, "Type", signature.parameters().to_vec(), span)?)
+                }
+                Property::GenericTypeParameters => Some(array(frame, "Type", Vec::new(), span)?),
+                Property::ContainsGenericParameters => Some(Value::Boolean(signature.open())),
+                Property::IsConstructedGenericType | Property::IsGenericType => {
+                    Some(Value::Boolean(constructed))
+                }
+                Property::IsTypeDefinition | Property::IsGenericTypeDefinition => {
+                    Some(Value::Boolean(false))
+                }
+                _ => None,
+            };
+            if answer.is_some() {
+                return Ok(answer);
+            }
+            Cow::Owned(format!("{def}{suffix}"))
+        }
+        Value::TypeSignature(pointer) => {
+            let suffix = pointer.suffix();
+            let flag = match key {
+                Property::Name => return Ok(Some(string(suffix))),
+                Property::FullName | Property::AssemblyQualifiedName | Property::Namespace => {
+                    return Ok(Some(Value::Null));
+                }
+                Property::IsFunctionPointer => Some(suffix.is_empty()),
+                Property::IsUnmanagedFunctionPointer => {
+                    Some(suffix.is_empty() && pointer.unmanaged())
+                }
+                Property::IsTypeDefinition => Some(false),
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                return Ok(Some(Value::Boolean(flag)));
+            }
+            Cow::Borrowed(suffix)
+        }
+        _ => return Ok(None),
     };
-    let name = encode(name);
     let name = name.as_ref();
     let t = catalog::lookup(name);
     if let Some(flag) = const_flag(name, key) {
@@ -309,7 +373,8 @@ pub(in crate::members) fn property(
         | Property::DeclaredMethods
         | Property::DeclaredNestedTypes
         | Property::DeclaredProperties => {
-            return search::declared(frame, name, key, span).map(Some);
+            let owner = metadata_owner(frame, receiver, name, span)?;
+            return search::declared(frame, &owner, key, span).map(Some);
         }
         _ => return Ok(None),
     }))

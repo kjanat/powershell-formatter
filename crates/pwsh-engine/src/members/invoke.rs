@@ -258,6 +258,7 @@ pub(crate) fn invoke_expression(
                         _ => {}
                     }
                     receiver = m.receiver.clone();
+                    crate::limits::value(frame, &receiver, span)?;
                     name = m.operation.name();
                     if set {
                         if m.operation != Op::Item || arguments.len() != 2 {
@@ -469,7 +470,7 @@ pub(crate) fn invoke_expression(
         {
             return scalars::enumeration(frame, &receiver, &call);
         }
-        (Value::Type(_), _)
+        (Value::Type(_) | Value::TypeSignature(_), _)
             if !matches!(
                 op,
                 Op::GetType | Op::Equals | Op::GetHashCode | Op::ToString
@@ -621,6 +622,7 @@ pub(crate) fn invoke_expression(
                                 format!("Item has already been added. Key in dictionary: '{original}'  Key being added: '{added}'"),
                             ));
                         }
+                        crate::limits::dictionary_insert(frame, map, span)?;
                         frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
@@ -646,6 +648,9 @@ pub(crate) fn invoke_expression(
                                 _ => exception("InvalidCastException", "Specified cast is not valid.".into()),
                             })?;
                         } else {
+                            if map.get_key(frame.key(index)).is_none() {
+                                crate::limits::dictionary_insert(frame, map, span)?;
+                            }
                             frame.set_key(*h, index.clone(), value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_ITEM_RANGE.into()),
                                 _ => runtime(e),
@@ -751,7 +756,10 @@ pub(crate) fn invoke_expression(
                         // only primitive widening or a reference assignment.
                         let value = if op == Op::Set {
                             data::convert(frame, &element, value.clone(), span)
-                                .map_err(|_| conversion_error(value, &element, op.name(), &(argc - 1).to_string(), span))?
+                                .map_err(|error| match error {
+                                    Error::ResourceLimit { .. } => error,
+                                    _ => conversion_error(value, &element, op.name(), &(argc - 1).to_string(), span),
+                                })?
                         } else if value == &Value::Null {
                             Value::default_for(&element).ok_or_else(no_overload)?
                         } else if let Some(from) = value.scalar_type()

@@ -258,6 +258,61 @@ backing list. A shallow list copy shares boxed entries, while assigning an
 entry to a variable copies its key and value. Removing a box from the last
 list releases that edge without invalidating a retained copy.
 
+### Host budgets
+
+Set native execution budgets on the session. A compiled script can run with
+different policies in different sessions. Each field defaults to `None`
+(unlimited by the host). `Some(0)` permits zero. The numbers below are an
+example policy a host might choose.
+
+```rust
+use pwsh_runtime::{ExecutionLimits, Session};
+
+let mut session = Session::default();
+session.set_execution_limits(ExecutionLimits {
+    collection_items: Some(50_000),
+    string_units: Some(250_000),
+    big_integer_bits: Some(16_384),
+    call_depth: Some(100),
+    steps: Some(500_000),
+});
+assert_eq!(session.execution_limits().call_depth, Some(100));
+session.set_execution_limits(ExecutionLimits::default());
+```
+
+| Field              | What counts                                                                                                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_items` | Elements in one materialization, including captured pipeline records, entries in a dictionary and total new slots across one jagged array construction or cast. Replacing an entry costs no extra slot. |
+| `string_units`     | UTF-16 code units per string. A supplementary character uses two.                                                                                                                                       |
+| `big_integer_bits` | Magnitude bits per BigInteger. The sign costs no extra bit and zero uses none.                                                                                                                          |
+| `call_depth`       | Active PowerShell function calls. A pipeline stage alone uses no call slot.                                                                                                                             |
+| `steps`            | Interpreter dispatches at cancellation points, reset for each script execution. A dispatch can evaluate a whole expression or call a method.                                                            |
+
+A breach stops the run with `pwsh_engine::Error::ResourceLimit`. The error
+identifies the resource, configured limit and source span. A retained method
+uses the current value budgets when invoked. Values already delivered to
+the host and mutations completed before the error remain visible.
+
+A streamed range can produce many records without allocating an array.
+Use `CompiledScript::execute_until` for cancellation, or stop at the sink.
+Value checks apply to immediate values. They do not walk every object reachable
+through retained handles or restrict the host's own frame operations. A host
+that needs an overall memory or time ceiling must also control process resources.
+
+### Bounds that remain
+
+- CLR representability still applies. Arrays have at most 32 dimensions and
+  `Array::MAX_LENGTH` slots. Strings have at most `0x3fff_ffdf` UTF-16 units.
+  Numeric format precision accepts at most 999,999,999. These checks are
+  independent of the session policy.
+- The parser guards recursive grammar and type paths at 64. Managed type
+  names supplied by a host have the same path bound. Sibling generic
+  arguments do not add to each other's depth. The structural tokenizer's
+  nesting bound is 131,072. These checks run separately from execution.
+- The collection trigger and the UTF-16 scratch buffer cache affect reuse
+  and retention. Values larger than a cache slot still work.
+- Managed calls have separate interpreter budgets configured below.
+
 ## Managed assemblies
 
 A host registers trusted PE images with `Session::load_assembly`. The session

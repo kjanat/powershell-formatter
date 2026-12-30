@@ -210,14 +210,17 @@ impl Frame<'_> {
         let mut constrained = false;
         let mut choices = Vec::new();
         for m in target.methods(name) {
-            let sig = &m.get().signature;
-            let count = sig.generic_param_count as usize;
-            if sig.params.len() != actual.len() {
+            let method = m.get();
+            let sig = &method.signature;
+            // A signature can claim an arbitrary arity. Allocate inference
+            // slots only for GenericParam rows actually present on the method.
+            let count = method.generic_params.len();
+            if sig.generic_param_count as usize != count || sig.params.len() != actual.len() {
                 continue;
             }
             let types = if count == explicit.len() {
                 explicit.to_vec()
-            } else if explicit.is_empty() && count <= 1024 {
+            } else if explicit.is_empty() {
                 let mut inferred = vec![None; count];
                 if !sig.params.iter().zip(&actual).all(|(p, a)| {
                     a.as_ref()
@@ -233,7 +236,7 @@ impl Frame<'_> {
                 continue;
             };
             let inst = Instantiation::new(target.types.clone(), types);
-            if !constraints(&m.get().generic_params, &inst.method_args, &inst) {
+            if !constraints(&method.generic_params, &inst.method_args, &inst) {
                 continue;
             }
             if let Some(ranks) = sig

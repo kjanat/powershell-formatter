@@ -5,9 +5,11 @@
 //! [Retained] record. [CompiledScript::execute_until] also supports cancellation
 //! during silent work.
 //!
-//! Materialized arrays and repeated strings are limited to 1,048,576
-//! elements or UTF-16 units. BigInteger arithmetic results have the same
-//! limit in bits. Exceeding these budgets returns [Error::Unsupported].
+//! [ExecutionLimits] are optional per-session host policy. The default has
+//! no native budget. A breach aborts execution with [Error::ResourceLimit].
+//! Streaming a range does not materialize it. Use a step budget or cancellation
+//! to stop long pipelines. See the [runtime documentation](pwsh_runtime) for
+//! managed execution and the lifetime of retained objects.
 //!
 //! ```
 //! use pwsh_engine::{compile, Event};
@@ -32,6 +34,9 @@ mod commands;
 mod compile;
 mod data;
 mod expressions;
+mod limits;
+pub use limits::Resource;
+pub use pwsh_runtime::ExecutionLimits;
 mod members;
 mod operators;
 mod range;
@@ -90,7 +95,12 @@ pub enum Error {
         span: Span,
         value: Retained,
     },
-    CallDepth(Span),
+    /// The host stopped execution. This is never a PowerShell stream error.
+    ResourceLimit {
+        resource: Resource,
+        limit: u64,
+        span: Span,
+    },
 }
 
 #[derive(Debug)]
@@ -163,6 +173,15 @@ struct Scope<'a> {
     functions: HashMap<String, NodeId>,
 }
 
+fn trace_values(roots: &mut Vec<Value>, values: &[Value]) {
+    roots.extend(
+        values
+            .iter()
+            .filter(|v| matches!(v, Value::Object(_)))
+            .cloned(),
+    );
+}
+
 impl Scope<'_> {
     fn trace(&self, roots: &mut Vec<Value>) {
         let references = self.references.borrow();
@@ -179,7 +198,7 @@ impl Scope<'_> {
                 .iter()
                 .filter_map(|b| b.capture.as_ref().map(|(_, a)| a)),
         ) {
-            roots.extend_from_slice(&assignment.outputs);
+            trace_values(roots, &assignment.outputs);
             for target in &assignment.targets {
                 match target {
                     Target::Member(v, ..) => roots.push(v.clone()),
@@ -191,7 +210,12 @@ impl Scope<'_> {
         if let Some(pending) = &self.pending {
             match &pending.stream {
                 Stream::Array(h, _) | Stream::Cursor(h, _) => roots.push(Value::Object(*h)),
-                Stream::Values(rest) => roots.extend_from_slice(rest.as_slice()),
+                Stream::Values(rest) => trace_values(roots, rest.as_slice()),
+                Stream::Batches(batches) => {
+                    for rest in batches {
+                        trace_values(roots, rest.as_slice());
+                    }
+                }
                 Stream::Range(..) | Stream::Done => {}
             }
         }
@@ -451,6 +475,12 @@ fn store(
                 if frame.is_read_only(h) {
                     return Err(data::read_only(span));
                 }
+                if let Ok(Object::Dictionary(map)) = frame.inspect(h)
+                    && map.get(key).is_none()
+                {
+                    limits::text(frame, key, span)?;
+                    limits::dictionary_insert(frame, map, span)?;
+                }
                 frame
                     .set(
                         h,
@@ -547,9 +577,6 @@ fn call<'a>(
     elements: &[NodeId],
     stages: Stages,
 ) -> Result<Scope<'a>, Error> {
-    if scopes.len() >= 256 {
-        return Err(Error::CallDepth(ast.span(id)));
-    }
     let (command, args) = elements
         .split_first()
         .ok_or(Error::Unsupported(ast.span(id)))?;
@@ -566,6 +593,16 @@ fn call<'a>(
     else {
         unreachable!()
     };
+    if let Some(limit) = frame.execution_limits().call_depth {
+        let active = scopes.iter().filter(|s| s.function.is_some()).count();
+        if active >= limit {
+            return Err(Error::ResourceLimit {
+                resource: Resource::CallDepth,
+                limit: limit as u64,
+                span: ast.span(id),
+            });
+        }
+    }
     let mut child = block(ast, *body, stages)?;
     child.function = Some(declared);
     let params = match &ast[*body] {
@@ -712,6 +749,7 @@ impl Stages {
 
 enum Stream {
     Values(std::vec::IntoIter<Value>),
+    Batches(Vec<std::vec::IntoIter<Value>>),
     Array(pwsh_runtime::Handle, usize),
     Cursor(pwsh_runtime::Handle, Span),
     Range(range::Range),
@@ -741,6 +779,15 @@ impl Stream {
         Ok(match self {
             Self::Cursor(h, span) => return members::cursors::next(frame, *h, *span),
             Self::Values(values) => values.next(),
+            Self::Batches(batches) => loop {
+                let Some(batch) = batches.last_mut() else {
+                    break None;
+                };
+                if let Some(item) = batch.next() {
+                    break Some(item);
+                }
+                batches.pop();
+            },
             Self::Array(h, index) => {
                 let Object::Array(array) = frame.inspect(*h).expect("pending array is rooted")
                 else {
@@ -981,7 +1028,7 @@ fn step<'a>(
                 "ScriptHalted".into()
             } else {
                 refresh_separator(scopes, frame, span)?;
-                data::join_string(frame, &value, span).ok_or(Error::Unsupported(span))?
+                data::join_string(frame, &value, span)?.ok_or(Error::Unsupported(span))?
             };
             return Err(Error::Throw {
                 span,
@@ -1035,24 +1082,22 @@ fn release_collectors(scopes: &mut [Scope<'_>], exit: bool) -> Option<Pending> {
     loop {
         let scope = &mut scopes[index];
         let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
-        let mut outputs = Vec::new();
+        // A return or exit releases existing buffers as separate streams.
+        // Never concatenate outer and inner assignments into a larger array.
+        let mut batches = Vec::new();
         if let Some((stages, first)) = captures.next() {
             scope.stages = stages;
-            outputs = first.outputs;
-            for (_, inner) in captures {
-                outputs.extend(inner.outputs);
-            }
+            batches.push(first.outputs.into_iter());
+            batches.extend(captures.map(|(_, inner)| inner.outputs.into_iter()));
         }
         if let Some(assignment) = scope.assignment.take() {
-            if outputs.is_empty() {
-                outputs = assignment.outputs;
-            } else {
-                outputs.extend(assignment.outputs);
-            }
+            batches.push(assignment.outputs.into_iter());
         }
-        if !outputs.is_empty() {
+        batches.retain(|b| b.len() != 0);
+        if !batches.is_empty() {
+            batches.reverse();
             return Some(Pending {
-                stream: Stream::Values(outputs.into_iter()),
+                stream: Stream::Batches(batches),
                 stages: scope.stages.clone(),
             });
         }
@@ -1079,6 +1124,7 @@ fn execute_scoped(
     }
     let mut scopes = vec![block(ast, ast.root(), Stages::default())?];
     let mut frame = session.frame();
+    let mut remaining = frame.execution_limits().steps;
     let mut threshold = 64;
     let mut roots = Vec::new();
     let mut inputs = input.iter();
@@ -1086,6 +1132,13 @@ fn execute_scoped(
     while !scopes.is_empty() {
         if cancelled() {
             return Ok(ControlFlow::Break(()));
+        }
+        if let Some(left) = &mut remaining {
+            *left = left.checked_sub(1).ok_or_else(|| Error::ResourceLimit {
+                resource: Resource::Steps,
+                limit: frame.execution_limits().steps.unwrap(),
+                span: ast.span(ast.root()),
+            })?;
         }
         if frame.live_objects() >= threshold {
             for scope in &scopes {
@@ -1127,6 +1180,7 @@ fn execute_scoped(
             if value == Value::AutomationNull {
                 continue;
             }
+            limits::value(&frame, &value, ast.span(ast.root()))?;
             match pending.stages.split_first() {
                 Some((Stage::Assign { owner, branch }, _)) => {
                     let sink = match branch {
@@ -1137,9 +1191,7 @@ fn execute_scoped(
                             .map(|(_, a)| a),
                     }
                     .expect("active assignment");
-                    if sink.outputs.len() >= data::MAX_ARRAY_ITEMS {
-                        return Err(Error::Unsupported(ast.span(sink.rhs)));
-                    }
+                    limits::collection(&frame, sink.outputs.len() + 1, ast.span(sink.rhs))?;
                     sink.outputs.push(value);
                 }
                 Some((Stage::ForEach { script, owner }, tail)) => {
@@ -1219,7 +1271,13 @@ fn execute_scoped(
             let value = if begin.is_some() {
                 None
             } else if top == 0 {
-                inputs.next().map(|s| Value::String(s.as_str().into()))
+                inputs
+                    .next()
+                    .map(|s| {
+                        limits::text(&frame, s, ast.span(process))?;
+                        Ok(Value::String(s.as_str().into()))
+                    })
+                    .transpose()?
             } else if scope.function.is_some() {
                 // A direct call enters process once without a pipeline item.
                 // Writes in begin cannot supply the process input.
@@ -1339,6 +1397,9 @@ fn invoke_scoped(
         }
     }
     let mut frame = session.frame();
+    for arg in arguments {
+        limits::value(&frame, arg, span)?;
+    }
     let value = members::invoke(
         &mut frame,
         member.value().clone(),
@@ -1346,6 +1407,9 @@ fn invoke_scoped(
         arguments,
         span,
     )?;
+    if let Some(v) = &value {
+        limits::value(&frame, v, span)?;
+    }
     Ok(value.map(|value| {
         frame
             .retain(value)

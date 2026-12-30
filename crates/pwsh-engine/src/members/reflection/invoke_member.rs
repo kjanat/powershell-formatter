@@ -137,6 +137,7 @@ impl Call<'_> {
         let mut converted = Vec::with_capacity(names.len());
         for v in names {
             let s = data::scalar_string(&v).ok_or_else(|| self.missing())?;
+            crate::limits::text(frame, &s, self.span)?;
             if !seen.insert(s.clone()) {
                 return Err(self.error(
                     "IndexOutOfRangeException",
@@ -307,6 +308,7 @@ impl<'a> Candidate<'a> {
                 .and_then(|n| n.strip_suffix("[]"))
                 .ok_or(Error::Unsupported(span))?;
             let items = args.split_off(params.len() - 1);
+            crate::limits::collection(frame, items.len(), span)?;
             let array = frame
                 .typed_array(
                     element.strip_prefix("System.").unwrap_or(element),
@@ -335,6 +337,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     let substitution = Substitution::new(owner);
     let create = flags.contains(Binding::CREATE_INSTANCE);
     let request = data::scalar_string(request).ok_or_else(|| call.missing())?;
+    crate::limits::text(frame, &request, call.span)?;
     let request = if create {
         ".ctor"
     } else if request.is_empty() || request == "[DISPID=0]" {

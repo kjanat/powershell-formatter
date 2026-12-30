@@ -169,6 +169,7 @@ impl Call<'_> {
                         ),
                     ));
                 }
+                crate::limits::dictionary_insert(frame, map, self.span)?;
                 frame.insert_key(h, i, key.clone(), value.clone())
             }
             (Op::RemoveAt, [index]) => {
@@ -191,8 +192,10 @@ impl Call<'_> {
             unreachable!()
         };
         let len = items.len();
-        let text = |f: &mut Frame<'_>, v: &Value| {
-            data::bind_string(f, v, self.span).ok_or(Error::Unsupported(self.span))
+        let text = |f: &mut Frame<'_>, v: &Value| -> Result<_, Error> {
+            let s = data::bind_string(f, v, self.span)?.ok_or(Error::Unsupported(self.span))?;
+            crate::limits::value(f, &Value::from(s.clone()), self.span)?;
+            Ok(s)
         };
         match (self.method, self.args) {
             (Op::ReadItem | Op::Item, [i]) => {
@@ -200,6 +203,7 @@ impl Call<'_> {
             }
             (Op::Add, [v]) => {
                 let s = text(frame, v)?;
+                crate::limits::collection(frame, len + 1, self.span)?;
                 frame.insert_string(h, len, s)
             }
             (Op::Insert | Op::WriteItem, [i, v]) => {
@@ -207,6 +211,7 @@ impl Call<'_> {
                 let i = self.position(i, len, insert)?;
                 let s = text(frame, v)?;
                 if insert {
+                    crate::limits::collection(frame, len + 1, self.span)?;
                     frame.insert_string(h, i, s)
                 } else {
                     frame.replace_string(h, i, s)

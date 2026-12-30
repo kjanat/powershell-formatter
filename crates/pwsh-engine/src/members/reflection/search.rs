@@ -311,7 +311,9 @@ pub(super) fn find(
                 })?
             }
             Param::String => {
-                requested = Some(data::scalar_string(v).ok_or_else(|| call.null("name"))?)
+                let name = data::scalar_string(v).ok_or_else(|| call.null("name"))?;
+                crate::limits::text(frame, &name, call.span)?;
+                requested = Some(name);
             }
             Param::TypeArray => {
                 types = Some(names(frame, v).ok_or_else(|| {

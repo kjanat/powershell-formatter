@@ -13,6 +13,10 @@
 
 ### pwsh-runtime
 
+- Add per-session `ExecutionLimits` for collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.
+- Remove the 1,024-parameter inference cutoff and check managed generic type depth per path.
+- **Breaking change** — Add `Value::TypeSignature` to share nested reflection types and defer formatting until a string is requested.
+
 - **Breaking change** — Add `Value::BigInteger` for arbitrary-width integers, including dictionary keys.
 
 - Load managed PE images and interpret CIL in Rust, with session-owned static fields, managed objects and execution limits.
@@ -25,6 +29,9 @@
 - Index dictionary keys and retain the original instant across repeated local times, including changes between two standard offsets.
 
 ### pwsh-engine
+
+- **Breaking change** — Replace `Error::CallDepth` with `Error::ResourceLimit`. Report the exhausted resource, host limit and source span.
+- Remove the fixed 256-scope and 1,048,576-unit execution ceilings. Stream nested captures and avoid repeated traversal of shared collections that yield no values.
 
 - Bind BigInteger literals and numeric strings in arithmetic and comparison operators.
 

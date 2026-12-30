@@ -50,6 +50,7 @@ fn sequence(
     values: Vec<Value>,
     span: Span,
 ) -> Result<Value, Error> {
+    crate::limits::collection(frame, values.len(), span)?;
     frame
         .metadata_sequence(kind, values)
         .map(Value::Object)
@@ -71,6 +72,8 @@ fn encode(name: &str) -> Cow<'_, str> {
 fn ty(name: &str) -> Value {
     if name.is_empty() {
         Value::Null
+    } else if let Some(signature) = generics::shared(name) {
+        signature
     } else {
         Value::Type(expand_type(name).into())
     }
@@ -90,6 +93,7 @@ fn array(
     items: Vec<Value>,
     span: Span,
 ) -> Result<Value, Error> {
+    crate::limits::collection(frame, items.len(), span)?;
     frame
         .typed_array(element, vec![items.len()], items)
         .map(Value::Object)
@@ -141,6 +145,24 @@ fn reflected_member(info: &Metadata) -> Option<&'static catalog::Member> {
     member_table(owner)?
         .by_token(info.token)
         .find(|m| info.name.as_deref() == Some(m.name) && m.class == info.type_name.as_ref())
+}
+
+// MemberInfo stores the closed owner for signature substitution and
+// later DeclaringType, ReflectedType and ReturnType lookups. Leave it
+// shared for shape-only reflection such as GetGenericArguments().
+fn metadata_owner<'a>(
+    frame: &Frame<'_>,
+    receiver: &Value,
+    name: &'a str,
+    span: Span,
+) -> Result<Cow<'a, str>, Error> {
+    if let Value::TypeSignature(signature) = receiver
+        && signature.definition().is_some()
+    {
+        crate::limits::string(frame, signature.full_name_units(), span)?;
+        return Ok(Cow::Owned(encode(&signature.full_name()).into_owned()));
+    }
+    Ok(Cow::Borrowed(name))
 }
 
 fn member_value(owner: &str, m: &catalog::Member) -> Value {
@@ -324,10 +346,16 @@ pub(super) fn invoke(
     exception: &dyn Fn(&'static str, String) -> Error,
     params: &[Param],
 ) -> Result<Output, Error> {
-    let Value::Type(raw) = receiver else {
-        return Err(Error::Unsupported(span));
+    // A function pointer has no CLR FullName. Only its outer shape is
+    // relevant to the array, by-ref and pointer operations below.
+    let encoded = match receiver {
+        Value::Type(raw) => encode(raw),
+        Value::TypeSignature(p) => match p.definition() {
+            Some(def) => Cow::Owned(format!("{def}{}", p.suffix())),
+            None => Cow::Borrowed(p.suffix()),
+        },
+        _ => return Err(Error::Unsupported(span)),
     };
-    let encoded = encode(raw);
     let name = encoded.as_ref();
     let t = catalog::lookup(name);
     let call = Call {
@@ -340,6 +368,7 @@ pub(super) fn invoke(
     let arg = || args.first().and_then(type_arg);
     if let Some(Param::Type | Param::TypeInfo) = params.first()
         && args.first().is_some_and(|v| *v != Value::Null)
+        && !matches!(args.first(), Some(Value::TypeSignature(_)))
         && arg().is_none()
     {
         return Err(call.conversion(frame, &args[0], "type", "System.Type"));
@@ -350,7 +379,12 @@ pub(super) fn invoke(
     };
     let value = match (method, args) {
         (Op::AsType | Op::GetTypeInfo | Op::Clone, []) => receiver.clone(),
-        (Op::GetElementType, []) => element(name).map_or(Value::Null, ty),
+        (Op::GetElementType, []) => element(name).map_or(Value::Null, |base| match receiver {
+            Value::TypeSignature(p) => {
+                Value::TypeSignature(p.with_suffix(&base[p.definition().map_or(0, str::len)..]))
+            }
+            _ => ty(base),
+        }),
         (Op::GetArrayRank, []) => Value::Int32(
             rank(name).ok_or_else(|| call.error("ArgumentException", "Must be an array type."))?
                 as i32,
@@ -389,12 +423,32 @@ pub(super) fn invoke(
                     }
                 },
             };
-            ty(&format!("{name}{suffix}"))
+            let wrapped = format!("{name}{suffix}");
+            match receiver {
+                Value::TypeSignature(p) => Value::TypeSignature(
+                    p.with_suffix(&wrapped[p.definition().map_or(0, str::len)..]),
+                ),
+                _ => ty(&wrapped),
+            }
         }
         (Op::MakeFunctionPointerType, [params, ..]) => {
-            let types = names(frame, params).ok_or_else(|| call.null("parameterTypes"))?;
-            let prefix = if boolean(frame, 1) { "unmanaged " } else { "" };
-            ty(&format!("{prefix}{name}({})", types.join(", ")))
+            if *params == Value::Null {
+                return Err(call.null("parameterTypes"));
+            }
+            let mut types = arguments(frame, params);
+            crate::limits::collection(frame, types.len(), span)?;
+            for ty in &mut types {
+                if let Value::String(s) = ty {
+                    *ty = types::literal(s, span).map_err(|_| call.null("parameterTypes"))?;
+                }
+            }
+            let signature = pwsh_runtime::TypeSignature::function_pointer(
+                receiver.clone(),
+                types,
+                boolean(frame, 1),
+            )
+            .ok_or_else(|| call.null("parameterTypes"))?;
+            Value::TypeSignature(signature)
         }
         (
             m @ (Op::GetFunctionPointerParameterTypes
@@ -402,24 +456,33 @@ pub(super) fn invoke(
             | Op::GetFunctionPointerCallingConventions),
             [],
         ) => {
-            let Some((result, params)) = name.strip_suffix(')').and_then(|s| s.split_once('('))
-            else {
+            let Value::TypeSignature(pointer) = receiver else {
                 return Err(call.invalid("IsFunctionPointer"));
             };
+            if pointer.definition().is_some() || !pointer.suffix().is_empty() {
+                return Err(call.invalid("IsFunctionPointer"));
+            }
             match m {
-                Op::GetFunctionPointerReturnType => ty(result.trim_start_matches("unmanaged ")),
-                Op::GetFunctionPointerParameterTypes => array(
-                    frame,
-                    "Type",
-                    params
-                        .split(", ")
-                        .filter(|s| !s.is_empty())
-                        .map(ty)
-                        .collect(),
-                    span,
-                )?,
+                Op::GetFunctionPointerReturnType => pointer.result().clone(),
+                Op::GetFunctionPointerParameterTypes => {
+                    let types = pointer.parameters();
+                    crate::limits::collection(frame, types.len(), span)?;
+                    array(frame, "Type", types.to_vec(), span)?
+                }
                 _ => types_array(frame, "", span)?,
             }
+        }
+        (Op::GetInterfaces, [])
+            if let Value::TypeSignature(p) = receiver
+                && p.definition().is_none()
+                && p.suffix() == "[]" =>
+        {
+            let element = p.with_suffix("");
+            crate::limits::string(frame, element.units(), span)?;
+            return Err(call.error(
+                "ArgumentException",
+                format!("The type '{element}' may not be used as a type argument."),
+            ));
         }
         (Op::GetInterfaces, []) => types_array(frame, &interfaces(name), span)?,
         (Op::GetInterface, [Value::String(request), ..]) => {
@@ -469,6 +532,14 @@ pub(super) fn invoke(
         (Op::GetOptionalCustomModifiers | Op::GetRequiredCustomModifiers, []) => {
             types_array(frame, "", span)?
         }
+        (Op::GetGenericArguments, [])
+            if let Value::TypeSignature(p) = receiver
+                && p.definition().is_some()
+                && p.suffix().is_empty() =>
+        {
+            crate::limits::collection(frame, p.parameters().len(), span)?;
+            array(frame, "Type", p.parameters().to_vec(), span)?
+        }
         (Op::GetGenericArguments, []) => array(frame, "Type", generic_arguments(name), span)?,
         (Op::GetGenericTypeDefinition, []) if generic(name) != name && element(name).is_none() => {
             ty(generic(name))
@@ -490,7 +561,11 @@ pub(super) fn invoke(
                 .map_or(Value::Null, |s| ty(s))
         }
         (Op::GetNullableUnderlyingType, []) => Value::Null,
-        (Op::MakeGenericType, _) => generics::invoke(frame, &call, t)?,
+        (Op::MakeGenericType, _) => generics::invoke(
+            frame,
+            &call,
+            t.filter(|_| !matches!(receiver, Value::TypeSignature(_))),
+        )?,
         (Op::GetGenericParameterConstraints, []) if let Some(p) = parameter(name) => {
             types_array(frame, p.parameter.constraints, span)?
         }
@@ -513,6 +588,17 @@ pub(super) fn invoke(
             | Op::ReadGenericParameterPosition,
             [],
         ) => return Err(call.invalid("IsGenericParameter")),
+        (Op::IsEquivalentTo | Op::IsAssignableFrom | Op::IsAssignableTo, [other])
+            if matches!(receiver, Value::TypeSignature(_))
+                || matches!(other, Value::TypeSignature(_)) =>
+        {
+            let matches = match method {
+                Op::IsAssignableFrom => generics::signature_assignable(other, receiver),
+                Op::IsAssignableTo => generics::signature_assignable(receiver, other),
+                _ => receiver == other,
+            };
+            Value::Boolean(matches)
+        }
         (Op::IsSubclassOf, [_]) => {
             Value::Boolean(subtype(name, &arg().ok_or_else(|| call.null("c"))?))
         }
@@ -547,7 +633,7 @@ pub(super) fn invoke(
                         .find(|candidate| module(candidate.declaring) == module(source.declaring))
                 })
             {
-                member_value(name, found)
+                member_value(&metadata_owner(frame, receiver, name, span)?, found)
             } else {
                 return Err(call.error(
                     "ArgumentException",
@@ -601,7 +687,14 @@ pub(super) fn invoke(
             property(frame, receiver, key, span)?.ok_or_else(|| call.missing())?
         }
         (Op::InvokeMember, _) => return invoke_member::invoke_member(frame, &call),
-        _ => return search::find(frame, &call, params).map(Some),
+        _ => {
+            let owner = metadata_owner(frame, receiver, name, span)?;
+            let call = Call {
+                name: &owner,
+                ..call
+            };
+            return search::find(frame, &call, params).map(Some);
+        }
     };
     Ok(Some(value))
 }

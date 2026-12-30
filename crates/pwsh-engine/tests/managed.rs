@@ -445,6 +445,43 @@ fn constrained_calls_and_bound_method_metadata_match_powershell() {
 }
 
 #[test]
+fn native_limits_abort_managed_argument_conversion_before_dispatch() {
+    let mut s = session();
+    s.set_execution_limits(pwsh_runtime::ExecutionLimits {
+        string_units: Some(5),
+        ..Default::default()
+    });
+    for source in [
+        "[Example.Demo]::Title(123456); 9",
+        "[Example.Demo]::Title.Invoke(123456); 9",
+        "[Example.Demo]::Identity[string](123456); 9",
+        "[Example.Demo]::Identity[string[]](@(123456)); 9",
+        "[Example.Box[string]]::new(123456); 9",
+        "$box=[Example.Box[string]]::new('a'); $box.Value=123456; 9",
+    ] {
+        let error = pwsh_engine::execute(&mut s, source, &[], |_, event| {
+            panic!("{source} emitted {event:?}")
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                pwsh_engine::Error::ResourceLimit {
+                    resource: pwsh_engine::Resource::StringUnits,
+                    limit: 5,
+                    span,
+                } if span.text(source).contains("123456")
+            ),
+            "{source}: {error:?}"
+        );
+    }
+    assert_eq!(
+        script(&mut s, "[Example.Demo]::Title(12345)"),
+        [Value::String("12345".into())]
+    );
+}
+
+#[test]
 fn console_limit_is_checked_before_buffering_a_host_argument() {
     let mut s = session();
     s.set_managed_limits(ManagedLimits {

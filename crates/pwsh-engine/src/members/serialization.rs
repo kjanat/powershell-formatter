@@ -28,6 +28,11 @@ pub(super) fn add(
         None if value == Value::Null => "System.Object".into(),
         None => type_name(frame, &value, span)?.into(),
     };
+    if let Object::SerializationInfo(info) = frame.inspect(h).map_err(invalid)?
+        && info.field(&name).is_none()
+    {
+        crate::limits::collection(frame, info.fields.len() + 1, span)?;
+    }
     if !frame
         .add_field(
             h,

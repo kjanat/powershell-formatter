@@ -182,7 +182,7 @@ fn invalid_requests_do_not_wrap_or_allocate_large_arrays() {
         "[int[]]::new(-1)",
         "[int[,]]::new(2)",
         "[int[,,]]::new(2147483647,2147483647,2147483647)",
-        "[int[][]]::new(100000,100000)",
+        "[int[][]]::new(2147483647,0)",
         "$a=[byte[]](3,4); $a[0]=300",
     ] {
         let result = run(&mut session, source, |_| panic!("{source}"));

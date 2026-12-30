@@ -706,3 +706,84 @@ fn method_parameters_stay_open_after_substituting_the_receiver() {
         );
     }
 }
+
+#[test]
+fn function_pointer_components_keep_their_types_and_calling_conventions() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[int].MakeFunctionPointerType([type[]]@([string]),$true)
+        $b=[int].MakeFunctionPointerType([type[]]@([string]),$false)
+        $c=$a.MakeFunctionPointerType([type[]]@($a,$b))
+        $c.GetFunctionPointerReturnType().IsUnmanagedFunctionPointer
+        $c.GetFunctionPointerParameterTypes()[1].IsUnmanagedFunctionPointer
+        $c.GetFunctionPointerParameterTypes().Length
+        $c.ToString()
+        $c.MakeArrayType().Name
+        $c.MakePointerType().GetElementType().Equals($c)
+        $a.Equals($b)
+        $a.IsAssignableFrom($a)
+        $c.IsFunctionPointer
+        $c.IsUnmanagedFunctionPointer
+        $h=@{}; $h[$a]=41; $h[$b]=42; $h.Count
+        $h[[int].MakeFunctionPointerType([type[]]@([string]),$true)]
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            number(2),
+            text(
+                "System.Int32(System.String)(System.Int32(System.String), System.Int32(System.String))"
+            ),
+            text("[]"),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            number(2),
+            number(41)
+        ]
+    );
+}
+
+#[test]
+fn signatures_keep_array_assignability_and_generic_identity() {
+    assert_eq!(
+        events(
+            r#"
+        $r=[int].MakeFunctionPointerType([type[]]@([int])).MakeArrayType()
+        [object].IsAssignableFrom($r)
+        $r.IsAssignableTo([object])
+        [array].IsAssignableFrom($r)
+        $r.IsAssignableTo([array])
+        $r.GetInterfaces()
+        $t=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $d=$t.GetGenericTypeDefinition()
+        $a=$d.MakeGenericType([string],[string])
+        $a.Equals($t)
+        $a.Name
+        $a.ToString()
+        $a.FullName.Length
+        [string]$a
+        $d.MakeGenericType($a,$a).GetGenericArguments()[1].Equals($t)
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            Err("ArgumentException"),
+            boolean(true),
+            text("IAlternateEqualityComparer`2"),
+            text(
+                "System.Collections.Generic.IAlternateEqualityComparer`2[System.String,System.String]"
+            ),
+            number(272),
+            text("System.Collections.Generic.IAlternateEqualityComparer[string,string]"),
+            boolean(true)
+        ]
+    );
+}

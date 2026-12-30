@@ -3,18 +3,23 @@
 use super::*;
 use num_bigint::BigInt;
 use num_traits::Zero;
+use std::borrow::Cow;
 
 const TYPE: &str = "Numerics.BigInteger";
 
-fn convert(frame: &Frame<'_>, value: &Value, span: Span) -> Result<BigInt, String> {
+fn convert<'a>(frame: &Frame<'_>, value: &'a Value, span: Span) -> Result<Cow<'a, BigInt>, String> {
+    // Keep existing magnitudes shared, even when both operands are the same value.
+    if let Value::BigInteger(n) = value {
+        return Ok(Cow::Borrowed(n.as_ref()));
+    }
     if let Some(n) = data::big_integer(value) {
-        return Ok(n);
+        return Ok(Cow::Owned(n));
     }
     let text = members::diagnostic_text(frame, value, span);
     if matches!(value, Value::Object(_)) {
         return match object_conversion(frame, value, &text, TYPE, span) {
             Some(detail) => Err(detail),
-            None => Ok(BigInt::ZERO),
+            None => Ok(Cow::Owned(BigInt::ZERO)),
         };
     }
     let reason = match value {
@@ -35,7 +40,7 @@ pub(super) fn compare(
     span: Span,
 ) -> Result<bool, Error> {
     let order = if let Value::BigInteger(a) = l {
-        convert(frame, r, span).map(|b| a.as_ref().cmp(&b))
+        convert(frame, r, span).map(|b| a.as_ref().cmp(b.as_ref()))
     } else {
         let target = l.scalar_type().ok_or(Error::Unsupported(span))?;
         let order = match l {
@@ -49,6 +54,11 @@ pub(super) fn compare(
                 .and_then(|b| data::integral(target, b))
                 .and_then(|b| Some(data::integer(l)?.cmp(&data::integer(&b)?))),
         };
+        // Equality does not surface a failed conversion. Formatting a large
+        // integer in decimal just to discard the diagnostic can dominate it.
+        if order.is_none() && matches!(relation, Relation::Eq | Relation::Ne) {
+            return Ok(relation == Relation::Ne);
+        }
         order.ok_or_else(|| overflow_message(r, target))
     };
     match order {
@@ -56,7 +66,7 @@ pub(super) fn compare(
         Err(_) if matches!(relation, Relation::Eq | Relation::Ne) => Ok(relation == Relation::Ne),
         Err(detail) => {
             let left = members::diagnostic_text(frame, l, span);
-            let right = data::join_string(frame, r, span)
+            let right = data::join_string(frame, r, span)?
                 .unwrap_or_else(|| members::diagnostic_text(frame, r, span));
             Err(Error::Invocation {
                 span,
@@ -128,10 +138,19 @@ pub(super) fn arithmetic(
     }
     let a = convert(frame, l, span).map_err(|detail| argument(0, l, TYPE, detail))?;
     let b = convert(frame, r, span).map_err(|detail| argument(1, r, TYPE, detail))?;
+    let (a, b) = (a.as_ref(), b.as_ref());
     let result = match op {
         Binary::Add => a + b,
         Binary::Subtract => a - b,
-        Binary::Multiply => a * b,
+        Binary::Multiply => {
+            // A nonzero product has either m + n - 1 or m + n bits. Reject
+            // guaranteed overflows before multiplying, then check the exact
+            // result for the one-bit boundary and for the other operators.
+            if frame.execution_limits().big_integer_bits.is_some() && !a.is_zero() && !b.is_zero() {
+                crate::limits::big_integer(frame, (a.bits() - 1).saturating_add(b.bits()), span)?;
+            }
+            a * b
+        }
         Binary::Divide | Binary::Remainder if b.is_zero() => {
             return Err(exception("Attempted to divide by zero."));
         }
@@ -139,10 +158,6 @@ pub(super) fn arithmetic(
         Binary::Remainder => a % b,
         _ => unreachable!(),
     };
-    // Bound repeated squaring just as we bound materialized strings
-    // and arrays. Each operation may at most double the operand width.
-    if result.bits() > data::MAX_ARRAY_ITEMS as u64 {
-        return Err(Error::Unsupported(span));
-    }
+    crate::limits::big_integer(frame, result.bits(), span)?;
     Ok(Value::BigInteger(result.into()))
 }

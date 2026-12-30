@@ -87,14 +87,17 @@ impl Range {
         })
     }
 
-    pub(super) fn materialize(self, span: Span) -> Result<Vec<Value>, Error> {
-        if self
-            .next
-            .is_some_and(|start| start.abs_diff(self.end) as usize >= data::MAX_ARRAY_ITEMS)
-        {
-            return Err(Error::Unsupported(span));
-        }
-        Ok(self.collect())
+    pub(super) fn materialize(self, frame: &Frame<'_>, span: Span) -> Result<Vec<Value>, Error> {
+        let len = self.next.map_or(0, |start| {
+            (start.abs_diff(self.end) as usize).saturating_add(1)
+        });
+        limits::collection(frame, len, span)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(len)
+            .map_err(|_| Error::Unsupported(span))?;
+        values.extend(self);
+        Ok(values)
     }
 }
 

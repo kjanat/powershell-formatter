@@ -110,7 +110,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Enum(EnumValue::PSMemberTypes(_)) => Receiver::MemberType,
         Value::Enum(_) => Receiver::Comparison,
         Value::String(_) | Value::Utf16(_) => Receiver::String,
-        Value::Type(_) => Receiver::Type,
+        Value::Type(_) | Value::TypeSignature(_) => Receiver::Type,
         Value::Metadata(_) | Value::BigInteger(_) => Receiver::Secondary,
         Value::Boolean(_) => Receiver::Boolean,
         Value::Int32(_) => Receiver::Int32,
@@ -370,8 +370,10 @@ fn adapted_property(
     if let Some(value) = auxiliary::property(receiver, folded) {
         return Ok(Some(value));
     }
-    if matches!(receiver, Value::Type(_) | Value::Metadata(_))
-        && let Some(value) = reflection::property(frame, receiver, folded, span)?
+    if matches!(
+        receiver,
+        Value::Type(_) | Value::TypeSignature(_) | Value::Metadata(_)
+    ) && let Some(value) = reflection::property(frame, receiver, folded, span)?
     {
         return Ok(Some(value));
     }
@@ -554,40 +556,61 @@ pub(super) fn read(
     ) {
         return Err(Error::Unsupported(span));
     }
-    if let Some(found) = property(frame, &receiver, key, &folded, span)? {
-        return Ok(found);
-    }
-    // Enumerate missing members on collections. Track the active path so
-    // repeated aliases contribute independently and cycles cannot recurse.
-    let mut work = vec![(receiver, false)];
-    let mut path = Vec::new();
+    // Keep one cursor per active collection. Skip shared subtrees only
+    // when they yielded nothing and ran no managed getters. A nonempty
+    // result must appear once per alias, in enumeration order.
+    let mut stack: Vec<(pwsh_runtime::Handle, crate::Stream, usize)> = Vec::new();
+    let mut path = std::collections::HashSet::new();
+    let mut empty = std::collections::HashSet::new();
+    let mut progress = 0;
     let mut results = Vec::new();
-    while let Some((value, leaving)) = work.pop() {
-        if leaving {
-            path.pop();
-            continue;
-        }
-        if !path.is_empty()
-            && let Some(found) = property(frame, &value, key, &folded, span)?
-        {
-            results.extend(crate::expressions::enumerable(frame, found, span)?);
-            continue;
-        }
-        let Value::Object(h) = value else { continue };
-        if path.contains(&h) {
-            return Err(Error::Unsupported(span));
-        }
-        let items = match frame.inspect(h) {
-            Ok(Object::Array(a)) => a.to_vec(),
-            Ok(Object::StringCollection(items)) => items.iter().cloned().map(Value::from).collect(),
-            Ok(Object::View(_) | Object::List(_)) => {
-                crate::expressions::enumerable(frame, value.clone(), span)?
+    let mut value = receiver;
+    loop {
+        if let Some(found) = property(frame, &value, key, &folded, span)? {
+            if stack.is_empty() {
+                return Ok(found);
             }
-            _ => continue,
+            let items = crate::expressions::enumerable(frame, found, span)?;
+            if !items.is_empty() || frame.is_managed(&value) {
+                progress += 1;
+            }
+            crate::limits::collection(frame, results.len().saturating_add(items.len()), span)?;
+            for item in &items {
+                crate::limits::value(frame, item, span)?;
+            }
+            results.extend(items);
+        } else if let Value::Object(h) = value
+            && !empty.contains(&h)
+            && matches!(
+                frame.inspect(h),
+                Ok(Object::Array(_)
+                    | Object::StringCollection(_)
+                    | Object::View(_)
+                    | Object::List(_))
+            )
+        {
+            if !path.insert(h) {
+                return Err(Error::Unsupported(span));
+            }
+            let stream =
+                crate::Stream::collection(frame, &value, span)?.ok_or(Error::Unsupported(span))?;
+            stack.push((h, stream, progress));
+        }
+        let next = loop {
+            let Some((h, stream, before)) = stack.last_mut() else {
+                break None;
+            };
+            if let Some(item) = stream.next(frame)? {
+                break Some(item);
+            }
+            if *before == progress {
+                empty.insert(*h);
+            }
+            path.remove(h);
+            stack.pop();
         };
-        path.push(h);
-        work.push((value, true));
-        work.extend(items.into_iter().rev().map(|v| (v, false)));
+        let Some(next) = next else { break };
+        value = next;
     }
     Ok(match results.len() {
         0 => Value::Null,
@@ -696,7 +719,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Comparer(name) => types::comparer_type(name).into(),
         Value::Enum(v) => v.type_name().to_owned(),
-        Value::Type(_) => "System.RuntimeType".to_owned(),
+        Value::Type(_) | Value::TypeSignature(_) => "System.RuntimeType".to_owned(),
         Value::Metadata(info) => info.type_name.to_string(),
         _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
     })
@@ -855,12 +878,22 @@ pub(super) fn managed_call(
             _ => None,
         }))
     }
+    // The managed binder stops at the first None and reports a conversion
+    // error. Preserve host policy failures across its Option-only callback.
+    let limit = std::cell::Cell::new(None);
     frame
         .invoke_managed_with(receiver, name, types, args, &casts, &|frame, value, ty| {
             if value.scalar_type() == Some(ty) || matches!(value, Value::NullString) {
                 return Some(value.clone());
             }
-            crate::data::convert(frame, ty, value.clone(), span).ok()
+            match crate::data::convert(frame, ty, value.clone(), span) {
+                Ok(value) => Some(value),
+                Err(error @ Error::ResourceLimit { .. }) => {
+                    limit.set(Some(error));
+                    None
+                }
+                Err(_) => None,
+            }
         })
-        .map_err(|e| managed_error(span, e))
+        .map_err(|e| limit.take().unwrap_or_else(|| managed_error(span, e)))
 }
