@@ -5,11 +5,13 @@ PowerShell process, no runspace, no CLR, no `System.Management.Automation`.
 The same engine ships as a native CLI (`psfmt`), a dprint Wasm plugin, and a
 browser/Node.js WebAssembly package.
 
-Formatting behavior reproduces PSScriptAnalyzer's `Invoke-Formatter`
-(`CodeFormatting`/OTBS/Allman/Stroustrup presets) and is verified
-byte-for-byte against the real module; the previous WASM approach that
-dragged a .NET runtime along weighed ~19 MB — this one is **282 KB** (105 KB
-gzipped).
+The [compatibility report](docs/compatibility.md) tracks syntax, operators,
+formatting, execution, method calls and host integrations. It shows which
+outputs match PowerShell and PSScriptAnalyzer byte for byte or by typed
+record, and where they differ.
+
+The formatter supports PSScriptAnalyzer's `CodeFormatting`, OTBS, Allman and
+Stroustrup presets. The Wasm package is **282 KB** (105 KB gzipped).
 
 <!-- dprint-ignore -->
 

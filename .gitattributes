@@ -38,3 +38,6 @@ tests/corpus/README.md                    linguist-documentation
 crates/pwsh-engine/tests/managed/*.dll binary linguist-generated
 crates/pwsh-runtime/src/operation.rs linguist-generated
 crates/pwsh-runtime/src/conversion.rs linguist-generated
+
+docs/compatibility.md linguist-generated
+docs/compatibility/** linguist-generated

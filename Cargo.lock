@@ -963,6 +963,8 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "pwsh-ast",
+ "pwsh-formatter",
+ "pwsh-parser",
  "pwsh-runtime",
  "rust_decimal",
  "serde",

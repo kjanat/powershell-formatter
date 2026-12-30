@@ -20,6 +20,9 @@ macro_rules! operators {
         pub enum Operator { $($name),+ }
 
         impl Operator {
+            /// Every operator kind recognized by the scanner, in declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+
             /// The canonical PowerShell TokenKind name, e.g. `Ieq` for both
             /// `-eq` and `-ieq`. Use the token span for the original text.
             #[must_use]

@@ -21,3 +21,9 @@ offline suite checks producer fingerprints and matrix evidence.
 
 The cross-platform PowerShell oracle jobs run `check-runner.ps1 -LifecycleOnly`
 for fixed supervisor probes. Keep fixture execution and refresh opt-in.
+
+## Compatibility report
+
+After changing parser, formatter, engine or integration coverage, run
+`make compatibility` and review the [generated pages](docs/compatibility.md).
+`make compatibility-check` checks them offline with cached Cargo dependencies.

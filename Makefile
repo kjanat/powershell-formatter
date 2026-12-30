@@ -23,7 +23,7 @@ FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 
 .PHONY: \
 	fmt fmt-check lint rust-build rust-test formatter-deps rust-check doc-test kani bench \
-	schema schema-check wasm-plugin wasm-formatter wasm host-parity \
+	compatibility compatibility-check schema schema-check wasm-plugin wasm-formatter wasm host-parity \
 	dprint-e2e oracle-test oracle-audit oracles ast-oracle runtime-oracles check-runtime-oracles refresh-powershell fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
 	jsr-check jsr-publish \
@@ -52,6 +52,13 @@ formatter-deps:
 rust-test: formatter-deps
 	$(CARGO) nextest run --workspace
 	$(CARGO) test --workspace --doc
+
+compatibility:
+	node tests/compatibility/generate.mjs --write
+
+compatibility-check:
+	node --test tests/compatibility/report.test.mjs
+	node tests/compatibility/generate.mjs --check
 
 doc-test:
 	$(CARGO) test --workspace --doc

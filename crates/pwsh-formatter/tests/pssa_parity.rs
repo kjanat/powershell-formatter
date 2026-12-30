@@ -7,8 +7,6 @@
 //! from the same PowerShell session so command/parameter casing is exercised
 //! without a runspace.
 
-use pwsh_formatter::BraceStyle;
-use pwsh_formatter::BranchKeywordPlacement;
 use pwsh_formatter::FormatOptions;
 use pwsh_formatter::JsonCatalog;
 use pwsh_formatter::PipelineIndentation;
@@ -42,15 +40,10 @@ fn no_rules() -> FormatOptions {
 
 fn profile_options(profile: &str) -> FormatOptions {
     match profile {
-        "default" | "stroustrup" => FormatOptions::default(),
-        "otbs" => FormatOptions {
-            branch_keyword_placement: BranchKeywordPlacement::Cuddled,
-            ..FormatOptions::default()
-        },
-        "allman" => FormatOptions {
-            brace_style: BraceStyle::NextLine,
-            ..FormatOptions::default()
-        },
+        "default" => FormatOptions::default(),
+        "stroustrup" => FormatOptions::stroustrup(),
+        "otbs" => FormatOptions::otbs(),
+        "allman" => FormatOptions::allman(),
         "expand-oneline" => FormatOptions {
             ignore_one_line_block: false,
             ..FormatOptions::default()
@@ -91,17 +84,35 @@ fn catalog() -> JsonCatalog {
     JsonCatalog::from_json(&json).expect("catalog parses")
 }
 
-fn first_difference(a: &str, b: &str) -> String {
-    for (i, (la, lb)) in a.lines().zip(b.lines()).enumerate() {
-        if la != lb {
-            return format!("line {}:\n  expected: {la:?}\n  actual:   {lb:?}", i + 1);
+fn differences_by_line(a: &str, b: &str) -> String {
+    let mut left = a.split_inclusive('\n');
+    let mut right = b.split_inclusive('\n');
+    let mut lines = Vec::new();
+    for line in 1.. {
+        let pair = (left.next(), right.next());
+        if pair == (None, None) {
+            break;
+        }
+        if pair.0 != pair.1 {
+            let show = |s: Option<&str>| s.map_or_else(|| "<EOF>".to_owned(), |s| format!("{s:?}"));
+            lines.push(format!(
+                "line {line}\n  expected: {}\n  actual:   {}",
+                show(pair.0),
+                show(pair.1)
+            ));
         }
     }
-    format!(
-        "line counts differ: expected {} vs actual {}",
-        a.lines().count(),
-        b.lines().count()
-    )
+    lines.join("\n")
+}
+
+#[test]
+fn report_includes_later_changes_and_exact_line_endings() {
+    let report = differences_by_line("first\nsecond\r\nthird", "changed\nsecond\n");
+    assert!(report.contains("line 1\n"));
+    assert!(report.contains("line 2\n"));
+    assert!(report.contains(r"second\r\n"));
+    assert!(report.contains("line 3\n"));
+    assert!(report.ends_with("<EOF>"));
 }
 
 fn run_case(input_name: &str, profile: &str) {
@@ -125,7 +136,7 @@ fn run_case(input_name: &str, profile: &str) {
         result.text,
         expected,
         "\n== {input_name}.{profile} diverges from Invoke-Formatter ==\n{}",
-        first_difference(&expected, &result.text)
+        differences_by_line(&expected, &result.text)
     );
 
     // Idempotence against the fixture: formatting the expected output must
@@ -135,7 +146,7 @@ fn run_case(input_name: &str, profile: &str) {
         again.text,
         expected,
         "\n== {input_name}.{profile}: not idempotent on oracle output ==\n{}",
-        first_difference(&expected, &again.text)
+        differences_by_line(&expected, &again.text)
     );
 }
 
@@ -179,4 +190,72 @@ parity! {
     tabs_default: "tabs" / "default",
     tabs_otbs: "tabs" / "otbs",
     tabs_expand: "tabs" / "expand-oneline",
+}
+
+// The named regressions above exercise selected pairs. The compatibility
+// report measures the whole recorded cross product, including differences.
+#[test]
+fn recorded_profile_coverage() {
+    let dir = parity_dir();
+    let cat = catalog();
+    let names = |folder: &str| {
+        let mut names = std::fs::read_dir(dir.join(folder))
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter_map(|name| name.strip_suffix(".ps1").map(str::to_owned))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let fixtures = names("expected");
+    let profiles: std::collections::BTreeSet<_> = fixtures
+        .iter()
+        .map(|name| name.rsplit_once('.').unwrap().1)
+        .collect();
+    let mut rows = std::collections::BTreeMap::new();
+    let mut differences = std::collections::BTreeMap::new();
+    for name in names("inputs") {
+        let source =
+            std::fs::read_to_string(dir.join("inputs").join(format!("{name}.ps1"))).unwrap();
+        for profile in &profiles {
+            let id = format!("{name}.{profile}");
+            let expected =
+                std::fs::read_to_string(dir.join("expected").join(format!("{id}.ps1"))).unwrap();
+            let options = profile_options(profile);
+            let result = format_with_catalog(&source, &options, &cat);
+            let again = format_with_catalog(&expected, &options, &cat);
+            let status = if !result.formatted {
+                "skipped"
+            } else if result.text != expected {
+                "different"
+            } else if !again.formatted || again.text != expected {
+                "unstable"
+            } else {
+                "match"
+            };
+            if status != "match" {
+                let actual = if status == "unstable" {
+                    &again.text
+                } else {
+                    &result.text
+                };
+                differences.insert(id.clone(), differences_by_line(&expected, actual));
+            }
+            rows.insert(id, status);
+        }
+    }
+    assert!(!rows.is_empty());
+    assert!(rows.keys().eq(fixtures.iter()), "orphaned PSSA recordings");
+    if let Some(out) = std::env::var_os("PWSH_REPORT_DIR") {
+        let data = serde_json::json!({
+            "profiles":rows, "differences":differences,
+            "options":FormatOptions::default(), "allman":FormatOptions::allman(),
+            "otbs":FormatOptions::otbs(), "stroustrup":FormatOptions::stroustrup()
+        });
+        std::fs::write(
+            PathBuf::from(out).join("formatter.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+    }
 }

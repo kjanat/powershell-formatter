@@ -13,6 +13,7 @@ import * as npm from 'pwsh-formatter';
 import wrapper from 'pwsh-formatter/package.json' with { type: 'json' };
 // A distinct module URL keeps the direct instance separate from npm's lazy loader.
 import * as wasm from '../../packages/formatter/dist/pwsh_formatter_wasm.js?direct';
+import surfaces from './surfaces.json' with { type: 'json' };
 
 const options = { indentWidth: 2, endOfLine: 'auto' };
 const dir = mkdtempSync(join(tmpdir(), 'pwsh-hosts-'));
@@ -83,6 +84,7 @@ function compare(name, input, expected, malformed = false) {
 				return readFileSync(file);
 			},
 		};
+		assert.deepEqual(Object.keys(hosts).sort(), Object.keys(surfaces).sort(), 'compatibility report host inventory');
 		let reference = expected;
 		for (const [host, format] of Object.entries(hosts)) {
 			let bytes = input;
