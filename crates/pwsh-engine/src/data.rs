@@ -259,7 +259,7 @@ pub(super) fn real(value: &Value) -> Option<f64> {
 
 // PowerShell's cast of a floating-point value retains the binary value up to
 // Decimal's scale and coefficient limits. Literal decimals never pass through f64.
-fn float_decimal(number: f64) -> Option<Decimal> {
+pub(super) fn float_decimal(number: f64) -> Option<Decimal> {
     if !number.is_finite() || number.abs() >= 2f64.powi(96) {
         return None;
     }

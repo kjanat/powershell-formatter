@@ -86,8 +86,12 @@ fn binary(
     r: Value,
     span: Span,
 ) -> Result<Value, Error> {
-    if op == Binary::Add && matches!(l, Value::Null | Value::AutomationNull) {
-        return Ok(r);
+    if matches!(l, Value::Null | Value::AutomationNull) {
+        match op {
+            Binary::Add => return Ok(r),
+            Binary::Multiply => return Ok(Value::Null),
+            _ => {}
+        }
     }
     if op == Binary::Multiply && matches!(l, Value::String(_) | Value::Utf16(_)) {
         return operators::repeat(&l, &r, span);

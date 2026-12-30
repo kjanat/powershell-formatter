@@ -447,3 +447,55 @@ fn null_addition_preserves_the_right_operand_and_mixed_division_is_decimal() {
         assert_eq!(number.to_string(), expected);
     }
 }
+
+#[test]
+fn scalar_comparisons_dispatch_by_left_type_and_preserve_unordered_results() {
+    assert_eq!(
+        scalars(
+            "[char]'a' -eq 'A'; [char]'a' -ceq 'A'; [char]'a' -eq '97'; [char]'a' -eq 97; [char]'a' -gt 'A'; [char]'a' -eq [char]'A'"
+        ),
+        [true, false, false, true, true, true].map(Value::Boolean)
+    );
+    assert_eq!(
+        scalars(
+            "$n=0.0/0.0; $n -eq $n; $n -ne $n; $n -ge 0; 1 -gt $n; $n -lt $null; $n -le $n; 42"
+        ),
+        [
+            Value::Boolean(false),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Int32(42)
+        ]
+    );
+    assert_eq!(
+        scalars("$null -lt '-1'; '-1' -gt $null; $null -lt -1; -1 -gt $null"),
+        [true, true, false, false].map(Value::Boolean)
+    );
+    assert_eq!(
+        scalars("$null * 3; 3 * $null; $missing * 'text'"),
+        [Value::Null, Value::Int32(0), Value::Null]
+    );
+}
+
+#[test]
+fn decimal_precedence_is_symmetric_for_arithmetic_and_comparison() {
+    let results = scalars(
+        "9007199254740993d + 0.0; 0.0 + 9007199254740993d; 0.1d + 0.2; 9007199254740993d -eq 9007199254740992.0; 0.1 -eq 0.1d",
+    );
+    let [
+        Value::Decimal(a),
+        Value::Decimal(b),
+        Value::Decimal(c),
+        Value::Boolean(false),
+        Value::Boolean(false),
+    ] = results.as_slice()
+    else {
+        panic!("{results:?}")
+    };
+    assert_eq!(a.to_string(), "9007199254740993");
+    assert_eq!(a, b);
+    assert_eq!(c.to_string(), "0.3000000000000000111022302463");
+}

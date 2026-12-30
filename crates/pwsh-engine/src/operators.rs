@@ -80,6 +80,49 @@ pub(super) fn repeat(text: &Value, times: &Value, span: Span) -> Result<Value, E
     }
 }
 
+// Character equality can fold case for text operands. Relational
+// operators compare UTF-16 units, even with an insensitive spelling.
+fn compare_char(
+    unit: u16,
+    r: &Value,
+    relation: Relation,
+    ignore_case: bool,
+    span: Span,
+) -> Result<Value, Error> {
+    let equality = matches!(relation, Relation::Eq | Relation::Ne);
+    let other = match r.code_unit() {
+        Ok(value) => value,
+        Err(_) if equality => return Ok(Value::Boolean(relation == Relation::Ne)),
+        Err(reason) => {
+            let left = data::scalar_string(&Value::Char(unit)).ok_or(Error::Unsupported(span))?;
+            let right = data::scalar_string(r).ok_or(Error::Unsupported(span))?;
+            return Err(Error::Invocation {
+                span,
+                id: "ComparisonFailure",
+                message: format!(
+                    r#"Could not compare "{left}" to "{right}". Error: "Cannot convert value "{right}" to type "System.Char". Error: "{reason}""#
+                ),
+            });
+        }
+    };
+    let fold = |c: u16| {
+        char::from_u32(u32::from(c)).map_or(u32::from(c), |ch| u32::from(ordinal_uppercase(ch)))
+    };
+    let order = if equality
+        && ignore_case
+        && matches!(r, Value::String(_) | Value::Utf16(_) | Value::Char(_))
+    {
+        fold(unit).cmp(&fold(other))
+    } else {
+        unit.cmp(&other)
+    };
+    Ok(relation_result(relation, order))
+}
+
+fn nan(value: &Value) -> bool {
+    matches!(value,Value::Double(n) if n.is_nan()) || matches!(value,Value::Single(n) if n.is_nan())
+}
+
 pub(super) fn compare(
     frame: &mut Frame<'_>,
     relation: Relation,
@@ -90,6 +133,11 @@ pub(super) fn compare(
 ) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
     let null = |v: &Value| matches!(v, Value::Null | Value::AutomationNull);
+    if let Value::Char(unit) = l
+        && !null(r)
+    {
+        return compare_char(*unit, r, relation, ignore_case, span);
+    }
     let number;
     let r = if let Value::String(text) = r
         && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
@@ -106,12 +154,18 @@ pub(super) fn compare(
     } else {
         r
     };
+    // NaN is unordered. Its only true numeric comparison is inequality.
+    if (nan(l) || nan(r)) && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_)) {
+        return Ok(Value::Boolean(relation == Relation::Ne));
+    }
     let order = if null(l) || null(r) {
         // Null compares above negative numbers and below zero.
         let rank = |v: &Value| {
             if null(v) {
                 0
-            } else if data::real(v).is_some_and(|n| n < 0.0) {
+            } else if !matches!(v, Value::String(_) | Value::Utf16(_))
+                && data::real(v).is_some_and(|n| n < 0.0)
+            {
                 -1
             } else {
                 1
@@ -125,31 +179,41 @@ pub(super) fn compare(
         collator.compare_utf16(&left, &right)
     } else if let Value::Boolean(b) = l {
         b.cmp(&r.boolean(frame, span)?)
+    } else if matches!(l, Value::Decimal(_)) || matches!(r, Value::Decimal(_)) {
+        decimal(l, span)?.cmp(&decimal(r, span)?)
     } else if matches!(l, Value::Double(_) | Value::Single(_))
         || matches!(r, Value::Double(_) | Value::Single(_))
     {
         data::real(l)
             .and_then(|a| a.partial_cmp(&data::real(r)?))
             .ok_or_else(unsupported)?
-    } else if matches!(l, Value::Decimal(_)) || matches!(r, Value::Decimal(_)) {
-        decimal(l, span)?.cmp(&decimal(r, span)?)
     } else {
         data::integer(l)
             .ok_or_else(unsupported)?
             .cmp(&data::integer(r).ok_or_else(unsupported)?)
     };
-    Ok(Value::Boolean(match relation {
+    Ok(relation_result(relation, order))
+}
+
+fn relation_result(relation: Relation, order: Ordering) -> Value {
+    Value::Boolean(match relation {
         Relation::Eq => order == Ordering::Equal,
         Relation::Ne => order != Ordering::Equal,
         Relation::Lt => order.is_lt(),
         Relation::Le => order.is_le(),
         Relation::Gt => order.is_gt(),
         Relation::Ge => order.is_ge(),
-    }))
+    })
 }
 
 fn decimal(value: &Value, span: Span) -> Result<Decimal, Error> {
-    if let Value::Decimal(d) = value {
+    let d = match value {
+        Value::Decimal(d) => Some(*d),
+        Value::Double(n) => Some(data::float_decimal(*n).ok_or_else(|| overflow(span))?),
+        Value::Single(n) => Some(data::float_decimal((*n).into()).ok_or_else(|| overflow(span))?),
+        _ => None,
+    };
+    if let Some(d) = d {
         let [lo, mid, hi] = d.coefficient;
         return Ok(Decimal::from_parts(
             lo,
@@ -244,6 +308,9 @@ pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result
     let (left, right) = (numeric(l)?, numeric(r)?);
     let (l, r) = (left.as_ref().unwrap_or(l), right.as_ref().unwrap_or(r));
     let either = |predicate: fn(&Value) -> bool| predicate(l) || predicate(r);
+    if either(|v| matches!(v, Value::Decimal(_))) {
+        return decimal_arithmetic(op, decimal(l, span)?, decimal(r, span)?, span);
+    }
     if either(|v| matches!(v, Value::Double(_) | Value::Single(_))) {
         let a = data::real(l).ok_or_else(unsupported)?;
         let b = data::real(r).ok_or_else(unsupported)?;
@@ -255,9 +322,6 @@ pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result
             Binary::Remainder => a % b,
             _ => return Err(unsupported()),
         }));
-    }
-    if either(|v| matches!(v, Value::Decimal(_))) {
-        return decimal_arithmetic(op, decimal(l, span)?, decimal(r, span)?, span);
     }
     let a = data::integer(l).ok_or_else(unsupported)?;
     let b = data::integer(r).ok_or_else(unsupported)?;
