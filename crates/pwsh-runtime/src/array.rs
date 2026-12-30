@@ -228,6 +228,7 @@ impl Value {
             Self::UInt64(_) => "UInt64",
             Self::Single(_) => "Single",
             Self::Double(_) => "Double",
+            Self::BigInteger(_) => "Numerics.BigInteger",
             Self::Decimal(_) => "Decimal",
             Self::String(_) | Self::Utf16(_) => "String",
             _ => return None,
@@ -258,6 +259,7 @@ impl Value {
             "UInt64" => Self::UInt64(0),
             "Single" => Self::Single(0.0),
             "Double" => Self::Double(0.0),
+            "Numerics.BigInteger" => Self::BigInteger(Default::default()),
             "Decimal" => Self::Decimal(crate::Decimal::new([0; 3], false, 0)?),
             _ => Self::Enum(crate::enums::EnumKind::resolve(name)?.from_bits(0).ok()?),
         };

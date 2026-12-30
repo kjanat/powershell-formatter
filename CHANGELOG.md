@@ -13,6 +13,8 @@
 
 ### pwsh-runtime
 
+- **Breaking change** — Add `Value::BigInteger` for arbitrary-width integers, including dictionary keys.
+
 - Load managed PE images and interpret CIL in Rust, with session-owned static fields, managed objects and execution limits.
 - Store bound operations and native enum values as typed Rust variants. Validate flag combinations at conversion.
 - Use system ICU on Unix and Windows, with Windows NLS support. Sessions inherit the host culture, UI language and time zone.
@@ -23,6 +25,10 @@
 - Index dictionary keys and retain the original instant across repeated local times, including changes between two standard offsets.
 
 ### pwsh-engine
+
+- Bind BigInteger literals and numeric strings in arithmetic and comparison operators.
+
+- Implement array concatenation and repetition, dictionary addition and PowerShell operand conversion errors. Check typed results and diagnostics against 8,022 pinned operator cases.
 
 - Call registered managed types, constructors, generic methods, properties and retained receivers from PowerShell.
 - Build indexed reflection tables at compile time, cache argument metadata and reuse UTF-16 buffers.

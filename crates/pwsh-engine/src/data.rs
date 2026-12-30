@@ -4,6 +4,9 @@ use crate::Error;
 use crate::expressions::enumerable;
 use crate::utf16::Buffer;
 use crate::utf16::Utf16;
+use num_bigint::BigInt;
+use num_traits::FromPrimitive;
+use num_traits::ToPrimitive;
 use pwsh_ast::Constant;
 use pwsh_ast::Nested;
 use pwsh_ast::Node;
@@ -43,6 +46,7 @@ pub(super) fn type_name(name: &str) -> Option<String> {
         "float" | "single" => "Single",
         "double" => "Double",
         "decimal" => "Decimal",
+        "bigint" | "numerics.biginteger" => "Numerics.BigInteger",
         "string" => "String",
         "object" => "Object",
         "type" => "Type",
@@ -81,6 +85,10 @@ pub(super) fn constant(literal: &Constant, span: Span) -> Result<Value, Error> {
     // The parser already applied radix, unit, suffix and rounding rules.
     let text = &literal.value;
     let value = match literal.type_name.as_str() {
+        "System.Numerics.BigInteger" => text
+            .parse::<BigInt>()
+            .ok()
+            .map(|n| Value::BigInteger(n.into())),
         "System.Decimal" => decimal(text).map(Value::Decimal),
         "System.Double" => text.parse().ok().map(Value::Double),
         "System.Boolean" => text.to_ascii_lowercase().parse().ok().map(Value::Boolean),
@@ -109,7 +117,7 @@ pub(super) fn max_value(name: &str, span: Span) -> Result<Value, Error> {
     })
 }
 
-fn integral(name: &str, n: i128) -> Option<Value> {
+pub(super) fn integral(name: &str, n: i128) -> Option<Value> {
     Some(match name {
         "Byte" => Value::Byte(n.try_into().ok()?),
         "SByte" => Value::SByte(n.try_into().ok()?),
@@ -161,7 +169,7 @@ pub(super) fn numeric_string(text: &str) -> Option<Value> {
 
 // When the inferred signed literal does not fit, PowerShell can still
 // parse an unsuffixed hex string at the destination integer's bit width.
-fn hex_integer(name: &str, text: &str) -> Option<Value> {
+pub(super) fn hex_integer(name: &str, text: &str) -> Option<Value> {
     let text = text.trim();
     let digits = text
         .strip_prefix("0x")
@@ -192,6 +200,7 @@ impl Argument for Value {
     fn code_unit(&self) -> Result<u16, String> {
         const LENGTH: &str = "String must be exactly one character long.";
         match self {
+            Value::BigInteger(_) => Err("Object must implement IConvertible.".into()),
             Value::Boolean(_) | Value::Decimal(_) | Value::Double(_) | Value::Single(_) => {
                 Err(format!(
                     "Invalid cast from '{}' to 'Char'.",
@@ -220,10 +229,43 @@ impl Argument for Value {
     }
 }
 
+pub(super) fn grouped_digits(whole: &str) -> bool {
+    let digits = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && digits.bytes().all(|b| b.is_ascii_digit() || b == b',')
+}
+
+// Explicit BigInteger conversions truncate fractions, unlike Int32 casts.
+pub(super) fn big_integer(value: &Value) -> Option<BigInt> {
+    match value {
+        Value::BigInteger(n) => Some((**n).clone()),
+        Value::Single(n) => BigInt::from_f32(*n),
+        Value::Double(n) => BigInt::from_f64(*n),
+        Value::Decimal(n) => {
+            let magnitude = n.magnitude() / 10u128.pow(n.scale().into());
+            let integer = BigInt::from(magnitude);
+            Some(if n.negative { -integer } else { integer })
+        }
+        Value::String(s) => {
+            if let Some(literal) = numeric_string(s) {
+                big_integer(&literal)
+            } else {
+                let text = s.trim();
+                if !grouped_digits(text) {
+                    return None;
+                }
+                text.replace(',', "").parse().ok()
+            }
+        }
+        other => integer(other).map(BigInt::from),
+    }
+}
+
 pub(super) fn integer(value: &Value) -> Option<i128> {
     Some(match value {
         Value::Null | Value::AutomationNull => 0,
         Value::Boolean(b) => i128::from(*b),
+        Value::BigInteger(n) => n.to_i128()?,
         Value::Enum(n) => i128::from(n.bits()),
         Value::Char(n) | Value::UInt16(n) => i128::from(*n),
         Value::Byte(n) => i128::from(*n),
@@ -249,6 +291,7 @@ pub(super) fn integer(value: &Value) -> Option<i128> {
 
 pub(super) fn real(value: &Value) -> Option<f64> {
     match value {
+        Value::BigInteger(n) => n.to_f64(),
         Value::Single(n) => Some(f64::from(*n)),
         Value::Double(n) => Some(*n),
         Value::Decimal(d) => d.to_string().parse().ok(),
@@ -294,6 +337,7 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         | Value::DateOnly(_)
         | Value::TimeOnly(_)
         | Value::CultureComponent(_) => types::secondary_text(value)?,
+        Value::BigInteger(n) => n.to_string(),
         Value::Decimal(d) => d.to_string(),
         Value::Single(n) => pwsh_runtime::powershell_single(*n),
         Value::Double(n) => pwsh_runtime::powershell_double(*n),
@@ -529,6 +573,9 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     if name == "Object" || value.scalar_type() == Some(name) {
         return Some(value);
     }
+    if name == "Numerics.BigInteger" {
+        return Some(Value::BigInteger(big_integer(&value)?.into()));
+    }
     if !matches!(name, "Boolean" | "Char" | "String")
         && let Value::String(s) = &value
     {
@@ -585,6 +632,28 @@ pub(super) fn convert(
                 let Some((element, rank)) = split_array_type(name) else {
                     results.push(match (name, value) {
                         ("Type", value) => crate::members::types::convert_type(frame, value, span)?,
+                        ("Numerics.BigInteger", value @ Value::String(_)) => {
+                            let n = big_integer(&value).ok_or_else(|| {
+                                let text = scalar_string(&value).unwrap();
+                                Error::Invocation {
+                                    span,
+                                    id: "InvalidCastFromStringToInteger",
+                                    message: format!(
+                                        r#"Cannot convert value "{text}" to type "System.Numerics.BigInteger". Error: "The value could not be parsed.""#
+                                    ),
+                                }
+                            })?;
+                            Value::BigInteger(n.into())
+                        }
+                        ("Char", Value::BigInteger(n)) => {
+                            return Err(Error::Invocation {
+                                span,
+                                id: "InvalidCastIConvertible",
+                                message: format!(
+                                    r#"Cannot convert value "{n}" to type "System.Char". Error: "Object must implement IConvertible.""#
+                                ),
+                            });
+                        }
                         ("Decimal", Value::String(s)) => decimal_text(frame, &s, span)?,
                         ("Decimal", Value::Utf16(s)) => {
                             decimal_text(frame, &String::from_utf16_lossy(&s), span)?

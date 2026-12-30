@@ -20,6 +20,7 @@ hao-vm.workspace       = true
 hashbrown.workspace    = true
 icu_collator.workspace = true
 icu_locale.workspace   = true
+num-bigint.workspace   = true
 pwsh-icu               = { path = "../pwsh-icu" }
 sha1.workspace         = true
 

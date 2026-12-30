@@ -333,13 +333,8 @@ pub fn decode(result: &Value) -> Result<Execution, String> {
     Ok(execution)
 }
 
-// FNV-1a tracks accidental producer drift, independently of the recording.
-fn fingerprint(bytes: &[u8]) -> String {
-    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-    });
-    format!("{hash:016x}")
-}
+mod fingerprint;
+use fingerprint::fingerprint;
 
 pub fn validate(snapshot: &Value) -> Result<(), String> {
     let manifest: Value = serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;

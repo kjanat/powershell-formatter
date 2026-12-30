@@ -1,6 +1,10 @@
+mod big_integer;
+mod collections;
+mod conversion;
 use super::*;
 use compile::Relation;
 use compile::Unary;
+use conversion::*;
 use data::Argument;
 use rust_decimal::Decimal;
 use std::cmp::Ordering;
@@ -22,36 +26,20 @@ pub(super) fn unary(
     // Negation and subtraction from zero share the same lossless promotion.
     match op {
         Unary::Not => Ok(Value::Boolean(!value.boolean(frame, span)?)),
-        Unary::Plus => arithmetic(Binary::Add, &Value::Int32(0), &value, span),
-        Unary::Minus => arithmetic(Binary::Subtract, &Value::Int32(0), &value, span),
+        Unary::Plus => arithmetic(frame, Binary::Add, &Value::Int32(0), &value, span),
+        Unary::Minus => arithmetic(frame, Binary::Subtract, &Value::Int32(0), &value, span),
     }
 }
 
 // PowerShell binds the count to Int32 before repeating even an empty string.
 // Keep the UTF-16 code units intact, including unpaired surrogates.
-pub(super) fn repeat(text: &Value, times: &Value, span: Span) -> Result<Value, Error> {
-    let count: i32 = times.integer_as().ok_or_else(|| {
-        let (id, detail) = match times {
-            Value::String(s) if data::numeric_string(s).is_none() => (
-                "InvalidCastFromStringToInteger",
-                format!("The input string '{s}' was not in a correct format."),
-            ),
-            _ => (
-                "InvalidCastIConvertible",
-                "Value was either too large or too small for an Int32.".into(),
-            ),
-        };
-        let Some(value) = data::scalar_string(times) else {
-            return Error::Unsupported(span);
-        };
-        Error::Invocation {
-            span,
-            id,
-            message: format!(
-                r#"Cannot convert value "{value}" to type "System.Int32". Error: "{detail}""#
-            ),
-        }
-    })?;
+pub(super) fn repeat(
+    frame: &Frame<'_>,
+    text: &Value,
+    times: &Value,
+    span: Span,
+) -> Result<Value, Error> {
+    let count = repeat_count::<i32>(frame, times, span)?;
     let count = usize::try_from(count).map_err(|_| Error::Invocation {
         span,
         id: "System.ArgumentOutOfRangeException",
@@ -100,7 +88,7 @@ fn compare_char(
                 span,
                 id: "ComparisonFailure",
                 message: format!(
-                    r#"Could not compare "{left}" to "{right}". Error: "Cannot convert value "{right}" to type "System.Char". Error: "{reason}""#
+                    r#"Could not compare "{left}" to "{right}". Error: "Cannot convert value "{right}" to type "System.Char". Error: "{reason}"""#
                 ),
             });
         }
@@ -162,16 +150,55 @@ fn compare_scalar(
 ) -> Result<bool, Error> {
     let unsupported = || Error::Unsupported(span);
     let null = |v: &Value| matches!(v, Value::Null | Value::AutomationNull);
-    if let Value::Char(unit) = l
-        && !null(r)
-    {
-        return compare_char(*unit, r, relation, ignore_case, span);
+    if matches!(l, Value::BigInteger(_)) && !null(r) {
+        return big_integer::compare(frame, relation, l, r, span);
     }
     if matches!(relation, Relation::Eq | Relation::Ne)
         && (matches!(l, Value::Object(_)) || matches!(r, Value::Object(_)))
         && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
     {
-        return Ok(frame.equals(l, r) == (relation == Relation::Eq));
+        let equal = if let (Value::Decimal(n), Value::Object(h)) = (l, r) {
+            // Conversion of a property bag with no fields constructs Decimal.Zero.
+            n.magnitude() == 0
+                && matches!(frame.inspect(*h), Ok(Object::Dictionary(d)) if d.entries().len() == 0)
+        } else {
+            frame.equals(l, r)
+        };
+        return Ok(equal == (relation == Relation::Eq));
+    }
+    if !null(l) && !null(r) {
+        if matches!(l, Value::Object(_)) {
+            let ty = members::type_name(frame, l, span)?;
+            return Err(Error::Invocation {
+                span,
+                id: "NotIcomparable",
+                message: format!(r#"Cannot compare "{ty}" because it is not IComparable."#),
+            });
+        }
+        if matches!(r, Value::Object(_))
+            && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
+        {
+            let target = l.scalar_type().ok_or_else(unsupported)?;
+            let source = members::type_name(frame, r, span)?;
+            let Some(detail) = object_conversion(frame, r, &source, target, span) else {
+                return Ok(relation_result(
+                    relation,
+                    decimal(l, span)?.cmp(&Decimal::ZERO),
+                ));
+            };
+            let left = members::diagnostic_text(frame, l, span);
+            let right = data::join_string(frame, r, span).unwrap_or(source);
+            return Err(Error::Invocation {
+                span,
+                id: "ComparisonFailure",
+                message: format!(r#"Could not compare "{left}" to "{right}". Error: "{detail}""#),
+            });
+        }
+    }
+    if let Value::Char(unit) = l
+        && !null(r)
+    {
+        return compare_char(*unit, r, relation, ignore_case, span);
     }
     let number;
     let r = if matches!(r, Value::String(_) | Value::Utf16(_))
@@ -192,34 +219,39 @@ fn compare_scalar(
         } else {
             None
         };
-        let parsed = match r {
-            Value::String(text) => data::numeric_string(text),
-            Value::Utf16(text) => String::from_utf16(text)
-                .ok()
-                .and_then(|s| data::numeric_string(&s)),
-            _ => unreachable!(),
+        number = match numeric_operand(r, l, span) {
+            Ok(Some(v)) => v,
+            Err(_) if matches!(relation, Relation::Eq | Relation::Ne) => {
+                return Ok(relation == Relation::Ne);
+            }
+            Err(error) => return Err(conversion_error.unwrap_or(error)),
+            Ok(None) => unreachable!(),
         };
-        let Some(parsed) = parsed else {
-            return match relation {
-                Relation::Eq | Relation::Ne => Ok(relation == Relation::Ne),
-                _ => Err(conversion_error.unwrap_or_else(unsupported)),
-            };
-        };
-        number = parsed;
         &number
     } else {
         r
     };
+    // A non-primitive right operand dispatches to Double.CompareTo,
+    // where NaN sorts below all numeric values.
+    if nan(l) && matches!(r, Value::BigInteger(_)) {
+        return Ok(relation_result(relation, Ordering::Less));
+    }
     // NaN is unordered. Its only true numeric comparison is inequality.
     if (nan(l) || nan(r)) && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_)) {
         return Ok(relation == Relation::Ne);
+    }
+    if matches!(r, Value::BigInteger(_))
+        && l.scalar_type().is_some()
+        && !matches!(l, Value::String(_) | Value::Utf16(_) | Value::Boolean(_))
+    {
+        return big_integer::compare(frame, relation, l, r, span);
     }
     let order = if null(l) || null(r) {
         // Null compares above negative numbers and below zero.
         let rank = |v: &Value| {
             if null(v) {
                 0
-            } else if !matches!(v, Value::String(_) | Value::Utf16(_))
+            } else if !matches!(v, Value::String(_) | Value::Utf16(_) | Value::BigInteger(_))
                 && data::real(v).is_some_and(|n| n < 0.0)
             {
                 -1
@@ -236,7 +268,23 @@ fn compare_scalar(
     } else if let Value::Boolean(b) = l {
         b.cmp(&r.boolean(frame, span)?)
     } else if matches!(l, Value::Decimal(_)) || matches!(r, Value::Decimal(_)) {
-        decimal(l, span)?.cmp(&decimal(r, span)?)
+        // An out-of-range float is strictly outside Decimal's entire
+        // domain, so comparing it does not require narrowing either side.
+        let outside = |v: &Value| {
+            match v {
+                Value::Double(n) => Some(*n),
+                Value::Single(n) => Some(f64::from(*n)),
+                _ => None,
+            }
+            .filter(|n| n.abs() >= 2f64.powi(96))
+        };
+        if let Some(n) = outside(l) {
+            n.partial_cmp(&0.0).unwrap()
+        } else if let Some(n) = outside(r) {
+            0.0_f64.partial_cmp(&n).unwrap()
+        } else {
+            decimal(l, span)?.cmp(&decimal(r, span)?)
+        }
     } else if matches!(l, Value::Double(_) | Value::Single(_))
         || matches!(r, Value::Double(_) | Value::Single(_))
     {
@@ -263,10 +311,11 @@ fn relation_result(relation: Relation, order: Ordering) -> bool {
 }
 
 fn decimal(value: &Value, span: Span) -> Result<Decimal, Error> {
+    let float_overflow = || decimal_overflow(span, "System.OverflowException");
     let d = match value {
         Value::Decimal(d) => Some(*d),
-        Value::Double(n) => Some(data::float_decimal(*n).ok_or_else(|| overflow(span))?),
-        Value::Single(n) => Some(data::float_decimal((*n).into()).ok_or_else(|| overflow(span))?),
+        Value::Double(n) => Some(data::float_decimal(*n).ok_or_else(float_overflow)?),
+        Value::Single(n) => Some(data::float_decimal((*n).into()).ok_or_else(float_overflow)?),
         _ => None,
     };
     if let Some(d) = d {
@@ -300,7 +349,7 @@ fn divide_by_zero(span: Span) -> Error {
 }
 
 fn decimal_arithmetic(op: Binary, a: Decimal, b: Decimal, span: Span) -> Result<Value, Error> {
-    let result = match op {
+    let mut result = match op {
         Binary::Add => a.checked_add(b),
         Binary::Subtract => a.checked_sub(b),
         Binary::Multiply => a.checked_mul(b),
@@ -310,7 +359,7 @@ fn decimal_arithmetic(op: Binary, a: Decimal, b: Decimal, span: Span) -> Result<
             // scale supplied by the operands (1.00 / 2 is 0.50).
             let mut result = q.normalize();
             let scale = a.scale().saturating_sub(b.scale());
-            if result.scale() < scale {
+            if a.mantissa() % b.mantissa() == 0 && result.scale() < scale {
                 result.rescale(scale);
             }
             result
@@ -318,8 +367,35 @@ fn decimal_arithmetic(op: Binary, a: Decimal, b: Decimal, span: Span) -> Result<
         Binary::Remainder => a.checked_rem(b),
         _ => return Err(Error::Unsupported(span)),
     }
-    .ok_or_else(|| overflow(span))?;
+    .ok_or_else(|| decimal_overflow(span, "RuntimeException"))?;
+    // rust_decimal canonicalizes some zeroes. The shell preserves
+    // significant fractional places, including for an exact remainder.
+    let scale = match op {
+        Binary::Add | Binary::Subtract => a.scale().max(b.scale()),
+        Binary::Remainder if a.is_zero() => a.scale(),
+        Binary::Remainder if a.abs() >= b.abs() => a.scale().max(b.scale()),
+        Binary::Multiply
+            if result.is_zero()
+                && a.mantissa().unsigned_abs() <= u32::MAX as u128
+                && b.mantissa().unsigned_abs() <= u32::MAX as u128
+                && a.scale() + b.scale() <= 47 =>
+        {
+            (a.scale() + b.scale()).min(28)
+        }
+        _ => result.scale(),
+    };
+    if result.scale() < scale {
+        result.rescale(scale);
+    }
     Ok(decimal_value(result))
+}
+
+fn decimal_overflow(span: Span, id: &'static str) -> Error {
+    Error::Invocation {
+        span,
+        id,
+        message: "Value was either too large or too small for a Decimal.".into(),
+    }
 }
 
 fn overflow(span: Span) -> Error {
@@ -355,14 +431,88 @@ fn promote(magnitude: u128, negative: bool, span: Span) -> Result<Value, Error> 
 
 // Widen before operating so MIN / -1 and MIN % -1 never trap. Restore the
 // operand width for exact results, promoting overflow and fractional quotients.
-pub(super) fn arithmetic(op: Binary, l: &Value, r: &Value, span: Span) -> Result<Value, Error> {
+pub(super) fn arithmetic(
+    frame: &mut Frame<'_>,
+    op: Binary,
+    l: &Value,
+    r: &Value,
+    span: Span,
+) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
-    let numeric = |v: &Value| match v {
-        Value::String(text) => data::numeric_string(text).map(Some).ok_or_else(unsupported),
-        _ => Ok(None),
-    };
-    let (left, right) = (numeric(l)?, numeric(r)?);
+    if matches!(l, Value::Object(_)) {
+        return match op {
+            Binary::Add => collections::add(frame, l, r, span),
+            Binary::Multiply => collections::repeat(frame, l, r, span),
+            _ => missing_operator(frame, op, l, span),
+        };
+    }
+    // Char and Boolean have no primitive multiplication overload. Decimal
+    // provides its own operator, which accepts either on the left.
+    if op == Binary::Multiply
+        && matches!(l, Value::Char(_) | Value::Boolean(_))
+        && !matches!(r, Value::Decimal(_) | Value::BigInteger(_))
+    {
+        if matches!(r, Value::String(_) | Value::Utf16(_))
+            || r.scalar_type().is_none() && !matches!(r, Value::Null | Value::AutomationNull)
+        {
+            return missing_operator(frame, op, r, span);
+        }
+        let lhs = members::type_name(frame, l, span)?;
+        let rhs = if matches!(r, Value::Null | Value::AutomationNull) {
+            "$null".into()
+        } else {
+            members::type_name(frame, r, span)?
+        };
+        return Err(Error::Invocation {
+            span,
+            id: "NotADefinedOperationForType",
+            message: format!("The operation '[{lhs}] * [{rhs}]' is not defined."),
+        });
+    }
+    if matches!(l, Value::BigInteger(_)) {
+        return big_integer::arithmetic(frame, op, l, r, span);
+    }
+    // Both conversions use the original peer. In particular two strings
+    // use the Int32 fallback even if one parses as a suffixed literal.
+    let left = numeric_operand(l, r, span)?;
+    let right = numeric_operand(r, l, span)?;
     let (l, r) = (left.as_ref().unwrap_or(l), right.as_ref().unwrap_or(r));
+    if matches!(l, Value::BigInteger(_)) || matches!(r, Value::BigInteger(_)) {
+        return big_integer::arithmetic(frame, op, l, r, span);
+    }
+    if matches!(r, Value::Object(_)) {
+        if !matches!(l, Value::Decimal(_)) {
+            return missing_operator(frame, op, r, span);
+        }
+        let source = members::type_name(frame, r, span)?;
+        let method = operator_name(op);
+        if let Some(detail) = object_conversion(frame, r, &source, "Decimal", span) {
+            return Err(Error::Invocation {
+                span,
+                id: "MethodArgumentConversionInvalidCastArgument",
+                message: format!(
+                    r#"Cannot convert argument "1", with value: "{source}", for "{method}" to type "System.Decimal": "{detail}""#
+                ),
+            });
+        }
+        if matches!(op, Binary::Divide | Binary::Remainder) {
+            return Err(Error::Invocation {
+                span,
+                id: "DotNetMethodException",
+                message: format!(
+                    r#"Exception calling "{method}" with "2" argument(s): "Attempted to divide by zero.""#
+                ),
+            });
+        }
+        return decimal_arithmetic(op, decimal(l, span)?, Decimal::ZERO, span);
+    }
+    if matches!(l, Value::Boolean(_)) && matches!(r, Value::Decimal(_)) && op != Binary::Multiply {
+        return Err(Error::Invocation {
+            span,
+            id: "System.InvalidOperationException",
+            message: "No coercion operator is defined between types 'System.Boolean' and 'System.Decimal'.".into(),
+        });
+    }
     let either = |predicate: fn(&Value) -> bool| predicate(l) || predicate(r);
     if either(|v| matches!(v, Value::Decimal(_))) {
         return decimal_arithmetic(op, decimal(l, span)?, decimal(r, span)?, span);

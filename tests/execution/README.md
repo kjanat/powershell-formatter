@@ -140,3 +140,24 @@ Calendar arithmetic is Gregorian. On Linux, string comparisons use the loaded
 ICU build for linguistic ordering and ordinal case mappings. The fallback
 uses ICU4X and the pinned case tables. String hashes
 are seeded per process, so compare hash equality within one session.
+
+## Operator results
+
+The separate [operand recording](operands.jsonl) covers 18 binary operators on
+every ordered pair of 21 literal expressions, plus four unary operators on
+each expression. Run `cargo test --locked --offline -p pwsh-engine --test operands`
+to compare all 8,022 results. Each cell records the ordered stream of typed
+values, no output as an empty list, or the PowerShell error ID and message.
+The header identifies the pinned environment, producer and expression order.
+Each binary row fixes the operator and left operand. Unary rows follow.
+
+Review the literals in [dump-operands.ps1](dump-operands.ps1) and the
+[independent Rust inventory](operand_cases.rs) together. The script runs only
+these small pure expressions in a profile-free pinned process. It accepts no
+source files, script arguments or corpus inputs. The Rust test builds expressions
+from the inventory and never executes text from a recording.
+
+Use `make check-operands` to replay PowerShell and `make refresh-operands` to
+replace the recording after Rust validates the staged file. The full
+`make refresh-powershell` also refreshes this recording. Review changes in
+behavior against the offline tests before accepting a new baseline.

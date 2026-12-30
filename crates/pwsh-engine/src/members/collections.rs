@@ -114,22 +114,13 @@ impl Call<'_> {
     }
 
     fn validate_entry(&self, frame: &Frame<'_>, pair: (&Value, &Value)) -> Result<(), Error> {
-        if pair.0 == &Value::AutomationNull {
-            if pair.1 == &Value::Null {
-                return Err(self.fail(
-                    "NullReferenceException",
-                    "Object reference not set to an instance of an object.",
-                ));
+        // CLR method invocation wraps the underlying exception.
+        super::validate_entry(frame, pair, self.span).map_err(|error| match error {
+            Error::Invocation { id, message, .. } => {
+                (self.exception)(id.trim_start_matches("System."), message)
             }
-            let ty = type_name(frame, pair.1, self.span)?;
-            return Err((self.exception)(
-                "InvalidCastException",
-                format!(
-                    "Unable to cast object of type '{ty}' to type 'System.Collections.DictionaryEntry'."
-                ),
-            ));
-        }
-        Ok(())
+            other => other,
+        })
     }
 
     fn dictionary(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {

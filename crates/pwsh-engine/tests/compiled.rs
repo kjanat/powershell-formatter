@@ -698,3 +698,354 @@ fn collection_filters_handle_cursors_and_do_not_recurse_into_cycles() {
         [1, 2].map(Value::Int32)
     );
 }
+
+#[test]
+fn repetition_preserves_array_types_and_shallow_identity() {
+    use Value::Int32;
+    use Value::String;
+    assert_eq!(
+        scalars(
+            "$a=[int[]](1,2); $b=$a * 1; $b[0]=7; $a[0]; $c=$a * 2; $c.GetType().Name; $c[0]=9; $a[0]; $c; ($a*0).GetType().Name"
+        ),
+        [
+            Int32(7),
+            String("Int32[]".into()),
+            Int32(7),
+            Int32(9),
+            Int32(2),
+            Int32(7),
+            Int32(2),
+            String("Int32[]".into())
+        ]
+    );
+    assert_eq!(
+        scalars(
+            "$a=@(1,2); $b=,$a * '2.5'; $b[0][1]=4; $b[1][1]; $a[1]; ($a+$null).Length; ($a+@{a=3})[2].a"
+        ),
+        [4, 4, 3, 3].map(Int32)
+    );
+    assert_eq!(
+        scalars("$a=@(1,2); $a+$a.GetEnumerator()"),
+        [1, 2, 1, 2].map(Int32)
+    );
+    assert_eq!(scalars("(@() * 4294967295u).Length"), [Int32(0)]);
+}
+
+#[test]
+fn merging_enumerates_keys_and_reads_values_from_the_index() {
+    use Value::Int32;
+    use Value::String;
+    assert_eq!(
+        scalars(
+            "$a=[ordered]@{A=@(1,2)}; $b=$a+@{B=3}; $b.A[0]=8; $a.A[0]; $b.Keys; $b.GetType().Name; (@{}+$a).GetType().Name"
+        ),
+        [
+            Int32(8),
+            String("A".into()),
+            String("B".into()),
+            String("OrderedDictionary".into()),
+            String("Hashtable".into())
+        ]
+    );
+    assert_eq!(
+        scalars(
+            "$h=[ordered]@{A=2}; $h.Keys.SyncRoot[0].set_Value('new'); ($h+@{}).A; $h.Keys.SyncRoot[0].set_Key('new'); ($h+@{}).new"
+        ),
+        [Int32(2), Value::Null]
+    );
+}
+
+fn operation_error(script: &str, id: &str, detail: &str) {
+    let error = pwsh_engine::run(&mut Session::default(), script, |_| Continue(())).unwrap_err();
+    assert!(
+        matches!(&error, Error::Invocation {id:actual,message,..} if *actual==id && message.contains(detail)),
+        "{script} {error:?}"
+    );
+}
+
+#[test]
+fn merge_rejects_equivalent_keys_and_invalid_backing_entries() {
+    for script in [
+        "@{'é'=1}+@{'é'=2}",
+        "[ordered]@{a=1}+@{A=2}",
+        "@{A=1}+[ordered]@{a=2}",
+    ] {
+        operation_error(script, "System.ArgumentException", "Key being added");
+    }
+    for (script, id, message) in [
+        (
+            "$h=[ordered]@{}; $h.Keys.SyncRoot.Add(42); $h+@{}",
+            "System.InvalidCastException",
+            "System.Collections.DictionaryEntry",
+        ),
+        (
+            "$h=[ordered]@{}; $h.Keys.SyncRoot.Add($null); @{}+$h",
+            "System.NullReferenceException",
+            "Object reference",
+        ),
+        (
+            "$h=[ordered]@{A=2}; $h.Keys.SyncRoot[0].set_Key($null); $h+@{}",
+            "System.ArgumentNullException",
+            "Parameter 'key'",
+        ),
+        (
+            "$h=[Collections.Specialized.OrderedDictionary]::new(-1); @{}+$h",
+            "System.ArgumentOutOfRangeException",
+            "'capacity'",
+        ),
+    ] {
+        operation_error(script, id, message);
+    }
+}
+
+#[test]
+fn operand_conversion_reports_the_target_and_actual_value() {
+    for (script, id, detail) in [
+        (
+            "(1,2)*[int]",
+            "ConvertToFinalInvalidCastException",
+            r#""System.Int32" value of type "System.RuntimeType" to type "System.UInt32""#,
+        ),
+        (
+            "'x'*[datetime]'2025-01-01'",
+            "InvalidCastIConvertible",
+            "Invalid cast from 'DateTime' to 'Int32'",
+        ),
+        (
+            "(1,2)*[timespan]'00:01'",
+            "ConvertToFinalInvalidCastException",
+            r#""00:01:00" value of type "System.TimeSpan""#,
+        ),
+        ("$OFS='|'; 2 -lt (3,4)", "ComparisonFailure", r#"to "3|4""#),
+        ("1 + '#-2'", "InvalidCastFromStringToInteger", "minus sign"),
+        (
+            "1y + '#FFF'",
+            "InvalidCastFromStringToInteger",
+            "signed byte",
+        ),
+        (
+            "1.5d + (1.0/0.0)",
+            "System.OverflowException",
+            "for a Decimal",
+        ),
+        (
+            "79228162514264337593543950335d + 1",
+            "RuntimeException",
+            "for a Decimal",
+        ),
+        ("(1.0/0.0)..2", "System.OverflowException", "for an Int32"),
+        (
+            "'\u{a0}2\u{a0}'..2",
+            "System.FormatException",
+            "correct format",
+        ),
+        (
+            "'2147483648999abc'..2",
+            "System.FormatException",
+            "correct format",
+        ),
+    ] {
+        operation_error(script, id, detail);
+    }
+}
+
+#[test]
+fn arithmetic_parses_numeric_strings_and_retains_decimal_scale() {
+    use Value::Double;
+    use Value::Int32;
+    assert_eq!(
+        scalars("1s+'1,2';1us+'1,2';1uy+'1,2';1y+'1,2';1 + '#0x12';1y+'#FF'; 0+'1e9999'"),
+        [
+            Int32(13),
+            Int32(13),
+            Int32(13),
+            Int32(13),
+            Int32(19),
+            Int32(0),
+            Double(f64::INFINITY)
+        ]
+    );
+    assert_eq!(
+        scalars("1.5d -lt (1.0/0.0); 1e100 -gt 1d; 1d -gt -1e100; 0d -eq @{}; 0d -ne [ordered]@{}"),
+        [true, true, true, true, false].map(Value::Boolean)
+    );
+    let results = scalars(
+        "0.00d%1.234d;2.00d%1.000d;0.0000000000000000000000000001d / 2;0.0000000000000000000000000019d / 2;0.00d / 3d",
+    );
+    let decimals = results
+        .iter()
+        .map(|value| match value {
+            Value::Decimal(n) => n.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        decimals,
+        [
+            "0.00",
+            "0.000",
+            "0",
+            "0.000000000000000000000000001",
+            "0.00"
+        ]
+    );
+}
+
+#[test]
+fn big_integer_operators_preserve_precision_and_left_operand_binding() {
+    assert_eq!(
+        scalars("[char]'A' -eq 65n; (0.0/0.0) -lt 2n; (0.0/0.0) -le 2n"),
+        [false, true, true].map(Value::Boolean)
+    );
+    for (script, detail) in [
+        ("[char]'A' -gt 2n", "Object must implement IConvertible"),
+        (
+            "1 -lt 18446744073709551615n",
+            "Arithmetic operation resulted in an overflow",
+        ),
+        ("1 -lt 18446744073709551616n", "too small for an Int32"),
+        ("1u -gt (-2147483648n)", "too small for a UInt32"),
+        (
+            "1u -gt (-2147483647n)",
+            "Arithmetic operation resulted in an overflow",
+        ),
+    ] {
+        operation_error(script, "ComparisonFailure", detail);
+    }
+    let output = scalars(
+        "1 - '10n'; 1 + '10n'; 10n / 3; -17n % 5n; 10n + 0.9d; [bigint]1.9; 100000000000000000000000000000000n * 3",
+    );
+    let values = output
+        .iter()
+        .map(|value| match value {
+            Value::BigInteger(n) => n.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            "-9",
+            "11",
+            "3",
+            "-2",
+            "10",
+            "1",
+            "300000000000000000000000000000000"
+        ]
+    );
+    assert_eq!(
+        scalars("1 -gt '10n'; 1 -eq '1n'; 10n -eq 10.9; 10.9 -gt 10n; 0n -eq @{}; !0n"),
+        [false, true, true, true, true, true].map(Value::Boolean)
+    );
+    assert_eq!(scalars("1d - '10n'; 1.5d + 10n"), scalars("-9d; 11.5d"));
+    assert_eq!(
+        scalars(
+            "$d=@{}; $d[100000000000000000000000000001n]=3;$d[100000000000000000000000000000n+1]"
+        ),
+        [Value::Int32(3)]
+    );
+    assert_eq!(
+        scalars("(1+'10n').GetType().Name; (1+'10n').ToString()"),
+        [
+            Value::String("BigInteger".into()),
+            Value::String("11".into())
+        ]
+    );
+    for (script, id, detail) in [
+        (
+            "79228162514264337593543950335d + 1n",
+            "DotNetMethodException",
+            "op_Addition",
+        ),
+        ("1 / 0n", "DotNetMethodException", "op_Division"),
+        ("10n % 0", "DotNetMethodException", "op_Modulus"),
+        (
+            "10n + 'abc'",
+            "MethodArgumentConversionInvalidCastArgument",
+            "The value could not be parsed",
+        ),
+        (
+            "1 -lt 100000000000000000000000000000000n",
+            "ComparisonFailure",
+            "an Int32",
+        ),
+        (
+            "10n..11n",
+            "System.InvalidCastException",
+            "System.IConvertible",
+        ),
+        (
+            "(1,2) * (-1n)",
+            "InvalidCastTargetInvocationExceptionop_Explicit",
+            "overflow",
+        ),
+    ] {
+        operation_error(script, id, detail);
+    }
+}
+
+#[test]
+fn grouped_exponents_and_invalid_hex_have_distinct_conversion_paths() {
+    assert_eq!(
+        scalars("'2d' - '1,2.5'; '2n' - '1,2.5'"),
+        scalars("-10d; -10n")
+    );
+    assert_eq!(
+        scalars("-1n -gt $null; $null -lt -1n"),
+        [Value::Boolean(true), Value::Boolean(true)]
+    );
+    for (script, id, detail) in [
+        (
+            "1.5 + 'n,an'",
+            "InvalidCastFromStringToDoubleOrSingle",
+            "correct format",
+        ),
+        (
+            "1.5 + 'i,nf'",
+            "InvalidCastFromStringToDoubleOrSingle",
+            "correct format",
+        ),
+        (
+            "1n + '1_2'",
+            "MethodArgumentConversionInvalidCastArgument",
+            "could not be parsed",
+        ),
+        (
+            "[bigint]'foo'",
+            "InvalidCastFromStringToInteger",
+            "could not be parsed",
+        ),
+        (
+            "[char]65n",
+            "InvalidCastIConvertible",
+            "Object must implement IConvertible",
+        ),
+    ] {
+        operation_error(script, id, detail);
+    }
+    for expr in [
+        "'2d' - 'foo'",
+        "'2.0' / 'foo'",
+        "'2L' % 'foo'",
+        "'2n' - 'foo'",
+    ] {
+        operation_error(expr, "InvalidCastFromStringToInteger", "System.Int32");
+    }
+    assert_eq!(scalars("1.5 + '1,2e9999'"), [Value::Double(f64::INFINITY)]);
+    // Keep the exact decimal as for explicit casts (PowerShell quirks #4).
+    assert_eq!(scalars("1d + '1,4.5e-2'"), scalars("1.145d"));
+    for (script, detail) in [
+        ("1 + '#++2'", "recognizable digits"),
+        ("1 + '#0x+2'", "recognizable digits"),
+        ("1s + '#ffffffffffffffff'", "a UInt32"),
+        ("1 + '&h'", "Index was out of range"),
+    ] {
+        operation_error(script, "InvalidCastFromStringToInteger", detail);
+    }
+    operation_error(
+        "(1,2) * [ref]2",
+        "ConvertToFinalInvalidCastException",
+        r#"PSReference`1[System.Int32]" value"#,
+    );
+}

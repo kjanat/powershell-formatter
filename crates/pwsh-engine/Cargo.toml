@@ -11,6 +11,8 @@ publish                = false
 
 [dependencies]
 icu_properties.workspace        = true
+num-bigint.workspace            = true
+num-traits.workspace            = true
 pwsh-ast                        = { path = "../pwsh-ast" }
 pwsh-runtime                    = { path = "../pwsh-runtime" }
 rust_decimal.workspace          = true

@@ -5,6 +5,10 @@
 //! [Retained] record. [CompiledScript::execute_until] also supports cancellation
 //! during silent work.
 //!
+//! Materialized arrays and repeated strings are limited to 1,048,576
+//! elements or UTF-16 units. BigInteger arithmetic results have the same
+//! limit in bits. Exceeding these budgets returns [Error::Unsupported].
+//!
 //! ```
 //! use pwsh_engine::{compile, Event};
 //! use pwsh_runtime::{Session, Value};
@@ -773,6 +777,7 @@ fn output(
         let a = read(ast, scopes, frame, *left)?;
         let b = read(ast, scopes, frame, *right)?;
         return Ok(Stream::Range(range::Range::new(
+            frame,
             &a,
             &b,
             ast.span(*expression),

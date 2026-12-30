@@ -120,6 +120,7 @@ fn fingerprint(value: &Value, comparer: &DictionaryComparer) -> u64 {
             };
             bits.hash(&mut hash);
         }
+        Value::BigInteger(n) => n.hash(&mut hash),
         Value::Decimal(d) => d.normalized().hash(&mut hash),
         Value::DateTime(t) => t.ticks().hash(&mut hash),
         Value::Int32(n) | Value::DateOnly(n) => n.hash(&mut hash),

@@ -25,7 +25,7 @@ fn character(value: &Value) -> Option<u16> {
     (!digit).then_some(unit)
 }
 
-fn integer(value: &Value, span: Span) -> Result<i32, Error> {
+fn integer(frame: &Frame<'_>, value: &Value, span: Span) -> Result<i32, Error> {
     let overflow = || Error::Invocation {
         span,
         id: "System.OverflowException",
@@ -38,28 +38,47 @@ fn integer(value: &Value, span: Span) -> Result<i32, Error> {
             decoded = String::from_utf16_lossy(units);
             &decoded
         }
+        Value::Object(_) | Value::BigInteger(_) => {
+            let ty = members::type_name(frame, value, span)?;
+            return Err(Error::Invocation {
+                span,
+                id: "System.InvalidCastException",
+                message: format!(
+                    "Unable to cast object of type '{ty}' to type 'System.IConvertible'."
+                ),
+            });
+        }
+        Value::Double(n) if !n.is_finite() => return Err(overflow()),
+        Value::Single(n) if !n.is_finite() => return Err(overflow()),
         _ => {
             let number = data::integer(value).ok_or(Error::Unsupported(span))?;
             return i32::try_from(number).map_err(|_| overflow());
         }
     };
-    text.trim()
+    let invalid = || Error::Invocation {
+        span,
+        id: "System.FormatException",
+        message: format!("The input string '{text}' was not in a correct format."),
+    };
+    // Int32.Parse permits only the ASCII NumberStyles.Integer whitespace.
+    let number = text.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+    let digits = number.strip_prefix(['+', '-']).unwrap_or(number);
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    number
         .parse()
         .map_err(|e: std::num::ParseIntError| match e.kind() {
             IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => overflow(),
-            _ => Error::Invocation {
-                span,
-                id: "System.FormatException",
-                message: format!("The input string '{text}' was not in a correct format."),
-            },
+            _ => invalid(),
         })
 }
 
 impl Range {
-    pub(super) fn new(a: &Value, b: &Value, span: Span) -> Result<Self, Error> {
+    pub(super) fn new(frame: &Frame<'_>, a: &Value, b: &Value, span: Span) -> Result<Self, Error> {
         let (start, end, characters) = match (character(a), character(b)) {
             (Some(a), Some(b)) => (i32::from(a), i32::from(b), true),
-            _ => (integer(a, span)?, integer(b, span)?, false),
+            _ => (integer(frame, a, span)?, integer(frame, b, span)?, false),
         };
         Ok(Self {
             next: Some(start),
@@ -103,9 +122,11 @@ mod tests {
     fn raw_utf16_endpoints_distinguish_digits_from_other_numbers() {
         let raw = |c: char| Value::Utf16(vec![c as u16].into());
         let span = Span::default();
+        let mut session = Session::default();
+        let frame = session.frame();
         for digit in ['١', '１'] {
             assert!(matches!(
-                Range::new(&raw(digit), &raw(digit), span),
+                Range::new(&frame, &raw(digit), &raw(digit), span),
                 Err(Error::Invocation {
                     id: "System.FormatException",
                     ..
@@ -113,13 +134,13 @@ mod tests {
             ));
         }
         assert_eq!(
-            Range::new(&raw('2'), &raw('1'), span)
+            Range::new(&frame, &raw('2'), &raw('1'), span)
                 .unwrap()
                 .collect::<Vec<_>>(),
             [2, 1].map(Value::Int32)
         );
         assert_eq!(
-            Range::new(&raw('²'), &raw('³'), span)
+            Range::new(&frame, &raw('²'), &raw('³'), span)
                 .unwrap()
                 .collect::<Vec<_>>(),
             [0xb2, 0xb3].map(Value::Char)

@@ -111,7 +111,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Enum(_) => Receiver::Comparison,
         Value::String(_) | Value::Utf16(_) => Receiver::String,
         Value::Type(_) => Receiver::Type,
-        Value::Metadata(_) => Receiver::Secondary,
+        Value::Metadata(_) | Value::BigInteger(_) => Receiver::Secondary,
         Value::Boolean(_) => Receiver::Boolean,
         Value::Int32(_) => Receiver::Int32,
         Value::Byte(_) => Receiver::Byte,
@@ -596,6 +596,33 @@ pub(super) fn read(
     })
 }
 
+// The exposed OrderedDictionary backing list can contain a raw CLR
+// object. Both method calls and arithmetic unbox its entries on access.
+pub(super) fn validate_entry(
+    frame: &Frame<'_>,
+    (key, value): (&Value, &Value),
+    span: Span,
+) -> Result<(), Error> {
+    if *key != Value::AutomationNull {
+        return Ok(());
+    }
+    if *value == Value::Null {
+        return Err(Error::Invocation {
+            span,
+            id: "System.NullReferenceException",
+            message: "Object reference not set to an instance of an object.".into(),
+        });
+    }
+    let ty = type_name(frame, value, span)?;
+    Err(Error::Invocation {
+        span,
+        id: "System.InvalidCastException",
+        message: format!(
+            "Unable to cast object of type '{ty}' to type 'System.Collections.DictionaryEntry'."
+        ),
+    })
+}
+
 // Diagnostics must be valid Rust strings. Only replace unpaired UTF-16
 // units when rendering the message, never in the stored or compared key.
 pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> String {
@@ -605,7 +632,7 @@ pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> Str
         _ => {}
     }
     crate::data::scalar_string(key)
-        .or_else(|| type_name(frame, key, span).ok())
+        .or_else(|| type_name(frame, key, span).ok().map(|ty| display_type(&ty)))
         .unwrap_or_default()
 }
 

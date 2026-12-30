@@ -86,6 +86,11 @@ if necessary. An existing floating-point value still converts from its
 binary representation. The [native regression](../crates/pwsh-engine/tests/data.rs)
 checks both paths. This example earns no execution matrix credit.
 
+Grouped text in arithmetic can take the same detour. PowerShell evaluates
+`1d + '1,4.5e-2'` as `1.1449999999999999900079927784`. The native
+[operator test](../crates/pwsh-engine/tests/compiled.rs) keeps the exact
+base-ten result `1.145`.
+
 PowerShell 7.7.1 on .NET 11.0.1 also preserves the binary expansion when
 calling `ToDecimal($null)` on an existing floating-point number.
 `(1.1).ToDecimal($null).ToString()` returns `1.1000000000000000888178419700`.

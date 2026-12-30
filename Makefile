@@ -128,7 +128,14 @@ runtime-oracles:
 check-runtime-oracles:
 	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/check-runtime.ps1
 
-# Explicit opt-in. Review tests/execution/manifest.json and its runner first.
+.PHONY: check-operands refresh-operands
+check-operands:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/execution/dump-operands.ps1
+
+refresh-operands:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/execution/dump-operands.ps1 -Refresh
+
+# Explicit opt-in. Review the execution manifest, operand literals and runners first.
 refresh-powershell:
 	$(ORACLE_ENV) $(MAKE) refresh-powershell-pinned
 
@@ -141,6 +148,7 @@ refresh-powershell-pinned:
 	pwsh -NoProfile -File tests/powershell-oracle/dump-ast.ps1 -Path tests/powershell-oracle/ast/linux/decl-configuration.ps1 -OutPath tests/powershell-oracle/ast/linux/decl-configuration.json
 	node tests/corpus/check.mjs --refresh
 	pwsh -NoProfile -File tests/execution/dump-execution.ps1 -Refresh
+	pwsh -NoProfile -File tests/execution/dump-operands.ps1 -Refresh
 
 oracles: ast-oracle
 	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1

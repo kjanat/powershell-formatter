@@ -959,6 +959,8 @@ name = "pwsh-engine"
 version = "0.2.0"
 dependencies = [
  "icu_properties",
+ "num-bigint",
+ "num-traits",
  "pwsh-ast",
  "pwsh-runtime",
  "rust_decimal",
@@ -1018,6 +1020,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "icu_collator",
  "icu_locale",
+ "num-bigint",
  "pwsh-icu",
  "sha1",
  "tz-rs",

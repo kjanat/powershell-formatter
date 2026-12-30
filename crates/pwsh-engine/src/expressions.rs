@@ -93,36 +93,8 @@ fn binary(
             _ => {}
         }
     }
-    // Decimal supplies its own multiplication operator. Primitive
-    // arithmetic cannot promote a Char on the left to its code unit.
-    if op == Binary::Multiply && matches!(l, Value::Char(_)) && !matches!(r, Value::Decimal(_)) {
-        let (id, message) = match &r {
-            Value::Null | Value::AutomationNull => (
-                "NotADefinedOperationForType",
-                "The operation '[System.Char] * [$null]' is not defined.".into(),
-            ),
-            _ if !matches!(r, Value::String(_) | Value::Utf16(_))
-                && let Some(name) = r.scalar_type() =>
-            {
-                (
-                    "NotADefinedOperationForType",
-                    format!("The operation '[System.Char] * [System.{name}]' is not defined."),
-                )
-            }
-            _ => {
-                let right = members::type_name(frame, &r, span)?;
-                (
-                    "MethodNotFound",
-                    format!(
-                        "Method invocation failed because [{right}] does not contain a method named 'op_Multiply'."
-                    ),
-                )
-            }
-        };
-        return Err(Error::Invocation { span, id, message });
-    }
     if op == Binary::Multiply && matches!(l, Value::String(_) | Value::Utf16(_)) {
-        return operators::repeat(&l, &r, span);
+        return operators::repeat(frame, &l, &r, span);
     }
     if op == Binary::Add && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
         if matches!(r, Value::Object(_)) {
@@ -145,13 +117,16 @@ fn binary(
         return Ok(Value::from_utf16(&units));
     }
     if let Binary::Compare(relation, ignore_case) = op {
+        if matches!(r, Value::Object(_)) {
+            refresh_separator(scopes, frame, span)?;
+        }
         return operators::compare(frame, relation, ignore_case, &l, &r, span);
     }
     if op == Binary::Range {
-        let range = range::Range::new(&l, &r, span)?;
+        let range = range::Range::new(frame, &l, &r, span)?;
         return Ok(array(frame, range.materialize(span)?));
     }
-    operators::arithmetic(op, &l, &r, span)
+    operators::arithmetic(frame, op, &l, &r, span)
 }
 
 enum Work {

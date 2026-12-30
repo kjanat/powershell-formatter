@@ -177,6 +177,7 @@ pub enum Value {
     Single(f32),
     Double(f64),
     Decimal(Decimal),
+    BigInteger(Rc<num_bigint::BigInt>),
     /// One UTF-16 code unit, including either half of a surrogate pair.
     Char(u16),
     /// CLR type name, including the namespace and array rank if applicable.
