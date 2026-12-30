@@ -52,6 +52,25 @@ change the result. Unclosed substitutions can still require further input.
 [Paired examples](../tests/powershell-oracle/ast/fixtures/recovery-substitution-offset.json)
 · [Additional recovery diagnostics](../tests/powershell-oracle/ast/fixtures/interpolation-recovery.json)
 
+### Nested quote escapes shift the error location
+
+Try the same parser probe with the following single-quoted input.
+
+```powershell
+$source = '"$( "$( ``"x``"; 1 + )")"'
+$source.IndexOf('+') + 1
+```
+
+The position immediately after the plus sign is 20. PowerShell 7.7.1
+reports `ExpectedValueExpression` at 18 and sets `IncompleteInput` to true.
+The nested expression's end also moves from 22 to 20. The two missing
+positions correspond to backticks removed during the outer scan. Rust maps
+the inner spans back to the original source and reports the missing operand
+at 20 with `IncompleteInput` false. This is an observed discrepancy.
+
+[Raw SDK result](../tests/powershell-oracle/ast/fixtures/recovery-escaped-offset.json)
+· [Reviewed location differences](../tests/powershell-oracle/ast/differences.json)
+
 ## 3. A forbidden clean block points to line zero
 
 The class example reports `NamedBlockNotAllowedInMethod`. PowerShell gives
