@@ -153,33 +153,46 @@ foreach ($t in $roots) {
 		if ($interface.IsGenericType) { Add-TypeMetadata $interface.GetGenericTypeDefinition() }
 	}
 }
-$text = ($lines -join "`n") + "`n"
-$text = $text.Replace(', ' + [object].Assembly.FullName, '@C').Replace(', ' + [psobject].Assembly.FullName, '@P')
-# Intern repeated strings (type names, parameter lists, signatures) on
-# first use. Ordinal keys keep names with distinct casing separate.
-$counts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
-foreach ($part in $text.Split([char[]]"`t`n")) {
-	if ($part.Length -gt 6) { $counts[$part]++ }
-}
+# Intern each batch independently, reusing earlier ordinals. Adding a
+# leaf type must not renumber the first batch's interned strings.
 $pool = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 $output = [Collections.Generic.List[string]]::new()
-foreach ($line in $text.TrimEnd("`n").Split("`n")) {
-	$fields = $line.Split("`t")
-	for ($i = 1; $i -lt $fields.Count; $i++) {
-		$part = $fields[$i]
-		if ($part.StartsWith('#', [StringComparison]::Ordinal)) { throw "Reserved prefix in $part" }
-		$count = $counts[$part]
-		if ($count -gt 1 -and $part.Length * ($count - 1) -gt $count * 5 + 4) {
-			if (!$pool.ContainsKey($part)) {
-				$pool.Add($part, '#' + $pool.Count)
-				$output.Add("S`t$part")
-			}
-			$fields[$i] = $pool[$part]
-		}
+function Write-MetadataBatch {
+	$text = ($lines -join "`n") + "`n"
+	$text = $text.Replace(', ' + [object].Assembly.FullName, '@C').Replace(', ' + [psobject].Assembly.FullName, '@P')
+	# Intern repeated strings (type names, parameter lists, signatures) on
+	# first use. Ordinal keys keep names with distinct casing separate.
+	$counts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+	foreach ($part in $text.Split([char[]]"`t`n")) {
+		if ($part.Length -gt 6) { $counts[$part]++ }
 	}
-	if ($fields[-1] -eq '') { $fields[-1] = '#-' }
-	$output.Add($fields -join "`t")
+	foreach ($line in $text.TrimEnd("`n").Split("`n")) {
+		$fields = $line.Split("`t")
+		for ($i = 1; $i -lt $fields.Count; $i++) {
+			$part = $fields[$i]
+			if ($part.StartsWith('#', [StringComparison]::Ordinal)) { throw "Reserved prefix in $part" }
+			$count = $counts[$part]
+			if ($pool.ContainsKey($part) -or ($count -gt 1 -and $part.Length * ($count - 1) -gt $count * 5 + 4)) {
+				if (!$pool.ContainsKey($part)) {
+					$pool.Add($part, '#' + $pool.Count)
+					$output.Add("S`t$part")
+				}
+				$fields[$i] = $pool[$part]
+			}
+		}
+		if ($fields[-1] -eq '') { $fields[-1] = '#-' }
+		$output.Add($fields -join "`t")
+	}
+	$lines.Clear()
 }
+Write-MetadataBatch
+# Append leaf types after the existing root and interface tables so their
+# member ordinals remain stable. Calendar is already a root.
+foreach ($t in [Nullable], [Globalization.HebrewCalendar], [Globalization.HijriCalendar],
+	[Globalization.JapaneseCalendar], [Globalization.KoreanCalendar], [Globalization.TaiwanCalendar]) {
+	Add-TypeMetadata $t
+}
+Write-MetadataBatch
 $text = ($output -join "`n") + "`n"
 $path = Join-Path $PSScriptRoot 'src/members/reflection/types.tsv'
 [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))

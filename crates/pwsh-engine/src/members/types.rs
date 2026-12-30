@@ -76,22 +76,29 @@ pub(crate) fn comparer_type(mode: &str) -> &'static str {
     }
 }
 
-// CultureInfo uses lowercase languages, title-case script subtags, and
-// uppercase regions. Normalize before storage so equality and hashing agree.
-fn culture(name: &str) -> Value {
-    let mut canonical = name.to_ascii_lowercase();
-    let mut rest = canonical.as_mut_str();
-    while let Some(i) = rest.find('-') {
-        rest = &mut rest[i + 1..];
-        let len = rest.find('-').unwrap_or(rest.len());
-        let part = &mut rest[..len];
-        if part.len() == 4 && part.is_ascii() {
-            part[..1].make_ascii_uppercase();
+fn culture(
+    name: &str,
+    overrides: bool,
+    site: Option<(&str, usize)>,
+    span: Span,
+) -> Result<pwsh_runtime::CultureInfo, Error> {
+    calendar::culture_info(name, overrides).ok_or_else(|| {
+        let detail = format!(
+            "Culture is not supported. (Parameter 'name')\n{name} is an invalid culture identifier."
+        );
+        let (id, message) = if let Some((method, count)) = site {
+            (
+                "CultureNotFoundException",
+                invoke::call_error(method, count, &detail),
+            )
         } else {
-            part.make_ascii_uppercase();
-        }
-    }
-    Value::Culture(calendar::culture_info(&canonical, true))
+            let target = "System.Globalization.CultureInfo";
+            let message =
+                format!(r#"Cannot convert value "{name}" to type "{target}". Error: "{detail}""#);
+            ("InvalidCastConstructorException", message)
+        };
+        Error::Invocation { span, id, message }
+    })
 }
 
 pub(super) fn enumeration(name: &str) -> Option<(&'static str, &'static [&'static str])> {
@@ -388,7 +395,9 @@ pub(crate) fn cast(
         (ty @ ("datetime" | "timespan"), _) => {
             return Some(calendar::cast(frame, ty, value, span));
         }
-        ("cultureinfo" | "globalization.cultureinfo", Value::String(s)) => Some(culture(s)),
+        ("cultureinfo" | "globalization.cultureinfo", Value::String(s)) => {
+            return Some(culture(s, true, None, span).map(Value::Culture));
+        }
         ("text.rune", _) => rune(value).map(Value::Rune),
         (
             "reflection.bindingflags"
@@ -452,19 +461,18 @@ pub(crate) fn construct_with_capture(
         ("cultureinfo" | "globalization.cultureinfo", [Value::String(s)])
             if new || key.eq_ignore_ascii_case("GetCultureInfo") =>
         {
-            if new {
-                Ok(culture(s))
+            let method = if new { ".ctor" } else { "GetCultureInfo" };
+            let c = culture(s, new, Some((method, 1)), span)?;
+            Ok(Value::Culture(if new {
+                c
             } else {
-                let Value::Culture(c) = culture(s) else {
-                    unreachable!()
-                };
-                Ok(Value::Culture(frame.cached_culture(&c)))
-            }
+                frame.cached_culture(&c)
+            }))
         }
         (
             "cultureinfo" | "globalization.cultureinfo",
             [Value::String(s), Value::Boolean(overrides)],
-        ) if new => Ok(Value::Culture(calendar::culture_info(s, *overrides))),
+        ) if new => culture(s, *overrides, Some((".ctor", 2)), span).map(Value::Culture),
         (ty @ ("datetime" | "timeonly" | "dateonly" | "timespan"), _) => {
             calendar::construct(ty, key, args).ok_or_else(|| {
                 if new && ty == "datetime" {

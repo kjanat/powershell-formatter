@@ -87,3 +87,59 @@ fn decimal_display_preserves_scale_and_all_coefficient_words() {
     );
     assert_eq!(Decimal::new([0; 3], true, 1).unwrap().to_string(), "0.0");
 }
+
+#[test]
+fn covariant_reflection_arrays_retain_their_original_write_constraint() {
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let methods = frame
+        .typed_array("Reflection.MethodInfo", vec![1], vec![Value::Null])
+        .unwrap();
+    let holder = frame
+        .typed_array(
+            "Reflection.MemberInfo[]",
+            vec![1],
+            vec![Value::Object(methods)],
+        )
+        .unwrap();
+    let Object::Array(array) = frame.inspect(methods).unwrap() else {
+        panic!()
+    };
+    assert!(array.assignable_to("Reflection.MemberInfo[]"));
+    assert!(array.assignable_to("Reflection.MethodBase[]"));
+    assert!(!array.assignable_to("Reflection.PropertyInfo[]"));
+    assert!(!array.assignable_to("Reflection.MemberInfo[,]"));
+    assert_eq!(
+        frame.replace(methods, 0, Value::Type("System.Int32".into())),
+        Err(Error::InvalidElementType)
+    );
+    let types = frame
+        .typed_array(
+            "Reflection.TypeInfo",
+            vec![1],
+            vec![Value::Type("System.Int32".into())],
+        )
+        .unwrap();
+    let Object::Array(array) = frame.inspect(types).unwrap() else {
+        panic!()
+    };
+    assert!(array.assignable_to("Type[]"));
+    assert!(array.assignable_to("Reflection.MemberInfo[]"));
+    frame.replace(holder, 0, Value::Object(types)).unwrap();
+    let members = frame
+        .typed_array("Reflection.MemberInfo", vec![0], vec![])
+        .unwrap();
+    assert_eq!(
+        frame.typed_array(
+            "Reflection.MethodInfo[]",
+            vec![1],
+            vec![Value::Object(members)]
+        ),
+        Err(Error::InvalidElementType)
+    );
+    let Object::Array(array) = frame.inspect(holder).unwrap() else {
+        panic!()
+    };
+    assert!(array.assignable_to("Object[][]"));
+    assert!(!array.assignable_to("Reflection.MethodInfo[][]"));
+}

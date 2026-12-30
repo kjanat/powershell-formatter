@@ -13,11 +13,29 @@ impl Call<'_> {
             "NormalizationForm" => ("normalizationForm", "System.Text.NormalizationForm"),
             _ => return Err(self.no_overload()),
         };
+        // Already-typed arguments and property bags bypass PowerShell's
+        // enum conversion. The CLR method still validates the underlying value.
+        let check_domain = |raw| {
+            if types::enum_name(ty, raw).is_some() {
+                return Ok(raw);
+            }
+            let message = match ty {
+                "StringComparison" => {
+                    "The string comparison type passed in is currently not supported."
+                }
+                "StringSplitOptions" => "Value of flags is invalid.",
+                _ => "Invalid or unsupported normalization form.",
+            };
+            Err((self.exception)(
+                "ArgumentException",
+                format!("{message} (Parameter '{param}')"),
+            ))
+        };
         let v = &self.args[i];
         if let Value::Enum(kind, n) = v
             && *kind == ty
         {
-            return Ok(*n);
+            return check_domain(*n);
         }
         let (_, names) = types::enumeration(ty).ok_or_else(|| self.no_overload())?;
         let labels = || {
@@ -168,20 +186,7 @@ impl Call<'_> {
                         fail(format!(r#"Cannot create object of type "{full}". Cannot convert value "{text}" to type "System.Int32". Error: "The input string '{text}' was not in a correct format.""#))
                     })?;
                 }
-                if types::enum_name(ty, raw).is_none() {
-                    let message = match ty {
-                        "StringComparison" => {
-                            "The string comparison type passed in is currently not supported."
-                        }
-                        "StringSplitOptions" => "Value of flags is invalid.",
-                        _ => "Invalid or unsupported normalization form.",
-                    };
-                    return Err((self.exception)(
-                        "ArgumentException",
-                        format!("{message} (Parameter '{param}')"),
-                    ));
-                }
-                Ok(raw)
+                check_domain(raw)
             }
             _ => convert(v),
         }

@@ -195,8 +195,7 @@ fn parse_string(
                     format!("String '{original}' was not recognized as a valid DateTime.")
                 })
             };
-            let iso = text.as_bytes().get(4) == Some(&b'-')
-                && matches!(text.as_bytes().get(10), Some(b'T' | b't'));
+            let iso = iso_separator(text).is_some();
             let (wall_time, offset) = split_zone(text, iso).ok_or_else(invalid_date)?;
             let ticks = date_ticks(frame, wall_time, culture, iso).ok_or_else(invalid_date)?;
             let local = match offset {
@@ -346,6 +345,26 @@ fn split_zone(text: &str, iso: bool) -> Option<(&str, Option<i64>)> {
     Some((prefix, Some(sign * (h * 3600 + m * 60))))
 }
 
+// DateTime.Parse accepts whitespace on both sides of the ISO separator.
+// Recognize the numeric date before treating a T in a word as a separator.
+fn iso_separator(text: &str) -> Option<(&str, &str)> {
+    let (date, time) = text.split_once(['T', 't'])?;
+    let date = date.trim_end();
+    let mut fields = date.split('-');
+    let (year, month, day) = (fields.next()?, fields.next()?, fields.next()?);
+    if fields.next().is_some()
+        || year.len() != 4
+        || !(1..=2).contains(&month.len())
+        || !(1..=2).contains(&day.len())
+        || ![year, month, day]
+            .iter()
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((date, time.trim_start()))
+}
+
 // Round the input to 100 ns ticks before applying the zone. ISO
 // date-times use Gregorian dates regardless of the supplied provider.
 fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Option<i64> {
@@ -431,7 +450,11 @@ fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Op
     } else if !iso && first.contains(':') {
         ("", 0, "", text, None)
     } else {
-        let (date, time) = text.split_once(['T', 't', ' ']).unwrap_or((text, ""));
+        let (date, time) = if iso {
+            iso_separator(text)?
+        } else {
+            text.split_once(['T', 't', ' ']).unwrap_or((text, ""))
+        };
         let mut fields = date
             .trim_end_matches('.')
             .split(['-', '/', '.'])
@@ -485,7 +508,21 @@ fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Op
     }
     if !time.is_empty() {
         let (clock, ampm) = time.split_once(char::is_whitespace).unwrap_or((time, ""));
-        let (clock, sub) = clock.split_once('.').unwrap_or((clock, ""));
+        let fraction_at = if iso {
+            clock.find(['.', ','])
+        } else {
+            clock.find('.')
+        };
+        let (clock, sub) = fraction_at.map_or((clock, ""), |i| (&clock[..i], &clock[i + 1..]));
+        if iso
+            && (!ampm.is_empty()
+                || clock
+                    .split(':')
+                    .any(|p| p.len() != 2 || !p.bytes().all(|b| b.is_ascii_digit()))
+                || fraction_at.is_some() && (clock.len() != 8 || sub.is_empty()))
+        {
+            return None;
+        }
         if !sub.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }

@@ -380,3 +380,179 @@ fn type_casts_preserve_clr_diagnostics_and_array_storage_compatibility() {
         ]
     );
 }
+
+#[test]
+fn generic_construction_checks_arguments_and_definition_constraints() {
+    assert_eq!(
+        events(
+            r#"
+        $d = [Nullable[int]].GetGenericTypeDefinition()
+        $d.MakeGenericType([int]).Equals([Nullable[int]])
+        $d.MakeGenericType([double]).GetNullableUnderlyingType().Name
+        $d.MakeGenericType([string])
+        $d.MakeGenericType([Nullable[int]])
+        $d.MakeGenericType([void])
+        $d.MakeGenericType([int].MakePointerType())
+        $d.MakeGenericType([int].MakeByRefType())
+        $d.MakeGenericType([int].MakeFunctionPointerType([type[]]@()))
+        $d.MakeGenericType([type[]]@([int],[int]))
+        $d.MakeGenericType($null)
+        $d.MakeGenericType('unknown')
+        $d=[int].GetInterface('System.Numerics.IAdditionOperators`3').GetGenericTypeDefinition()
+        $d.MakeGenericType([int],[int],[int]).Name
+        $d.MakeGenericType([int],[string],[int])
+        "#
+        ),
+        [
+            boolean(true),
+            text("Double"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentException"),
+            Err("ArgumentNullException"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            text("IAdditionOperators`3"),
+            Err("ArgumentException"),
+        ]
+    );
+}
+
+#[test]
+fn generic_assignability_respects_variance_and_value_type_invariance() {
+    assert_eq!(
+        events(
+            r#"
+        $d = [string].GetInterface('System.Collections.Generic.IEnumerable`1').GetGenericTypeDefinition()
+        $d.MakeGenericType([object]).IsAssignableFrom([string[]])
+        $d.MakeGenericType([object]).IsAssignableFrom([int[]])
+        $d.MakeGenericType([string]).IsAssignableFrom([string[]])
+        $d.MakeGenericType([object]).IsAssignableFrom([Collections.Generic.List[uri]])
+        [Collections.Generic.IList[object]].IsAssignableFrom([Collections.Generic.List[string]])
+        [Collections.Generic.IEnumerable[object]].IsAssignableFrom([Collections.Generic.IEnumerable[string]])
+        [IComparable[string]].IsAssignableFrom([IComparable[object]])
+        [IComparable[object]].IsAssignableFrom([IComparable[string]])
+        [IComparable[int]].IsAssignableFrom([IComparable[object]])
+        "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(false)
+        ]
+    );
+    let mut source = String::from(
+        "$d = [Collections.Generic.IEnumerable[string]].GetGenericTypeDefinition(); $a=[string]; $b=[object];",
+    );
+    for _ in 0..96 {
+        source.push_str("$a=$d.MakeGenericType($a);$b=$d.MakeGenericType($b);");
+    }
+    source.push_str("$b.IsAssignableFrom($a);$a.IsAssignableFrom($b)");
+    assert_eq!(events(&source), [boolean(true), boolean(false)]);
+}
+
+#[test]
+fn module_scoped_tokens_and_compound_names_use_the_original_type() {
+    assert_eq!(
+        events(
+            r#"
+        $converter = [System.Runtime.Serialization.FormatterConverter]
+        $converter.GetMemberWithSameMetadataDefinitionAs([uri].GetMethod('CheckSchemeName'))
+        $converter.GetMemberWithSameMetadataDefinitionAs([uri].GetMethod('GetType')).Name
+        [Collections.Generic.List[int]].GetMemberWithSameMetadataDefinitionAs([Collections.Generic.List[string]].GetMethod('Add')).Name
+        [int[]].GetMemberWithSameMetadataDefinitionAs([string[]].GetMethod('Get')).Name
+        [int[]].GetMemberWithSameMetadataDefinitionAs([uri[]].GetMethod('Get'))
+        [ref].MakePointerType().Module.Name
+        [uri].MakeByRefType().Module.Name
+        [ref].MakeArrayType(2).Module.Name
+        $t = [string].GetInterface('System.Collections.Generic.IEnumerable`1')
+        $t.MakeArrayType().Name
+        $t.MakePointerType().Name
+        $t.MakeArrayType(2).MakeByRefType().Name
+        [int[]].FindMembers(8,20,[type]::FilterAttribute,16).Length
+        [int[]].FindMembers(8,22,[type]::FilterAttribute,6).Length
+        [int[]].FindMembers(1,22,[type]::FilterAttribute,16).Length
+        [int[]].FindMembers(1,22,[type]::FilterAttribute,6).Length
+        "#
+        ),
+        [
+            Err("ArgumentException"),
+            text("GetType"),
+            text("Add"),
+            text("Get"),
+            Err("ArgumentException"),
+            text("System.Management.Automation.dll"),
+            text("System.Private.Uri.dll"),
+            text("System.Management.Automation.dll"),
+            text("IEnumerable`1[]"),
+            text("IEnumerable`1*"),
+            text("IEnumerable`1[,]&"),
+            number(0),
+            number(3),
+            number(0),
+            number(1)
+        ]
+    );
+}
+
+#[test]
+fn optional_calendars_expose_their_concrete_metadata() {
+    assert_eq!(
+        events(
+            r#"
+        [cultureinfo]::new('he-IL').OptionalCalendars[1].GetType().BaseType.Name
+        [cultureinfo]::new('he-IL').OptionalCalendars[2].GetType().GetMethods().Length
+        [cultureinfo]::new('ja-JP').OptionalCalendars[1].GetType().GetMethods().Length
+        [cultureinfo]::new('ko-KR').OptionalCalendars[1].GetType().BaseType.Name
+        [cultureinfo]::new('zh-TW').OptionalCalendars[1].GetType().BaseType.Name
+        "#
+        ),
+        [
+            text("Calendar"),
+            number(50),
+            number(48),
+            text("Calendar"),
+            text("Calendar")
+        ]
+    );
+}
+
+#[test]
+fn vector_interfaces_and_closed_value_types_follow_clr_assignability() {
+    assert_eq!(
+        events(
+            r#"
+        $t = [Collections.Generic.IEnumerable[uint]]
+        $t.IsAssignableFrom([int[]])
+        $t.IsAssignableFrom([int[,]])
+        $t.IsAssignableFrom([Collections.Generic.IEnumerable[int]])
+        $t.IsAssignableFrom([Collections.Generic.List[int]])
+        [Collections.Generic.IList[uint]].IsAssignableFrom([int[]])
+        [Collections.Generic.IReadOnlyList[uint]].IsAssignableFrom([int[]])
+        [ValueType].IsAssignableFrom([Nullable[double]])
+        [Nullable[double]].BaseType.Name
+        [Nullable[double]].MakePointerType().BaseType
+        "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            text("ValueType"),
+            Ok(Value::Null)
+        ]
+    );
+}

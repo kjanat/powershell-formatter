@@ -435,3 +435,209 @@ fn deconstruct_reports_ref_type_and_underlying_conversion_error() {
             .contains("String 'bad' was not recognized as a valid TimeOnly.")
     );
 }
+
+#[test]
+fn date_and_time_only_expose_their_own_properties() {
+    assert_eq!(
+        outputs(
+            r#"
+        $d=[dateonly]::new(2024,1,2)
+        $d.Year; $d.Month; $d.Day; $d.DayNumber; $d.DayOfWeek.ToString()
+        $d.Ticks; $d.Kind; $d.Hour; $d.TimeOfDay
+        $t=[timeonly]::new(12,34,56)
+        $t.Hour; $t.Minute; $t.Second; $t.Ticks
+        $t.Year; $t.Date; $t.Kind
+    "#
+        ),
+        vec![
+            Value::Int32(2024),
+            Value::Int32(1),
+            Value::Int32(2),
+            Value::Int32(738886),
+            text("Tuesday"),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Int32(12),
+            Value::Int32(34),
+            Value::Int32(56),
+            Value::Int64(452960000000),
+            Value::Null,
+            Value::Null,
+            Value::Null
+        ]
+    );
+}
+
+#[test]
+fn explicit_calendar_controls_constructor_years_and_months() {
+    assert_eq!(
+        events(
+            TimeZone::default(),
+            r#"
+        $h=([cultureinfo]'he-IL').OptionalCalendars[1]
+        [datetime]::new(5784,1,1,$h).ToString('yyyy-MM-dd')
+        [datetime]::new(5784,13,1,$h).ToString('yyyy-MM-dd')
+        [datetime]::new(5343,4,7,$h).ToString('yyyy-MM-dd')
+        [datetime]::new(5343,4,6,$h)
+        [datetime]::new(5783,13,1,$h)
+        [datetime]::new(5784,1,1,12,34,56,$h).ToString('O')
+        [datetime]::new(1445,1,1,([cultureinfo]'ar-SA').OptionalCalendars[2]).ToString('yyyy-MM-dd')
+        [datetime]::new(1445,1,1,([cultureinfo]'ar-SA').Calendar).ToString('yyyy-MM-dd')
+        [datetime]::new(2024,1,1,([cultureinfo]'fa-IR').OptionalCalendars[1]).Year
+        [datetime]::new(4357,1,1,([cultureinfo]'ko-KR').OptionalCalendars[1]).Year
+        [datetime]::new(6,1,1,([cultureinfo]'ja-JP').OptionalCalendars[1]).Year
+        [datetime]::new(113,1,1,([cultureinfo]'zh-TW').OptionalCalendars[1]).Year
+    "#
+        ),
+        vec![
+            Ok(text("2023-09-16")),
+            Ok(text("2024-09-04")),
+            Ok(text("1583-01-01")),
+            Err("ArgumentOutOfRangeException"),
+            Err("ArgumentOutOfRangeException"),
+            Ok(text("2023-09-16T12:34:56.0000000")),
+            Ok(text("2023-07-18")),
+            Ok(text("2023-07-19")),
+            Ok(Value::Int32(2024)),
+            Ok(Value::Int32(2024)),
+            Ok(Value::Int32(2024)),
+            Ok(Value::Int32(2024))
+        ]
+    );
+}
+
+#[test]
+fn fractional_durations_iso_separators_and_invalid_kinds() {
+    assert_eq!(
+        events(
+            TimeZone::default(),
+            r#"
+        ([timespan]'0:0:.5').Ticks
+        ([timespan]'0:0:0.5').Ticks
+        ([timespan]'0:0:0.00000005').Ticks
+        ([timespan]'0:0:.012345678').Ticks
+        ([timespan]'0:0:.000123456789').Ticks
+        ([timespan]'0:0:.0268435455').Ticks
+        [timespan]'0:0:.0268435456'
+        [timespan]'0:0:.12345678'
+        [timespan]'0:0:+1'
+        [timespan]'0:0:1.'
+        [timespan]'0:0:'
+        '2024-01-02 T03:04:05'.ToDateTime($null).ToString('O')
+        '2024-01-02T03:04:05'.ToDateTime($null).ToString('O')
+        '2024-01-02  t  03:04:05Z'.ToDateTime([cultureinfo]'fa-IR').ToString('O')
+        '2024-01-02 T03:04:05+02:00'.ToDateTime($null).ToString('O')
+        '2024-01-02 T'.ToDateTime($null)
+        '2024-01-02 T 3:04:05'.ToDateTime($null)
+        '2024-01-02 T 03:4:05'.ToDateTime($null)
+        '2024-01-02 T 03:04:5'.ToDateTime($null)
+        '2024-01-02 T 03:04:05,5'.ToDateTime($null).Millisecond
+        '2024-01-02 T 03:04'.ToDateTime($null).Minute
+        [datetime]::new(0,'lo').Kind.ToString()
+        [datetime]::new(0,'un').Kind.ToString()
+        [datetime]::new(0,'u')
+        [datetime]::new(0,1.5)
+        [datetime]::new(0,3)
+        [datetime]::new(0,'wrong')
+        [datetime]::new(-1,1)
+        [datetime]::new(0,1.0).Kind.ToString()
+    "#
+        ),
+        vec![
+            Ok(Value::Int64(5_000_000)),
+            Ok(Value::Int64(5_000_000)),
+            Ok(Value::Int64(1)),
+            Ok(Value::Int64(123457)),
+            Ok(Value::Int64(1235)),
+            Ok(Value::Int64(268435)),
+            Err("InvalidCastParseTargetInvocationWithFormatProvider"),
+            Err("InvalidCastParseTargetInvocationWithFormatProvider"),
+            Err("InvalidCastParseTargetInvocationWithFormatProvider"),
+            Err("InvalidCastParseTargetInvocationWithFormatProvider"),
+            Err("InvalidCastParseTargetInvocationWithFormatProvider"),
+            Ok(text("2024-01-02T03:04:05.0000000")),
+            Ok(text("2024-01-02T03:04:05.0000000")),
+            Ok(text("2024-01-02T03:04:05.0000000+00:00")),
+            Ok(text("2024-01-02T01:04:05.0000000+00:00")),
+            Err("FormatException"),
+            Err("FormatException"),
+            Err("FormatException"),
+            Err("FormatException"),
+            Ok(Value::Int32(500)),
+            Ok(Value::Int32(4)),
+            Ok(text("Local")),
+            Ok(text("Unspecified")),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("ArgumentOutOfRangeException"),
+            Ok(text("Utc"))
+        ]
+    );
+}
+
+#[test]
+fn culture_construction_validates_and_normalizes_custom_tags() {
+    assert_eq!(
+        events(
+            TimeZone::default(),
+            r#"
+        $c=[cultureinfo]::new('en-Latn-ZZ',$false)
+        $c.IsNeutralCulture; $c.CultureTypes.ToString(); $c.DisplayName; $c.Parent.Name
+        [cultureinfo]::new('en-Latn').IsNeutralCulture
+        [cultureinfo]::new('zh-Hant-001').DisplayName
+        [cultureinfo]::new('en_US').Parent.Name
+        [cultureinfo]::new('en_US').DisplayName
+        [cultureinfo]::new('en_US').EnglishName
+        $a=[cultureinfo]::new('XX-latn-us',$false)
+        $b=[cultureinfo]::new('xx-Latn-US')
+        $a.Name; $a.UseUserOverride; $a.Equals($b); $a.GetHashCode().Equals($b.GetHashCode())
+        [cultureinfo]'bogus invalid!'
+        [cultureinfo]::new('bogus invalid!')
+        [cultureinfo]::new('bogus invalid!',$false)
+        [cultureinfo]::GetCultureInfo('bogus invalid!')
+        [cultureinfo]::new('en--US')
+    "#
+        ),
+        vec![
+            Ok(Value::Boolean(false)),
+            Ok(text("SpecificCultures, UserCustomCulture")),
+            Ok(text("English (Latin, Unknown Region)")),
+            Ok(text("en-Latn")),
+            Ok(Value::Boolean(true)),
+            Ok(text("Chinese (Traditional, world)")),
+            Ok(text("en")),
+            Ok(text("English (United States)")),
+            Ok(text("English (Sort Order=US)")),
+            Ok(text("xx-Latn-US")),
+            Ok(Value::Boolean(false)),
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(true)),
+            Err("InvalidCastConstructorException"),
+            Err("CultureNotFoundException"),
+            Err("CultureNotFoundException"),
+            Err("CultureNotFoundException"),
+            Err("CultureNotFoundException")
+        ]
+    );
+}
+
+#[test]
+fn cloned_culture_shares_only_the_comparison_service() {
+    assert_eq!(
+        outputs(
+            r#"
+        $c=[cultureinfo]'en-US'
+        $a=[Runtime.Serialization.StreamingContext]::new(1,$c.CompareInfo)
+        $b=[Runtime.Serialization.StreamingContext]::new(1,$c.NumberFormat)
+        $copy=$c.Clone()
+        $a.Equals([Runtime.Serialization.StreamingContext]::new(1,$copy.CompareInfo))
+        $b.Equals([Runtime.Serialization.StreamingContext]::new(1,$copy.NumberFormat))
+    "#
+        ),
+        vec![Value::Boolean(true), Value::Boolean(false)]
+    );
+}

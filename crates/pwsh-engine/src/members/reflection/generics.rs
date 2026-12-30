@@ -1,0 +1,310 @@
+//! Closed generic types use the CLR's assembly-qualified argument syntax.
+//! Catalogue constraints and variance flags belong to the generic definition.
+use super::*;
+
+const COVARIANT: i32 = 1;
+const CONTRAVARIANT: i32 = 2;
+const REFERENCE: i32 = 4;
+const NON_NULLABLE_VALUE: i32 = 8;
+const DEFAULT_CONSTRUCTOR: i32 = 16;
+const ALLOW_BY_REF_LIKE: i32 = 32;
+
+// Split at commas outside nested argument lists and array ranks.
+fn arguments(text: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    text.split(move |c| match c {
+        '[' => {
+            depth += 1;
+            false
+        }
+        ']' => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        ',' => depth == 0,
+        _ => false,
+    })
+    .map(str::trim)
+}
+
+pub(super) fn type_arguments(name: &str) -> Vec<&str> {
+    let Some((_, body)) = name.strip_suffix(']').and_then(|n| n.split_once('[')) else {
+        return Vec::new();
+    };
+    if element(name).is_some() {
+        return Vec::new();
+    }
+    arguments(body)
+        .filter_map(|arg| {
+            let text = arg.strip_prefix('[')?.strip_suffix(']')?;
+            text.strip_suffix("@C")
+                .or_else(|| text.strip_suffix("@P"))
+                .or_else(|| arguments(text).next())
+        })
+        .collect()
+}
+
+fn constructed(definition: &str, args: &[impl AsRef<str>]) -> String {
+    let entries = args
+        .iter()
+        .map(|arg| {
+            let n = arg.as_ref();
+            format!("[{n}, {}]", assembly(n))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    encode(&format!("{definition}[{entries}]")).into_owned()
+}
+
+fn value_type(name: &str) -> bool {
+    const_flag(name, "ISVALUETYPE") == Some(true)
+        || parameter(name).is_some_and(|p| p.parameter.flags & NON_NULLABLE_VALUE != 0)
+}
+
+fn satisfies(param: &catalog::GenericParameter, arg: &str, definition: &str, result: &str) -> bool {
+    let flags = param.flags;
+    if flags & ALLOW_BY_REF_LIKE == 0 && const_flag(arg, "ISBYREFLIKE") == Some(true) {
+        return false;
+    }
+    let value = value_type(arg);
+    if flags & REFERENCE != 0 && value
+        || flags & NON_NULLABLE_VALUE != 0 && (!value || generic(arg) == "System.Nullable`1")
+    {
+        return false;
+    }
+    if flags & DEFAULT_CONSTRUCTOR != 0
+        && !value
+        && !parameter(arg).is_some_and(|p| p.parameter.flags & DEFAULT_CONSTRUCTOR != 0)
+        && !member_table(arg).is_some_and(|t| {
+            t.members()
+                .any(|m| m.name == ".ctor" && m.mask & 16 != 0 && m.parameters.is_empty())
+        })
+    {
+        return false;
+    }
+    parts(param.constraints).all(|constraint| {
+        // A self-referential interface (e.g. INumber<TSelf>) constrains
+        // the argument to implement the precise constructed interface.
+        if constraint == "System.ValueType" && value {
+            return true;
+        }
+        if let Some(p) = parameter(arg)
+            && parts(p.parameter.constraints).any(|s| s == constraint)
+        {
+            return true;
+        }
+        let target = if constraint == definition {
+            result
+        } else {
+            constraint
+        };
+        assignable(arg, target)
+    })
+}
+
+const ARITY: &str = "The number of generic arguments provided doesn't equal the arity of the generic type definition. (Parameter 'typeArguments')";
+
+pub(super) fn invoke(
+    frame: &Frame<'_>,
+    call: &Call<'_>,
+    definition: Option<&Type>,
+) -> Result<Value, Error> {
+    let args = call.args;
+    if args == [Value::Null] {
+        return Err(call.null("typeArguments"));
+    }
+    let elements = match args {
+        [Value::Object(h)] if let Ok(Object::Array(a)) = frame.inspect(*h) => Some(&a[..]),
+        _ => None,
+    };
+    // A scalar enum or Char can bind to the Type[] length constructor.
+    // Its elements are all null, so only the length is needed here.
+    let null_count = match args {
+        [v @ (Value::TypeCode(_) | Value::Enum(..) | Value::Char(_))] => number(v),
+        [Value::Metadata(m)]
+            if catalog::lookup(&m.type_name).is_some_and(|t| t.underlying.is_some()) =>
+        {
+            Some(m.token)
+        }
+        _ => None,
+    };
+    let mut names = Vec::new();
+    if null_count.is_none() {
+        for value in elements.unwrap_or(args) {
+            if *value == Value::Null {
+                names.push(None);
+                continue;
+            }
+            let arg = type_arg(value).ok_or_else(|| {
+                let (v, target) = if elements.is_some() {
+                    (&args[0], "System.Type[]")
+                } else {
+                    (value, "System.Type")
+                };
+                call.conversion(frame, v, "typeArguments", target)
+            })?;
+            names.push(Some(arg));
+        }
+    }
+    let Some(def) = definition.filter(|t| t.name == t.definition) else {
+        return Err(call.error("InvalidOperationException",format!("{} is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.", call.name)));
+    };
+    let count = null_count.map_or(names.len(), |n| n as usize);
+    if count != def.parameters.len() {
+        return Err(call.error("ArgumentException", ARITY));
+    }
+    if null_count.is_some() || names.iter().any(Option::is_none) {
+        return Err(call.error("ArgumentNullException", "Value cannot be null."));
+    }
+    let names = names.into_iter().flatten().collect::<Vec<_>>();
+    let name = make(def, &names).map_err(|detail| call.error("ArgumentException", detail))?;
+    Ok(ty(&name))
+}
+
+pub(super) fn make(def: &Type, args: &[String]) -> Result<String, String> {
+    if args.len() != def.parameters.len() {
+        return Err(ARITY.into());
+    }
+    for arg in args {
+        if arg == "System.Void" || arg.ends_with(['*', '&', ')']) {
+            return Err(format!(
+                "The type '{}' may not be used as a type argument.",
+                display_type(&expand_type(arg))
+            ));
+        }
+    }
+    let result = constructed(def.name, args);
+    for (index, (arg, param)) in args.iter().zip(&def.parameters).enumerate() {
+        if !satisfies(param, arg, def.name, &result) {
+            let names = parts(def.arguments).collect::<Vec<_>>().join(",");
+            return Err(format!(
+                "GenericArguments[{index}], '{}', on '{}[{names}]' violates the constraint of type '{}'.",
+                display_type(&expand_type(arg)),
+                def.name,
+                param.name
+            ));
+        }
+    }
+    Ok(result)
+}
+
+// Resolve script forms such as Nullable[int] against the same catalogue
+// and constraints as MakeGenericType. Use an explicit stack for nesting.
+pub(super) fn literal(name: &str) -> Option<Value> {
+    enum Step<'a> {
+        Resolve(&'a str),
+        Construct(&'static Type, &'a str),
+    }
+    let mut work = vec![Step::Resolve(name)];
+    let mut results = Vec::new();
+    while let Some(step) = work.pop() {
+        match step {
+            Step::Resolve(text) => {
+                let mut root = text;
+                while let Some((inner, _)) = pwsh_runtime::split_array_type(root) {
+                    root = inner;
+                }
+                let Some((prefix, body)) = root.strip_suffix(']').and_then(|s| s.split_once('['))
+                else {
+                    if text == name || text.contains('[') && text == root {
+                        return None;
+                    }
+                    let value = types::literal(text, Span::default()).ok()?;
+                    results.push(type_arg(&value)?);
+                    continue;
+                };
+                let params: Vec<_> = arguments(body).collect();
+                let def = catalog::find(&format!("{}`{}", prefix.trim(), params.len()))?;
+                if def.parameters.len() != params.len() {
+                    return None;
+                }
+                work.push(Step::Construct(def, &text[root.len()..]));
+                work.extend(params.into_iter().rev().map(Step::Resolve));
+            }
+            Step::Construct(def, suffix) => {
+                let start = results.len().checked_sub(def.parameters.len())?;
+                let mut result = make(def, &results[start..]).ok()?;
+                result.push_str(suffix);
+                results.truncate(start);
+                results.push(result);
+            }
+        }
+    }
+    Some(ty(&results.pop()?))
+}
+
+// Generic definitions list inherited interfaces in terms of T, TSelf,
+// etc. Substitute actual arguments when no closed catalogue entry exists.
+pub(super) fn interfaces(name: &str) -> Option<String> {
+    let def = catalog::lookup(generic(name))?;
+    let args = type_arguments(name);
+    if args.is_empty() || args.len() != def.parameters.len() {
+        return None;
+    }
+    let interfaces = parts(def.interfaces)
+        .map(|template| {
+            let Some((interface, body)) =
+                template.strip_suffix(']').and_then(|s| s.split_once('['))
+            else {
+                return template.to_owned();
+            };
+            let values = arguments(body)
+                .map(|n| {
+                    def.parameters
+                        .iter()
+                        .position(|p| p.name == n)
+                        .map_or(n, |i| args[i])
+                })
+                .collect::<Vec<_>>();
+            constructed(interface, &values)
+        })
+        .collect::<Vec<_>>();
+    Some(interfaces.join("|"))
+}
+
+// Each candidate interface contributes a conjunction of argument checks.
+// Defer those checks to the caller so even types built by repeated calls
+// to MakeGenericType consume no native stack per level of nesting.
+pub(super) type Checks = Vec<(String, String)>;
+pub(super) fn variant(actual: &str, target: &str, vector: bool, choices: &mut Vec<Checks>) -> bool {
+    if actual == target {
+        return true;
+    }
+    let name = generic(actual);
+    if name == actual || name != generic(target) {
+        return false;
+    }
+    let Some(def) = catalog::lookup(name) else {
+        return false;
+    };
+    let a = type_arguments(actual);
+    let b = type_arguments(target);
+    if a.is_empty() || a.len() != def.parameters.len() || b.len() != a.len() {
+        return false;
+    }
+    let mut checks = Checks::new();
+    for ((a, b), param) in a.into_iter().zip(b).zip(&def.parameters) {
+        // SZ arrays expose their signed/unsigned storage compatibility
+        // through their generic interfaces. Generic values stay invariant.
+        if a == b || vector && same_array_storage(a, b) {
+            continue;
+        }
+        if value_type(a) || value_type(b) {
+            return false;
+        }
+        let pair = match param.flags & (COVARIANT | CONTRAVARIANT) {
+            COVARIANT => (a, b),
+            CONTRAVARIANT => (b, a),
+            // CLR SZ arrays additionally support reference covariance
+            // through IList<T> and ICollection<T>. Ordinary lists do not.
+            _ if vector => (a, b),
+            _ => return false,
+        };
+        checks.push((pair.0.to_owned(), pair.1.to_owned()));
+    }
+    if checks.is_empty() {
+        return true;
+    }
+    choices.push(checks);
+    false
+}

@@ -81,7 +81,34 @@ pub(super) fn range(a: i32, b: i32) -> impl Iterator<Item = i32> {
     (0..=a.abs_diff(b)).map(move |i| (i64::from(a) + step * i64::from(i)) as i32)
 }
 
-fn binary(frame: &mut Frame<'_>, op: &str, l: Value, r: Value, span: Span) -> Result<Value, Error> {
+fn binary(
+    scopes: &[Scope<'_>],
+    frame: &mut Frame<'_>,
+    op: &str,
+    l: Value,
+    r: Value,
+    span: Span,
+) -> Result<Value, Error> {
+    if op == "+" && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
+        if matches!(r, Value::Object(_)) {
+            refresh_separator(scopes, frame, span)?;
+        }
+        let left = data::bind_string(frame, &l, span).ok_or(Error::Unsupported(span))?;
+        let right = data::bind_string(frame, &r, span).ok_or(Error::Unsupported(span))?;
+        if let (ClrString::Text(a), ClrString::Text(b)) = (&left, &right) {
+            return Ok(Value::String(format!("{a}{b}").into()));
+        }
+        // Unpaired surrogates can form a valid scalar across the join.
+        let mut units = Vec::new();
+        for part in [left, right] {
+            match part {
+                ClrString::Null => {}
+                ClrString::Text(s) => units.extend(s.encode_utf16()),
+                ClrString::Utf16(s) => units.extend_from_slice(&s),
+            }
+        }
+        return Ok(Value::from_utf16(&units));
+    }
     let (Value::Int32(a), Value::Int32(b)) = (l, r) else {
         return Err(Error::Unsupported(span));
     };
@@ -367,6 +394,7 @@ pub(super) fn eval(
                 data::index(frame, &target, keys, span)?
             }
             Node::BinaryExpression { operator, .. } => binary(
+                scopes,
                 frame,
                 operator.extent.text(ast.source()),
                 args.next().unwrap(),

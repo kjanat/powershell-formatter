@@ -1,6 +1,8 @@
 # Development only. Run with PowerShell 7.7.1 and DOTNET_ICU_VERSION_OVERRIDE=72.
 # Native formatting reads the generated data without starting a CLR or loading ICU.
 $ErrorActionPreference = 'Stop'
+# DisplayName is localized according to the host's UI language.
+[cultureinfo]::CurrentUICulture = [cultureinfo]::GetCultureInfo('en-US')
 if ($PSVersionTable.PSVersion.ToString() -ne '7.7.1') { throw 'Expected PowerShell 7.7.1' }
 $cultures = [cultureinfo]::GetCultures([Globalization.CultureTypes]::AllCultures)
 $modules = [Diagnostics.Process]::GetCurrentProcess().Modules.ModuleName
@@ -39,20 +41,36 @@ function Add-Calendar($calendar) {
 	if (!$calendars.Add($kind)) { return }
 	$first = $calendar.GetYear($calendar.MinSupportedDateTime)
 	$last = $calendar.GetYear($calendar.MaxSupportedDateTime)
-	$start = $calendar.MinSupportedDateTime.Ticks / [TimeSpan]::TicksPerDay
+	# A constructor without an explicit era uses CurrentEra. The Japanese
+	# calendar's minimum is in an earlier era. Hebrew starts partway
+	# through its first supported year, so compute the full year origin.
+	$minDate = $calendar.MinSupportedDateTime
+	if ($calendar.Eras.Length -gt 1) {
+		$minDate = $calendar.ToDateTime($first, 1, 1, 0, 0, 0, 0)
+	}
+	$minimum = $minDate.Ticks / [TimeSpan]::TicksPerDay
+	$start = $minimum + 1 - $calendar.GetDayOfMonth($minDate)
+	for ($m = 1; $m -lt $calendar.GetMonth($minDate); $m++) {
+		$start -= $calendar.GetDaysInMonth($first, $m)
+	}
 	$layouts = [Text.StringBuilder]::new()
 	for ($year = $first; $year -le $last; $year++) {
-		$lengths = [int[]]::new(12)
-		$months = $calendar.GetMonthsInYear($year)
+		$months = if ($year -eq $last) { $calendar.GetMonth($calendar.MaxSupportedDateTime) } else { $calendar.GetMonthsInYear($year) }
+		$lengths = [int[]]::new([Math]::Max(12, $months))
 		for ($month = 1; $month -le $months; $month++) {
-			$lengths[$month - 1] = $calendar.GetDaysInMonth($year, $month)
+			$lengths[$month - 1] = if ($year -eq $last -and $month -eq $months) {
+				$calendar.GetDayOfMonth($calendar.MaxSupportedDateTime)
+			}
+			else {
+				$calendar.GetDaysInMonth($year, $month)
+			}
 		}
 		$index = Add-Profile Y $lengths
 		if ($index -gt 255) { throw 'Too many calendar layouts' }
 		[void]$layouts.Append($index.ToString('x2'))
 	}
 	$sequence = Add-Profile L @($layouts.ToString())
-	$rows.Add("K`t$kind`t$first`t$start`t$sequence")
+	$rows.Add("K`t$kind`t$first`t$start`t$sequence`t$minimum")
 }
 function Add-DateProfiles($d) {
 	Add-Calendar $d.Calendar
@@ -114,6 +132,12 @@ foreach ($name in $names) {
 	}
 	$rows.Add("C`t$name`t" + ($indices -join "`t"))
 }
+# DateTime constructors can take a nondefault calendar explicitly.
+foreach ($name in $names) {
+	foreach ($calendar in [cultureinfo]::GetCultureInfo($name).OptionalCalendars) {
+		Add-Calendar $calendar
+	}
+}
 $path = Join-Path $PSScriptRoot 'src/members/scalars/format/cultures.tsv'
 [IO.File]::WriteAllText($path, ($rows -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 
@@ -144,6 +168,13 @@ $path = Join-Path $PSScriptRoot 'src/members/calendar/cultures.tsv'
 # ICU also recognizes regions in custom culture names absent from GetCultures.
 # Use an unregistered language so the text in parentheses is just the region.
 $regions = [Collections.Generic.List[string]]::new()
+foreach ($number in 0..999) {
+	$code = $number.ToString('D3', [cultureinfo]::InvariantCulture)
+	$label = [cultureinfo]::GetCultureInfo("zz-$code").EnglishName
+	if ($label -match '^zz \((.*)\)$' -and $Matches[1] -cne $code) {
+		$regions.Add("$code`t$($Matches[1])")
+	}
+}
 foreach ($a in 65..90) {
 	foreach ($b in 65..90) {
 		$code = [string][char]$a + [char]$b
@@ -155,3 +186,23 @@ foreach ($a in 65..90) {
 }
 $path = Join-Path $PSScriptRoot 'src/members/calendar/regions.tsv'
 [IO.File]::WriteAllText($path, ($regions -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+# Localized script labels for custom regional cultures. Include ISO 15924
+# special codes and script codes implicit in common language names.
+$scripts = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+foreach ($code in 'Zzzz', 'Zyyy', 'Zinh', 'Jpan', 'Kore', 'Grek', 'Hebr', 'Thai', 'Hani', 'Armn', 'Geor', 'Ethi', 'Tibt', 'Hang') {
+	[void]$scripts.Add($code)
+}
+foreach ($culture in $cultures) {
+	if ($culture.Name -cmatch '^[a-z]+-([A-Z][a-z]{3})(?:-|$)') {
+		[void]$scripts.Add($Matches[1])
+	}
+}
+$labels = foreach ($code in $scripts) {
+	$label = [cultureinfo]::GetCultureInfo("zz-$code").EnglishName
+	if ($label -match '^zz \((.*)\)$') {
+		"$code`t$($Matches[1])"
+	}
+}
+$path = Join-Path $PSScriptRoot 'src/members/calendar/scripts.tsv'
+[IO.File]::WriteAllText($path, ($labels -join "`n") + "`n", [Text.UTF8Encoding]::new($false))

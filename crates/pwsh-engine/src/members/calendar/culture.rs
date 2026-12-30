@@ -98,18 +98,23 @@ pub(super) fn profile(name: &str) -> Option<&'static Profile> {
     // ICU resolves an unlisted regional culture through the language
     // profile and ultimately the session's default formatting culture.
     exact(name)
-        .or_else(|| exact(name.split('-').next()?))
+        .or_else(|| exact(name.split(['-', '_']).next()?))
         .or_else(|| exact("en-US"))
 }
 
 fn custom_field(c: &CultureInfo, key: &str) -> Option<Value> {
-    let mut parts = c.split('-');
+    let (main, sort) = c
+        .split_once('_')
+        .map_or((c.as_ref(), None), |(main, sort)| (main, Some(sort)));
+    let mut parts = main.split('-');
     let language = parts.next()?;
-    let region = parts.next();
+    let mut parts = parts.peekable();
+    let script = parts.next_if(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
+    let region = parts.next_if(|s| matches!(s.len(), 2 | 3));
     let base = exact(language);
-    let neutral = region.is_none_or(|s| s.len() == 4);
+    let neutral = region.is_none();
     Some(match key {
-        "PARENT" => Value::Culture(c.parent(c.rsplit_once('-').map_or("", |(p, _)| p))),
+        "PARENT" => Value::Culture(c.parent(c.rsplit_once(['-', '_']).map_or("", |(p, _)| p))),
         "ISNEUTRALCULTURE" => Value::Boolean(neutral),
         "CULTURETYPES" => Value::Enum(
             "System.Globalization.CultureTypes",
@@ -129,25 +134,96 @@ fn custom_field(c: &CultureInfo, key: &str) -> Option<Value> {
                     p.english
                 }
             });
-            if let Some(region) = region {
-                static REGIONS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
-                    include_str!("regions.tsv")
-                        .lines()
-                        .map(|line| line.split_once('\t').expect("generated region"))
-                        .collect()
-                });
-                let territory = REGIONS.get(region).copied().unwrap_or(region);
-                string(format!("{label} ({territory})"))
-            } else {
+            fn labels(table: &'static str) -> HashMap<&'static str, &'static str> {
+                table
+                    .lines()
+                    .map(|line| line.split_once('\t').expect("generated label"))
+                    .collect()
+            }
+            static REGIONS: LazyLock<HashMap<&str, &str>> =
+                LazyLock::new(|| labels(include_str!("regions.tsv")));
+            static SCRIPTS: LazyLock<HashMap<&str, &str>> =
+                LazyLock::new(|| labels(include_str!("scripts.tsv")));
+            let sort_label = sort.map(|code| {
+                if key != "DISPLAYNAME" {
+                    return format!("Sort Order={code}");
+                }
+                if code.len() == 4 && code.is_ascii() {
+                    let mut script = code.to_ascii_lowercase();
+                    script[..1].make_ascii_uppercase();
+                    return SCRIPTS
+                        .get(script.as_str())
+                        .map_or(script, |s| s.to_string());
+                }
+                REGIONS.get(code).copied().unwrap_or(code).to_owned()
+            });
+            let details = script
+                .map(|s| SCRIPTS.get(s).copied().unwrap_or(s))
+                .into_iter()
+                .chain(region.map(|s| REGIONS.get(s).copied().unwrap_or(s)))
+                .chain(parts)
+                .chain(sort_label.as_deref())
+                .collect::<Vec<_>>();
+            if details.is_empty() {
                 string(label)
+            } else {
+                string(format!("{label} ({})", details.join(", ")))
             }
         }
         _ => return None,
     })
 }
-pub(in crate::members) fn culture_info(name: &str, overrides: bool) -> CultureInfo {
-    let canonical = exact(name).map_or(name, |p| p.name);
-    CultureInfo::new(canonical, false, overrides)
+/// CultureInfo allows unregistered language tags and an optional sort
+/// suffix. Use the same casing for casts, constructors and cached instances.
+pub(in crate::members) fn culture_info(name: &str, overrides: bool) -> Option<CultureInfo> {
+    if name.eq_ignore_ascii_case("C") {
+        return Some(CultureInfo::new("", false, false));
+    }
+    if let Some(p) = exact(name) {
+        return Some(CultureInfo::new(p.name, false, overrides));
+    }
+    if !(2..=85).contains(&name.len())
+        || name.matches('_').count() > 1
+        || name
+            .split(['-', '_'])
+            .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return None;
+    }
+    let (main, sort) = name
+        .split_once('_')
+        .map_or((name, None), |(a, b)| (a, Some(b)));
+    let mut parts = main.split('-');
+    let language = parts.next()?;
+    if language.len() > 11 {
+        return None;
+    }
+    let mut canonical = language.to_ascii_lowercase();
+    let mut extension = false;
+    for (i, s) in parts.enumerate() {
+        canonical.push('-');
+        if i == 0 && s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()) {
+            canonical.push_str(&s[..1].to_ascii_uppercase());
+            canonical.push_str(&s[1..].to_ascii_lowercase());
+        } else {
+            extension |=
+                s.len() == 1 && (s.eq_ignore_ascii_case("u") || s.eq_ignore_ascii_case("x"));
+            if extension {
+                canonical.push_str(&s.to_ascii_lowercase())
+            } else {
+                canonical.push_str(&s.to_ascii_uppercase())
+            }
+        }
+    }
+    if let Some(sort) = sort {
+        canonical.push('_');
+        if sort.len() == 2 {
+            canonical.push_str(&sort.to_ascii_uppercase())
+        } else {
+            canonical.push_str(sort)
+        }
+    }
+    Some(CultureInfo::new(canonical, false, overrides))
 }
 pub(super) fn field(
     frame: &mut Frame<'_>,

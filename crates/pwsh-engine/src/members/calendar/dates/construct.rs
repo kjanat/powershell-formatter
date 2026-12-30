@@ -54,16 +54,30 @@ fn parse_duration(s: &str) -> Option<i64> {
 }
 
 fn duration(neg: bool, days: u64, h: u64, m: u64, seconds: &str) -> Option<i64> {
-    let (s, f) = seconds.split_once('.').unwrap_or((seconds, ""));
-    let sec = s.parse::<u64>().ok()?;
-    if h >= 24 || m >= 60 || sec >= 60 || f.len() > 7 || !f.bytes().all(|b| b.is_ascii_digit()) {
+    let (s, f) = match seconds.split_once('.') {
+        Some((_, "")) => return None,
+        Some(("", f)) => ("0", f),
+        Some(pair) => pair,
+        None => (seconds, ""),
+    };
+    if !s.bytes().chain(f.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let frac = if f.is_empty() {
-        0
-    } else {
-        f.parse::<u64>().ok()? * 10u64.pow(7 - f.len() as u32)
-    };
+    let sec = s.parse::<u64>().ok()?;
+    if h >= 24 || m >= 60 || sec >= 60 {
+        return None;
+    }
+    // TimeSpan.Parse applies its 7-digit precision check only if the
+    // fraction has no leading zeroes. Its numeric tokenizer always
+    // limits the unscaled fraction to 28 bits. Round to 100 ns ticks.
+    if f.len() > 7 && (!f.starts_with('0') || f.parse::<u32>().ok()? >= 1 << 28) {
+        return None;
+    }
+    let mut frac = 0;
+    for digit in f.bytes().chain(std::iter::repeat(b'0')).take(7) {
+        frac = frac * 10 + u64::from(digit - b'0');
+    }
+    frac += u64::from(f.as_bytes().get(7).is_some_and(|&b| b >= b'5'));
     let total = days
         .checked_mul(DAY as u64)?
         .checked_add((h * 3600 + m * 60 + sec) * SECOND as u64 + frac)?;
@@ -96,15 +110,31 @@ fn clock(args: &[Value]) -> Option<i64> {
     Some(h * HOUR + m * MINUTE + s * SECOND + ms * MILLI + us * MICRO)
 }
 fn kind(v: &Value) -> Option<DateTimeKind> {
-    match v {
-        Value::Enum("DateTimeKind", 0) | Value::Int32(0) => Some(DateTimeKind::Unspecified),
-        Value::Enum("DateTimeKind", 1) | Value::Int32(1) => Some(DateTimeKind::Utc),
-        Value::Enum("DateTimeKind", 2) | Value::Int32(2) => Some(DateTimeKind::Local),
-        Value::String(s) if s.eq_ignore_ascii_case("utc") => Some(DateTimeKind::Utc),
-        Value::String(s) if s.eq_ignore_ascii_case("local") => Some(DateTimeKind::Local),
-        Value::String(s) if s.eq_ignore_ascii_case("unspecified") => {
-            Some(DateTimeKind::Unspecified)
+    let index = match v {
+        Value::Enum("DateTimeKind", index) => *index,
+        Value::Null | Value::Boolean(_) => return None,
+        _ => {
+            let text = data::scalar_string(v)?;
+            let key = text.trim().to_ascii_lowercase();
+            if let Ok(index) = key.parse::<i32>() {
+                index
+            } else {
+                let mut matching = ["unspecified", "utc", "local"]
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, variant)| variant.starts_with(&key));
+                let (index, _) = matching.next()?;
+                if matching.next().is_some() {
+                    return None;
+                }
+                index as i32
+            }
         }
+    };
+    match index {
+        0 => Some(DateTimeKind::Unspecified),
+        1 => Some(DateTimeKind::Utc),
+        2 => Some(DateTimeKind::Local),
         _ => None,
     }
 }
@@ -141,7 +171,7 @@ pub(in crate::members) fn construct(ty: &str, key: &str, args: &[Value]) -> Opti
         };
         return Some(Value::TimeSpan(ticks));
     }
-    let mut calendar = Culture::lookup("", 'N')?;
+    let mut calendar = Culture::calendar_by_name("GregorianCalendar")?;
     let mut kind_value = DateTimeKind::Unspecified;
     let mut args = args;
     if ty == "datetime"
@@ -158,7 +188,7 @@ pub(in crate::members) fn construct(ty: &str, key: &str, args: &[Value]) -> Opti
     if let [rest @ .., Value::CultureComponent(c)] = args
         && c.type_name.ends_with("Calendar")
     {
-        calendar = Culture::lookup(&c.name, 'N')?;
+        calendar = Culture::calendar_by_name(c.type_name)?;
         args = rest;
     }
     let ticks = match (key.as_str(), args) {
@@ -182,11 +212,8 @@ pub(in crate::members) fn construct(ty: &str, key: &str, args: &[Value]) -> Opti
         ("new", [y, m, d, rest @ ..])
             if rest.is_empty() || (ty == "datetime" && rest.len() >= 3) =>
         {
-            let days = calendar.calendar.day_number(
-                as_i64(y)?,
-                usize::try_from(as_i64(m)?).ok()?,
-                as_i64(d)?,
-            )?;
+            let days =
+                calendar.day_number(as_i64(y)?, usize::try_from(as_i64(m)?).ok()?, as_i64(d)?)?;
             days * DAY + if rest.is_empty() { 0 } else { clock(rest)? }
         }
         _ => return None,
@@ -229,6 +256,44 @@ pub(in crate::members) fn constructor_error(args: &[Value], span: Span) -> Error
             "microsecond",
         ][..]
     };
+    if let [ticks, v] = args
+        && as_i64(ticks).is_some()
+        && kind(v).is_none()
+    {
+        if v == &Value::Null {
+            return Error::Invocation {
+                span,
+                id: "MethodCountCouldNotFindBest",
+                message: invoke::count_error("new", 2),
+            };
+        }
+        let text = data::scalar_string(v).unwrap_or_default();
+        let reason = if matches!(v, Value::Boolean(_)) {
+            format!(
+                r#"Cannot convert value "{text}" to type "System.DateTimeKind". Error: "Invalid cast from 'System.Boolean' to 'System.DateTimeKind'.""#
+            )
+        } else if text.trim().eq_ignore_ascii_case("u") {
+            format!(
+                r#"Cannot convert value "{text}" to type "System.DateTimeKind". Error: "The identifier name {text} cannot be processed because it is either too similar or identical to the following enumerator names: Unspecified, Utc. Use a more specific identifier name.""#
+            )
+        } else if text.trim().parse::<i32>().is_ok() {
+            format!(
+                r#"Cannot convert value "{text}" to type "System.DateTimeKind" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "Unspecified,Utc,Local"."#
+            )
+        } else {
+            format!(
+                r#"Cannot convert value "{text}" to type "System.DateTimeKind". Error: "Unable to match the identifier name {text} to a valid enumerator name. Specify one of the following enumerator names and try again:
+Unspecified, Utc, Local""#
+            )
+        };
+        return Error::Invocation {
+            span,
+            id: "MethodArgumentConversionInvalidCastArgument",
+            message: format!(
+                r#"Cannot convert argument "kind", with value: "{text}", for ".ctor" to type "System.DateTimeKind": "{reason}""#
+            ),
+        };
+    }
     if matches!(count,1..=4|6..=10) {
         for (i, (v, param)) in args.iter().zip(parameters).enumerate() {
             if matches!(
@@ -264,6 +329,12 @@ pub(in crate::members) fn constructor_error(args: &[Value], span: Span) -> Error
             return fail(
                 "Ticks must be between DateTime.MinValue.Ticks and DateTime.MaxValue.Ticks. (Parameter 'ticks')",
             );
+        }
+        if args
+            .iter()
+            .any(|v| matches!(v,Value::CultureComponent(c) if c.type_name.ends_with("Calendar")))
+        {
+            return fail("Year, Month, and Day parameters describe an un-representable DateTime.");
         }
         if let [y, m, d, ..] = args
             && let (Some(y), Some(m), Some(d)) = (as_i64(y), as_i64(m), as_i64(d))

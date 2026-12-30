@@ -606,6 +606,37 @@ fn replace_and_insert_validate_explicit_clr_nulls_by_parameter() {
 }
 
 #[test]
+fn ignorable_scalars_do_not_shift_width_or_kana_positions() {
+    for mode in ["InvariantCulture", "InvariantCultureIgnoreCase"] {
+        for code in [0x00ad, 0, 0x200b, 0xfe0f, 0x2060, 0x034f] {
+            assert_eq!(
+                events(&format!(
+                    r#"
+                    $mode=[StringComparison]::{mode}
+                    $s='x'+[char]{code}+'ａカ'
+                    $s.Equals('xａカ',$mode)
+                    $s.IndexOf('xａカ',$mode)
+                    $s.Replace('xａカ','!',$mode)
+                    $s.Equals('xaカ',$mode)
+                    $s.Equals('xａか',$mode)
+                    $s.Equals('xａカ',[StringComparison]::Ordinal)
+                    "#
+                )),
+                [
+                    boolean(true),
+                    number(0),
+                    text("!"),
+                    boolean(false),
+                    boolean(false),
+                    boolean(false)
+                ],
+                "{mode} U+{code:04X}"
+            );
+        }
+    }
+}
+
+#[test]
 fn canonical_width_and_kana_positions_preserve_original_utf16_match_ranges() {
     assert_eq!(
         events(
@@ -866,6 +897,71 @@ fn string_members_honor_cast_constraints_and_variadic_element_types() {
 }
 
 #[test]
+fn retained_methods_validate_typed_enum_arguments_after_binding() {
+    let mut session = Session::default();
+    let mut methods = Vec::new();
+    assert_eq!(
+        pwsh_engine::run(
+            &mut session,
+            "'a'.Equals; 'a'.Split; 'a'.Normalize",
+            |method| {
+                methods.push(method);
+                Continue(())
+            }
+        )
+        .unwrap(),
+        Continue(())
+    );
+    session.collect();
+    let a = Value::String("a".into());
+    // Bound .Invoke wraps CLR ArgumentException as DotNetMethodException.
+    for (method, args, parameter) in [
+        (
+            &methods[0],
+            vec![a.clone(), Value::Enum("StringComparison", 8)],
+            "comparisonType",
+        ),
+        (
+            &methods[1],
+            vec![
+                Value::String(",".into()),
+                Value::Enum("StringSplitOptions", -1),
+            ],
+            "options",
+        ),
+        (
+            &methods[2],
+            vec![Value::Enum("NormalizationForm", 0)],
+            "normalizationForm",
+        ),
+    ] {
+        let (id, message) = pwsh_engine::invoke_bound(&mut session, method, &args)
+            .unwrap_err()
+            .stream_record()
+            .unwrap();
+        assert_eq!(id, "DotNetMethodException");
+        assert!(
+            message.contains(&format!("(Parameter '{parameter}')")),
+            "{message}"
+        );
+    }
+    let error = pwsh_engine::invoke_bound(&mut session, &methods[0], &[a.clone(), Value::Int32(8)])
+        .unwrap_err();
+    assert_eq!(
+        error.stream_record().unwrap().0,
+        "MethodArgumentConversionInvalidCastArgument"
+    );
+    let result = pwsh_engine::invoke_bound(
+        &mut session,
+        &methods[0],
+        &[a, Value::Enum("StringComparison", 4)],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.value(), &Value::Boolean(true));
+}
+
+#[test]
 fn comparison_modes_convert_collections_names_and_underlying_enum_values() {
     assert_eq!(
         events(
@@ -903,6 +999,33 @@ fn comparison_modes_convert_collections_names_and_underlying_enum_values() {
             text("ABC"),
             Err("MethodArgumentConversionInvalidCastArgument"),
             number(1)
+        ]
+    );
+}
+
+#[test]
+fn string_addition_preserves_utf16_and_uses_the_active_separator() {
+    assert_eq!(
+        events(
+            r#"
+            ('x'+[char]0xAD+'ａ').Equals('xａ',[StringComparison]::InvariantCulture)
+            'x'+[char]0xD83D+[char]0xDE00
+            [char]65+1
+            'x'+$null
+            'x'+[Management.Automation.Language.NullString]::Value
+            $OFS=':'
+            'x'+(1,2)
+            ('x'+[char]0xD800).Length
+        "#
+        ),
+        [
+            boolean(true),
+            text("x😀"),
+            text("A1"),
+            text("x"),
+            text("x"),
+            text("x1:2"),
+            number(2)
         ]
     );
 }

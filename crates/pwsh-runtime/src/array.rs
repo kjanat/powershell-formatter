@@ -46,23 +46,48 @@ struct TypedShape {
     dimensions: Box<[usize]>,
 }
 
-fn reference_element(name: &str) -> bool {
-    matches!(
-        name,
+// Use the same CLR inheritance rules for storing an individual reflected
+// member and assigning an array of members to a covariant slot.
+fn reference_base(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Reflection.RuntimeMethodInfo" => "Reflection.MethodInfo",
+        "Reflection.RuntimeConstructorInfo" => "Reflection.ConstructorInfo",
+        "Reflection.RuntimePropertyInfo" => "Reflection.PropertyInfo",
+        "Reflection.RuntimeEventInfo" => "Reflection.EventInfo",
+        "Reflection.MdFieldInfo" | "Reflection.RtFieldInfo" => "Reflection.FieldInfo",
+        "Reflection.RuntimeCustomAttributeData" => "Reflection.CustomAttributeData",
+        "Reflection.RuntimeParameterInfo" => "Reflection.ParameterInfo",
+        "Reflection.TypeInfo" => "Type",
+        "Reflection.MethodInfo" | "Reflection.ConstructorInfo" => "Reflection.MethodBase",
+        "Type"
+        | "Reflection.MethodBase"
+        | "Reflection.PropertyInfo"
+        | "Reflection.EventInfo"
+        | "Reflection.FieldInfo" => "Reflection.MemberInfo",
         "String"
-            | "Globalization.Calendar"
-            | "Type"
-            | "Reflection.MemberInfo"
-            | "Reflection.TypeInfo"
-            | "Reflection.MethodInfo"
-            | "Reflection.FieldInfo"
-            | "Reflection.ConstructorInfo"
-            | "Reflection.EventInfo"
-            | "Reflection.PropertyInfo"
-            | "Reflection.CustomAttributeData"
-            | "Reflection.ParameterInfo"
-    ) || name.ends_with(']')
-        || name.ends_with("Attribute")
+        | "Globalization.Calendar"
+        | "Reflection.MemberInfo"
+        | "Reflection.CustomAttributeData"
+        | "Reflection.ParameterInfo"
+        | "Attribute" => "Object",
+        name if name.ends_with("Attribute") => "Attribute",
+        name if name.ends_with(']') => "Object",
+        _ => return None,
+    })
+}
+
+fn reference_element(name: &str) -> bool {
+    reference_base(name).is_some()
+}
+
+fn reference_assignable(mut actual: &str, expected: &str) -> bool {
+    while actual != expected {
+        let Some(parent) = reference_base(actual) else {
+            return false;
+        };
+        actual = parent;
+    }
+    true
 }
 
 impl Array {
@@ -136,7 +161,8 @@ impl Array {
                     expected = b;
                 }
                 _ => {
-                    return Self::same_storage(actual, expected);
+                    return Self::same_storage(actual, expected)
+                        || reference_assignable(actual, expected);
                 }
             }
         }
@@ -339,53 +365,15 @@ impl Frame<'_> {
                     element == "Globalization.Calendar" && c.type_name.ends_with("Calendar")
                 }
                 Value::Null => reference_element(element),
-                Value::Type(_) => matches!(
-                    element,
-                    "Type" | "Reflection.MemberInfo" | "Reflection.TypeInfo"
-                ),
+                Value::Type(_) => reference_assignable("Reflection.TypeInfo", element),
                 Value::TypeCode(_) => element == "TypeCode",
                 Value::MemberType(_) => element == "Management.Automation.PSMemberTypes",
                 Value::Enum("NormalizationForm", _) => element == "Text.NormalizationForm",
                 Value::Enum(name, _) => element == name.strip_prefix("System.").unwrap_or(name),
-                Value::Metadata(m)
-                    if m.type_name.strip_prefix("System.") == Some(element)
-                        || element == "Attribute" && m.type_name.ends_with("Attribute") =>
-                {
-                    true
-                }
-                Value::Metadata(m) => matches!(
-                    (element, m.type_name.as_ref()),
-                    (
-                        "Reflection.MemberInfo",
-                        "System.Reflection.RuntimeMethodInfo"
-                            | "System.Reflection.RuntimePropertyInfo"
-                            | "System.Reflection.RuntimeConstructorInfo"
-                            | "System.Reflection.RuntimeEventInfo"
-                            | "System.Reflection.MdFieldInfo"
-                            | "System.Reflection.RtFieldInfo"
-                    ) | (
-                        "Reflection.MethodInfo",
-                        "System.Reflection.RuntimeMethodInfo"
-                    ) | (
-                        "Reflection.PropertyInfo",
-                        "System.Reflection.RuntimePropertyInfo"
-                    ) | (
-                        "Reflection.ConstructorInfo",
-                        "System.Reflection.RuntimeConstructorInfo"
-                    ) | ("Reflection.EventInfo", "System.Reflection.RuntimeEventInfo")
-                        | (
-                            "Reflection.FieldInfo",
-                            "System.Reflection.MdFieldInfo" | "System.Reflection.RtFieldInfo"
-                        )
-                        | (
-                            "Reflection.CustomAttributeData",
-                            "System.Reflection.RuntimeCustomAttributeData"
-                        )
-                        | (
-                            "Reflection.ParameterInfo",
-                            "System.Reflection.RuntimeParameterInfo"
-                        )
-                ),
+                Value::Metadata(m) => m
+                    .type_name
+                    .strip_prefix("System.")
+                    .is_some_and(|actual| reference_assignable(actual, element)),
                 Value::Object(h) => {
                     matches!(self.inspect(*h)?, Object::Array(a) if a.assignable_to(element))
                 }

@@ -56,8 +56,10 @@ fn main() -> Result<(), pwsh_runtime::Error> {
   for reproducible parsing across midnight or year boundaries.
 - Parsing an explicit offset or `Z` checks the resulting local wall clock
   and retains `DateTimeKind::Local`. A missing zone stays unspecified.
-  During a repeated hour the stored daylight flag preserves the original
-  instant for conversion back to UTC. CLR equality and hashing use wall
+  In an overlap, the local value retains the offset needed to recover its
+  original instant, even when both offsets use standard time. The offset
+  is checked against the active zone after arithmetic or zone changes.
+  CLR equality and hashing use wall
   ticks alone. See the [year 1 examples](../../docs/powershell-quirks.md#8-the-first-calendar-day-depends-on-the-local-offset).
 - `CultureInfo` shares format objects across aliases. A writable copy
   owns independent formats. `Frame::cached_culture` returns the shared

@@ -56,9 +56,7 @@ pub(in crate::members) fn property(
     if let Value::Metadata(m) = receiver {
         let owner = m.owner.as_deref().unwrap_or("");
         let t = catalog::lookup(owner);
-        let member = t
-            .or_else(|| catalog::lookup(base(owner)))
-            .and_then(|t| t.member(m.token));
+        let member = reflected_member(m);
         if m.token == search::ARRAY_TOKEN
             && let Some(inner) = element(owner)
         {
@@ -179,7 +177,8 @@ pub(in crate::members) fn property(
     let compound = element(name).is_some() || function;
     let assembly = assembly(name);
     Ok(Some(match key {
-        "NAME" => string(if function { "" } else { simple(name) }),
+        "NAME" if function => string(""),
+        "NAME" => string(simple_name(name)),
         "FULLNAME" | "ASSEMBLYQUALIFIEDNAME" | "NAMESPACE" if function => Value::Null,
         "FULLNAME" => string(expand_type(name)),
         "NAMESPACE" => generic(name)
@@ -188,7 +187,7 @@ pub(in crate::members) fn property(
         "ASSEMBLYQUALIFIEDNAME" => string(format!("{}, {assembly}", expand_type(name))),
         "ASSEMBLY" => metadata("System.Reflection.RuntimeAssembly", assembly, None, None, 0),
         "MODULE" => {
-            let module = t.map_or("System.Private.CoreLib.dll", |t| t.module);
+            let module = module(name);
             metadata(
                 "System.Reflection.RuntimeModule",
                 module,

@@ -10,6 +10,7 @@ use pwsh_runtime::Output;
 use std::borrow::Cow;
 use std::rc::Rc;
 mod catalog;
+mod generics;
 use catalog::Type;
 #[cfg(test)]
 pub(super) mod coverage;
@@ -92,6 +93,12 @@ fn types_array(frame: &mut Frame<'_>, names: &str, span: Span) -> Result<Value, 
     array(frame, "Type", parts(names).map(ty).collect(), span)
 }
 pub(super) fn literal(name: &str) -> Option<Value> {
+    if name.eq_ignore_ascii_case("ref") {
+        return Some(ty("System.Management.Automation.PSReference"));
+    }
+    if name.contains('[') {
+        return generics::literal(name);
+    }
     let found = if let Some((full, assembly)) = name.split_once(',') {
         let found = catalog::find(full.trim_end())?;
         let assembly = assembly.trim();
@@ -129,6 +136,15 @@ pub(super) fn static_value(name: &str, key: &str) -> Option<Value> {
         value |= v;
     }
     Some(metadata(t.name, &names.join(", "), None, None, value))
+}
+
+fn reflected_member(info: &Metadata) -> Option<&'static catalog::Member> {
+    let owner = info.owner.as_deref()?;
+    member_table(owner)?.members().find(|m| {
+        m.token == info.token
+            && info.name.as_deref() == Some(m.name)
+            && m.class == info.type_name.as_ref()
+    })
 }
 
 fn member_value(owner: &str, m: &catalog::Member) -> Value {
@@ -474,28 +490,15 @@ pub(super) fn invoke(
             };
             ty(def)
         }
-        ("GetNullableUnderlyingType", []) => ty(t
-            .filter(|t| t.definition == "System.Nullable`1" && t.name != t.definition)
-            .map_or("", |t| t.arguments)),
-        ("MakeGenericType", _) => {
-            let Some(def) = t.filter(|t| t.name == t.definition) else {
-                return Err(call.error("InvalidOperationException",format!("{name} is not a GenericTypeDefinition. MakeGenericType may only be called on a type for which Type.IsGenericTypeDefinition is true.")));
-            };
-            let args = match args {
-                [one] => names(frame, one),
-                _ => args.iter().map(type_arg).collect(),
-            }
-            .ok_or_else(|| call.null("instantiation"))?;
-            if args.len() != parts(def.arguments).count() {
-                return Err(call.error("ArgumentException","The number of generic arguments provided doesn't equal the arity of the generic type definition."));
-            }
-            let entries = args
-                .iter()
-                .map(|n| format!("[{n}, {}]", assembly(n)))
-                .collect::<Vec<_>>()
-                .join(",");
-            ty(&format!("{name}[{entries}]"))
+        ("GetNullableUnderlyingType", [])
+            if generic(name) == "System.Nullable`1" && element(name).is_none() =>
+        {
+            generics::type_arguments(name)
+                .first()
+                .map_or(Value::Null, |s| ty(s))
         }
+        ("GetNullableUnderlyingType", []) => Value::Null,
+        ("MakeGenericType", _) => generics::invoke(frame, &call, t)?,
         ("GetGenericParameterConstraints", []) if let Some(p) = parameter(name) => {
             types_array(frame, p.parameter.constraints, span)?
         }
@@ -536,7 +539,20 @@ pub(super) fn invoke(
                 return Err(call.null("member"));
             }
             if let Value::Metadata(m) = v
-                && let Some(found) = t.and_then(|t| t.member(m.token))
+                && m.token == search::ARRAY_TOKEN
+                && let (Some(source), Some(method)) = (m.owner.as_deref(), m.name.as_deref())
+                && module(source) == module(name)
+                && let Some(found) = search::array_member(name, method)
+            {
+                found
+            } else if let Value::Metadata(m) = v
+                && let Some(source) = reflected_member(m)
+                && let Some(found) = member_table(name).and_then(|t| {
+                    t.members().find(|candidate| {
+                        candidate.token == source.token
+                            && module(candidate.declaring) == module(source.declaring)
+                    })
+                })
             {
                 member_value(name, found)
             } else {
@@ -545,8 +561,12 @@ pub(super) fn invoke(
                     format!(
                         "A MemberInfo that matches '{}' could not be found. (Parameter 'member')",
                         arg().map_or_else(
-                            || data::scalar_string(v).unwrap_or_default(),
-                            |s| simple(&s).to_string()
+                            || match v {
+                                Value::Metadata(info) =>
+                                    info.name.as_deref().unwrap_or(&info.text).to_owned(),
+                                _ => data::scalar_string(v).unwrap_or_default(),
+                            },
+                            |s| simple_name(&s)
                         )
                     ),
                 ));

@@ -72,10 +72,17 @@ impl TimeZone {
             .map_or(self.initial, |i| self.transitions[i].1)
     }
 
-    /// Resolve a wall clock. Prefer standard time in a gap or overlap unless
-    /// the timestamp came from the daylight occurrence of a repeated hour.
+    /// Resolve an unqualified wall clock using standard time in a gap or
+    /// overlap. A converted instant can identify its exact occurrence.
     pub fn at_local(&self, date: DateTime) -> ZoneOffset {
         let ticks = date.ticks();
+        // Arithmetic can move a local date out of an overlap. A timestamp
+        // can also be inspected after the host changes zones.
+        if let Some(offset) = date.occurrence
+            && self.at_utc(ticks - offset.ticks()) == offset
+        {
+            return offset;
+        }
         let limit = 840 * 600_000_000i64;
         let mut current = self.at_utc(ticks - limit);
         let start = self
@@ -91,11 +98,7 @@ impl TimeZone {
                 break;
             }
             if ticks < before.max(after) {
-                return if current.daylight == date.ambiguous_daylight {
-                    current
-                } else {
-                    next
-                };
+                return if current.daylight { next } else { current };
             }
             current = next;
         }
@@ -103,11 +106,14 @@ impl TimeZone {
     }
 
     /// Convert a signed instant into a representable local wall clock.
-    /// Keep a daylight discriminator only during the repeated hour.
+    /// Save an offset when the default interpretation would lose the
+    /// instant, including when both sides use standard time.
     pub fn local_date(&self, utc_ticks: i64) -> Option<DateTime> {
         let offset = self.at_utc(utc_ticks);
         let mut local = DateTime::new(utc_ticks.checked_add(offset.ticks())?, DateTimeKind::Local)?;
-        local.ambiguous_daylight = offset.daylight && self.at_local(local) != offset;
+        if self.at_local(local) != offset {
+            local.occurrence = Some(offset);
+        }
         Some(local)
     }
 }
@@ -231,15 +237,22 @@ impl CultureInfo {
     }
     pub fn writable_copy(&self) -> Self {
         let copy = Self::new(self.0.name.clone(), false, self.0.overrides);
-        for value in self.0.components.borrow().iter() {
-            copy.0
-                .components
-                .borrow_mut()
-                .push(Rc::new(CultureComponent {
-                    read_only: false,
-                    ..value.as_ref().clone()
-                }));
-        }
+        // Clone shares the immutable comparison service even when neither
+        // culture has requested it yet. The other components are writable.
+        self.component("CompareInfo");
+        copy.0
+            .components
+            .borrow_mut()
+            .extend(self.0.components.borrow().iter().map(|value| {
+                if value.type_name == "CompareInfo" {
+                    Rc::clone(value)
+                } else {
+                    Rc::new(CultureComponent {
+                        read_only: false,
+                        ..value.as_ref().clone()
+                    })
+                }
+            }));
         copy
     }
     pub fn component(&self, kind: &'static str) -> Rc<CultureComponent> {

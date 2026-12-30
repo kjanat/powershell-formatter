@@ -166,9 +166,25 @@ pub(super) fn property(
         Value::Culture(c) => culture::field(frame, c, key, span)?,
         Value::CultureComponent(c) => culture::component_field(c, key),
         Value::TimeSpan(t) => dates::span_field(*t, key),
-        Value::DateOnly(n) => DateTime::new(i64::from(*n) * DAY, DateTimeKind::Unspecified)
-            .and_then(|d| dates::field(d, key)),
-        Value::TimeOnly(n) => {
+        Value::DateOnly(n) if key == "DAYNUMBER" => Some(Value::Int32(*n)),
+        Value::DateOnly(n)
+            if matches!(key, "YEAR" | "MONTH" | "DAY" | "DAYOFWEEK" | "DAYOFYEAR") =>
+        {
+            DateTime::new(i64::from(*n) * DAY, DateTimeKind::Unspecified)
+                .and_then(|d| dates::field(d, key))
+        }
+        Value::TimeOnly(n)
+            if matches!(
+                key,
+                "HOUR"
+                    | "MINUTE"
+                    | "SECOND"
+                    | "MILLISECOND"
+                    | "MICROSECOND"
+                    | "NANOSECOND"
+                    | "TICKS"
+            ) =>
+        {
             DateTime::new(*n, DateTimeKind::Unspecified).and_then(|d| dates::field(d, key))
         }
         _ => None,

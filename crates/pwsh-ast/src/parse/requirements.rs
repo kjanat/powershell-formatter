@@ -122,7 +122,17 @@ impl Parser<'_> {
                 } else if let Some(value) = literal(item, self.source) {
                     if option == Some("-modules") {
                         // Names and specification tables can alternate in one list.
-                        if !invalid_module {
+                        if item.kind == K::Number {
+                            // Bare values must convert to ModuleSpecification.
+                            // BigInteger only converts inside a specification.
+                            match module_number(&value, false) {
+                                Some(name) if !invalid_module => {
+                                    req.modules.push(module_named(name))
+                                }
+                                Some(_) => {}
+                                None => invalid_module = true,
+                            }
+                        } else if !invalid_module {
                             req.modules.push(module_named(value));
                         }
                     } else {
@@ -245,6 +255,36 @@ fn literal(t: Token, source: &str) -> Option<String> {
     }
 }
 
+// PowerShell converts the typed constant to a string. Only Double
+// uses general format with 15 significant digits. Decimal retains scale.
+fn module_number(raw: &str, in_table: bool) -> Option<String> {
+    let n = super::number::parse(raw)?;
+    match n.type_name.as_str() {
+        "System.Numerics.BigInteger" if !in_table => None,
+        "System.Double" => {
+            let value = n.value.parse::<f64>().ok()?;
+            if !value.is_finite() {
+                return Some(n.value);
+            }
+            let text = format!("{value:.14E}");
+            let (mantissa, exponent) = text.split_once('E')?;
+            let exponent: i32 = exponent.parse().ok()?;
+            if !(-4..15).contains(&exponent) {
+                let digits = mantissa.trim_end_matches('0').trim_end_matches('.');
+                return Some(format!("{digits}E{exponent:+03}"));
+            }
+            let places = (14 - exponent) as usize;
+            let fixed = format!("{value:.places$}");
+            Some(if places == 0 {
+                fixed
+            } else {
+                fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+            })
+        }
+        _ => Some(n.value),
+    }
+}
+
 fn module_named(name: String) -> ModuleSpecification {
     ModuleSpecification {
         name,
@@ -287,12 +327,11 @@ fn module(input: &mut Cursor<'_>, source: &str) -> Result<ModuleSpecification, &
         ) {
             return Err(DYNAMIC);
         }
-        let mut value = literal(token, source).ok_or(DYNAMIC)?;
-        if token.kind == K::Number
-            && let Ok(n) = value.parse::<f64>()
-        {
-            value = n.to_string();
-        }
+        let value = if token.kind == K::Number {
+            module_number(token.text(source), true).ok_or(INVALID)?
+        } else {
+            literal(token, source).ok_or(DYNAMIC)?
+        };
         match key.to_ascii_lowercase().as_str() {
             "modulename" => spec.name = value,
             "moduleversion" | "requiredversion" => {

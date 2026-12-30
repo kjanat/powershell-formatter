@@ -18,7 +18,7 @@ pub(super) fn base(name: &str) -> &str {
     if rank(name).is_some() {
         "System.Array"
     } else {
-        catalog::lookup(name).map_or("", |t| t.base)
+        member_table(name).map_or("", |t| t.base)
     }
 }
 pub(super) fn generic(name: &str) -> &str {
@@ -54,39 +54,56 @@ pub(super) fn generic_arguments(name: &str) -> Vec<Value> {
         }
         return parts(t.arguments).map(ty).collect();
     }
-    let Some((_, body)) = name.strip_suffix(']').and_then(|n| n.split_once('[')) else {
-        return Vec::new();
-    };
-    let mut args = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (i, c) in body.char_indices() {
-        match c {
-            '[' => {
-                if depth == 0 {
-                    start = i + 1
-                }
-                depth += 1;
-            }
-            ']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let text = &body[start..i];
-                    let text = text
-                        .strip_suffix("@C")
-                        .or_else(|| text.strip_suffix("@P"))
-                        .unwrap_or(text);
-                    args.push(ty(text));
-                }
-            }
-            _ => {}
-        }
-    }
-    args
+    generics::type_arguments(name).into_iter().map(ty).collect()
 }
+fn root(mut name: &str) -> &str {
+    while let Some(inner) = element(name) {
+        name = inner;
+    }
+    name
+}
+
 pub(super) fn simple(name: &str) -> &str {
     generic(name).rsplit(['.', '+']).next().unwrap()
 }
+
+pub(super) fn simple_name(name: &str) -> String {
+    let inner = root(name);
+    format!("{}{}", simple(inner), &name[inner.len()..])
+}
+
+// A compound type lives in the module of its element. A constructed
+// generic lives in the module of the definition, independent of arguments.
+fn defining_type(name: &str) -> Option<&'static Type> {
+    let name = root(name);
+    catalog::lookup(generic(name)).or_else(|| parameter(name).map(|p| p.owner))
+}
+
+pub(super) fn module(name: &str) -> &'static str {
+    defining_type(name).map_or_else(
+        || {
+            if root(name).starts_with("System.Management.Automation.") {
+                "System.Management.Automation.dll"
+            } else {
+                "System.Private.CoreLib.dll"
+            }
+        },
+        |t| t.module,
+    )
+}
+
+// The member table of a runtime-created type comes from its generic
+// definition or, for arrays, from System.Array.
+pub(super) fn member_table(name: &str) -> Option<&'static Type> {
+    if rank(name).is_some() {
+        catalog::lookup("System.Array")
+    } else if element(name).is_some() {
+        None
+    } else {
+        catalog::lookup(name).or_else(|| catalog::lookup(generic(name)))
+    }
+}
+
 pub(super) fn interfaces(name: &str) -> Cow<'static, str> {
     if let Some(t) = catalog::lookup(name) {
         return t.interfaces.into();
@@ -106,14 +123,15 @@ pub(super) fn interfaces(name: &str) -> Cow<'static, str> {
                 "IReadOnlyList",
                 "IReadOnlyCollection",
             ] {
-                names.push_str(&format!(
-                    "|System.Collections.Generic.{family}`1[[{inner}@C]]"
-                ));
+                names.push_str(&encode(&format!(
+                    "|System.Collections.Generic.{family}`1[[{inner}, {}]]",
+                    assembly(inner)
+                )));
             }
         }
         return Cow::Owned(names);
     }
-    "".into()
+    generics::interfaces(name).map_or(Cow::Borrowed(""), Cow::Owned)
 }
 pub(super) fn can_widen(input: &str, target: &str) -> bool {
     let primitive = |n: &str| const_flag(n, "ISPRIMITIVE") == Some(true);
@@ -130,41 +148,70 @@ pub(super) fn subtype(candidate: &str, parent: &str) -> bool {
     parent == "System.Object" && candidate != "System.Object"
 }
 pub(in crate::members) fn assignable(candidate: &str, target: &str) -> bool {
-    if candidate.ends_with(['*', '&', ')']) {
-        return candidate == target;
-    }
-    if candidate == target
-        || subtype(candidate, target)
-        || parts(&interfaces(candidate)).any(|s| s == target)
-    {
+    let mut alternatives = Vec::new();
+    if direct_match(candidate, target, &mut alternatives) {
         return true;
     }
+    while let Some(mut pending) = alternatives.pop() {
+        while let Some((source, expected)) = pending.pop() {
+            let mut next = Vec::new();
+            if !direct_match(&source, &expected, &mut next) {
+                for mut checks in next {
+                    checks.extend_from_slice(&pending);
+                    alternatives.push(checks);
+                }
+                break;
+            }
+            if pending.is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn same_array_storage(a: &str, b: &str) -> bool {
+    a.strip_prefix("System.")
+        .zip(b.strip_prefix("System."))
+        .is_some_and(|(a, b)| pwsh_runtime::Array::same_storage(a, b))
+}
+
+fn direct_match(
+    mut candidate: &str,
+    mut target: &str,
+    choices: &mut Vec<generics::Checks>,
+) -> bool {
     // SZ arrays can satisfy a rank-one variable-bound array contract,
     // but not vice versa. Peel matching dimensions without recursing on
     // user-supplied jagged array types.
-    let (mut candidate, mut target) = (candidate, target);
-    while let (Some(a), Some(b)) = (element(candidate), element(target))
-        && rank(candidate).is_some()
-        && rank(candidate) == rank(target)
-        && (!target.ends_with("[]") || candidate.ends_with("[]"))
-    {
-        if a == b {
-            return true;
+    loop {
+        if candidate.ends_with(['*', '&', ')']) {
+            return candidate == target;
         }
-        if let (Some(a), Some(b)) = (a.strip_prefix("System."), b.strip_prefix("System."))
-            && pwsh_runtime::Array::same_storage(a, b)
+        if subtype(candidate, target)
+            || generics::variant(candidate, target, false, choices)
+            || parts(&interfaces(candidate))
+                .any(|s| generics::variant(s, target, candidate.ends_with("[]"), choices))
         {
             return true;
         }
-        if a.ends_with(['*', '&', ')']) || const_flag(a, "ISVALUETYPE") == Some(true) {
+        let (Some(a), Some(b)) = (element(candidate), element(target)) else {
+            return false;
+        };
+        if rank(candidate).is_none()
+            || rank(candidate) != rank(target)
+            || target.ends_with("[]") && !candidate.ends_with("[]")
+        {
             return false;
         }
-        if subtype(a, b) || parts(&interfaces(a)).any(|s| s == b) {
+        if a == b || same_array_storage(a, b) {
             return true;
+        }
+        if const_flag(a, "ISVALUETYPE") == Some(true) {
+            return false;
         }
         (candidate, target) = (a, b);
     }
-    false
 }
 pub(super) fn const_flag(name: &str, key: &str) -> Option<bool> {
     if !catalog::is_flag(key) {
@@ -222,20 +269,14 @@ pub(super) fn const_flag(name: &str, key: &str) -> Option<bool> {
     })
 }
 pub(super) fn assembly(name: &str) -> &'static str {
-    let mut n = name;
-    while let Some(e) = element(n) {
-        n = e
-    }
-    catalog::lookup(n)
-        .or_else(|| catalog::lookup(generic(n)))
-        .map_or_else(
-            || {
-                if n.starts_with("System.Management.Automation.") {
-                    &crate::members::catalog::AUTOMATION[2..]
-                } else {
-                    &crate::members::catalog::CORE[2..]
-                }
-            },
-            |t| t.assembly,
-        )
+    defining_type(name).map_or_else(
+        || {
+            if root(name).starts_with("System.Management.Automation.") {
+                &crate::members::catalog::AUTOMATION[2..]
+            } else {
+                &crate::members::catalog::CORE[2..]
+            }
+        },
+        |t| t.assembly,
+    )
 }

@@ -41,12 +41,13 @@ struct DateProfile {
 /// The generated month lengths include any partial final year.
 pub(in crate::members) struct Calendar {
     first_year: i64,
+    minimum: i64,
     starts: Vec<i64>,
     layouts: Vec<u8>,
 }
 
 impl Calendar {
-    fn new(first_year: i64, start: i64, encoded: &str, years: &[[u8; 12]]) -> Self {
+    fn new(first_year: i64, start: i64, minimum: i64, encoded: &str, years: &[[u8; 13]]) -> Self {
         let mut starts = Vec::with_capacity(encoded.len() / 2 + 1);
         starts.push(start);
         let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
@@ -66,16 +67,20 @@ impl Calendar {
             .collect();
         Self {
             first_year,
+            minimum,
             starts,
             layouts,
         }
     }
 
-    fn months(&self, index: usize) -> Option<&'static [u8; 12]> {
+    fn months(&self, index: usize) -> Option<&'static [u8; 13]> {
         TABLE.years.get(usize::from(*self.layouts.get(index)?))
     }
 
     pub fn components(&self, days: i64) -> Option<(i64, usize, i64)> {
+        if days < self.minimum {
+            return None;
+        }
         let index = self
             .starts
             .partition_point(|&start| start <= days)
@@ -99,7 +104,8 @@ impl Calendar {
             return None;
         }
         let offset = previous.iter().copied().map(i64::from).sum::<i64>();
-        Some(self.starts[index] + offset + day - 1)
+        let days = self.starts[index] + offset + day - 1;
+        (days >= self.minimum).then_some(days)
     }
 
     pub fn range_error(&self, ticks: i64) -> String {
@@ -109,7 +115,7 @@ impl Calendar {
                 .unwrap();
             format!("{m:02}/{d:02}/{y:04}")
         };
-        let min = date(self.starts[0]);
+        let min = date(self.minimum);
         let max = date(self.starts.last().unwrap() - 1);
         format!(
             "Specified time is not supported in this calendar. It should be between {min} 00:00:00 (Gregorian date) and {max} 23:59:59 (Gregorian date), inclusive. (Parameter 'time')\nActual value was {ticks}."
@@ -119,7 +125,7 @@ impl Calendar {
 
 #[derive(Default)]
 struct Catalog {
-    years: Vec<[u8; 12]>,
+    years: Vec<[u8; 13]>,
     calendars: BTreeMap<&'static str, Calendar>,
     gregorian: BTreeMap<&'static str, [usize; 11]>,
     symbols: Vec<[&'static str; 7]>,
@@ -153,9 +159,14 @@ static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
                     negative: next(),
                 })
             }
-            "Y" => tab
-                .years
-                .push(std::array::from_fn(|_| next().parse().unwrap())),
+            "Y" => {
+                // Leap years of the Hebrew calendar have thirteen months.
+                let mut lengths = [0; 13];
+                for (i, length) in fields.by_ref().enumerate() {
+                    lengths[i] = length.parse().expect("month length");
+                }
+                tab.years.push(lengths);
+            }
             "L" => sequences.push(next()),
             "K" => {
                 let name = next();
@@ -164,7 +175,13 @@ static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
                 let index: usize = next().parse().unwrap();
                 tab.calendars.insert(
                     name,
-                    Calendar::new(first, start, sequences[index], &tab.years),
+                    Calendar::new(
+                        first,
+                        start,
+                        next().parse().unwrap(),
+                        sequences[index],
+                        &tab.years,
+                    ),
                 );
             }
             "D" => tab.dates.push(DateProfile {
@@ -191,6 +208,9 @@ static TABLE: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 impl Culture {
+    pub fn calendar_by_name(name: &str) -> Option<&'static Calendar> {
+        TABLE.calendars.get(name)
+    }
     pub fn provider(provider: &Value) -> Option<Self> {
         Self::for_provider(provider, false, 'N')
     }

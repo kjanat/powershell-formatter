@@ -64,7 +64,7 @@ pub type Output = Option<Value>;
 pub struct DateTime {
     ticks: i64,
     kind: DateTimeKind,
-    ambiguous_daylight: bool,
+    occurrence: Option<ZoneOffset>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,7 +82,7 @@ impl DateTime {
         (0..=Self::MAX_TICKS).contains(&ticks).then_some(Self {
             ticks,
             kind,
-            ambiguous_daylight: false,
+            occurrence: None,
         })
     }
 
@@ -92,7 +92,7 @@ impl DateTime {
             .then_some(Self { ticks, ..self })
     }
     pub fn date_data(self) -> u64 {
-        let kind = if self.ambiguous_daylight {
+        let kind = if self.occurrence.is_some_and(ZoneOffset::is_daylight) {
             3
         } else {
             self.kind as u64

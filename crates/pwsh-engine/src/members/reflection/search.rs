@@ -58,7 +58,7 @@ impl Query<'_> {
             actual == request
         }
     }
-    fn synthesized(&self, owner: &str) -> Vec<Value> {
+    fn synthesized(&self, owner: &str, filter_attr: Option<i32>) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(rank) = rank(owner) else { return out };
         if self.flags & (PUBLIC | INSTANCE) != PUBLIC | INSTANCE
@@ -75,7 +75,13 @@ impl Query<'_> {
         let mut add = |name: &str, result: &str, count: usize| {
             let ctor = name == ".ctor";
             let kind = if ctor { 1 } else { 8 };
-            if self.kinds & kind == 0 || !self.matches(name) {
+            // CLR array accessors are public instance methods. The
+            // constructors also carry MethodAttributes.RTSpecialName.
+            let attributes = if ctor { 0x1006 } else { 6 };
+            if self.kinds & kind == 0
+                || !self.matches(name)
+                || filter_attr.is_some_and(|bits| !attributes_match(kind, attributes, bits))
+            {
                 return;
             }
             let set = name == "Set";
@@ -123,6 +129,20 @@ impl Query<'_> {
     }
 }
 
+pub(super) fn array_member(owner: &str, name: &str) -> Option<Value> {
+    Query {
+        kinds: 1 | 8,
+        flags: ALL_DECLARED,
+        name: Some(name),
+        types: None,
+        generic: None,
+        wildcard: false,
+    }
+    .synthesized(owner, None)
+    .into_iter()
+    .next()
+}
+
 pub(super) fn declared(
     frame: &mut Frame<'_>,
     name: &str,
@@ -145,7 +165,7 @@ pub(super) fn declared(
         generic: None,
         wildcard: false,
     }
-    .synthesized(name);
+    .synthesized(name, None);
     entries.extend(
         catalog::lookup(name)
             .into_iter()
@@ -197,15 +217,15 @@ pub(super) fn flags(value: &Value, ty: &str) -> Option<i32> {
 
 // MemberFilter.FilterAttribute checks access flags as an exact access
 // mode and the remaining supported method/field flags as a subset.
-fn attributes_match(member: &catalog::Member, requested: i32) -> bool {
-    let supported = match member.kind {
+fn attributes_match(kind: i32, attributes: i32, requested: i32) -> bool {
+    let supported = match kind {
         1 | 8 => 0x10 | 0x20 | 0x40 | 0x400 | 0x800,
         4 => 0x10 | 0x20 | 0x40 | 0x80 | 0x2000,
         _ => return false,
     };
     let access = requested & 7;
-    (access == 0 || access == member.attributes & 7)
-        && member.attributes & requested & supported == requested & supported
+    (access == 0 || access == attributes & 7)
+        && attributes & requested & supported == requested & supported
 }
 
 pub(super) fn visible(m: &catalog::Member, name: &str, flags: i32) -> bool {
@@ -358,16 +378,14 @@ pub(super) fn find(
     let mut generated = if method == "GetDefaultMembers" {
         Vec::new()
     } else {
-        query.synthesized(name)
+        query.synthesized(name, filter_attr)
     };
     let mut best = usize::MAX;
     let mut found = Vec::new();
-    let t = catalog::lookup(name)
-        .or_else(|| catalog::lookup(super::generic(name)))
-        .or_else(|| catalog::lookup(base(name)));
+    let t = member_table(name);
     for m in t.into_iter().flat_map(Type::members) {
         if m.kind & kinds == 0
-            || filter_attr.is_some_and(|bits| !attributes_match(m, bits))
+            || filter_attr.is_some_and(|bits| !attributes_match(m.kind, m.attributes, bits))
             || !visible(m, name, flags_mask)
             || method == "GetDefaultMembers" && m.mask & 64 == 0
             || generic.is_some_and(|n| m.generic != n)

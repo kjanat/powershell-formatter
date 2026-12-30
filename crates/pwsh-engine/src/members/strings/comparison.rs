@@ -56,6 +56,15 @@ enum Mode {
     Culture(Box<CollatorBorrowed<'static>>),
 }
 
+// Ordinary ASCII characters always contribute to collation. Let the active
+// collator decide for control characters and non-ASCII scalars.
+fn ignorable(collator: &CollatorBorrowed<'_>, c: char) -> bool {
+    (!c.is_ascii() || c.is_ascii_control())
+        && collator
+            .compare_utf16(c.encode_utf16(&mut [0; 2]), &[])
+            .is_eq()
+}
+
 fn fold(units: &[u16]) -> Vec<u16> {
     let mut result = Vec::with_capacity(units.len());
     for code in char::decode_utf16(units.iter().copied()) {
@@ -101,7 +110,10 @@ impl Mode {
                 // which secondary-strength Unicode collation alone erases.
                 // Count positions after canonical decomposition. Original
                 // UTF-16 offsets are used only for the match range.
-                fn distinctions(units: &[u16]) -> impl Iterator<Item = (usize, u16)> + '_ {
+                fn distinctions(
+                    units: &[u16],
+                    collator: &CollatorBorrowed<'_>,
+                ) -> impl Iterator<Item = (usize, u16)> {
                     let mut position = 0;
                     char::decode_utf16(units.iter().copied()).filter_map(move |code| {
                         let at = position;
@@ -113,6 +125,9 @@ impl Mode {
                                 return Some((at, e.unpaired_surrogate()));
                             }
                         };
+                        if ignorable(collator, c) {
+                            return None;
+                        }
                         position += if c.is_ascii() {
                             1
                         } else {
@@ -129,7 +144,7 @@ impl Mode {
                         }
                     })
                 }
-                distinctions(left).cmp(distinctions(right))
+                distinctions(left, c).cmp(distinctions(right, c))
             }),
         }
     }
@@ -205,7 +220,7 @@ impl Mode {
                             list.push((start, pos, 1));
                             continue;
                         }
-                        if collator.compare_utf16(&units[start..pos], &[]).is_eq() {
+                        if ignorable(collator, c) {
                             continue;
                         }
                         let weight = std::iter::once(c)
