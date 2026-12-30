@@ -155,7 +155,9 @@ A `Retained` object holds a reference-counted root token. The slot holds a weak
 token and container edges hold only handles. Cloning the root extends its lifetime.
 After the last root drops, use `Session::collect` or wait for the next frame exit.
 Dropping the session invalidates even retained object handles. Scalars and strings
-remain usable independently.
+remain usable independently. Retained aliases of the same scalar payload
+share a weak registration in their originating session. This lets a host
+enable heap metering after retaining a result.
 
 Reference counting the edges would leak cycles. The collector iteratively marks
 reachable objects once, then sweeps unmarked slots, releasing their payloads.
@@ -270,6 +272,7 @@ use pwsh_runtime::{ExecutionLimits, Session};
 
 let mut session = Session::default();
 session.set_execution_limits(ExecutionLimits {
+    heap_bytes: Some(16 * 1024 * 1024),
     collection_items: Some(50_000),
     string_units: Some(250_000),
     big_integer_bits: Some(16_384),
@@ -282,6 +285,7 @@ session.set_execution_limits(ExecutionLimits::default());
 
 | Field              | What counts                                                                                                                                                                                             |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heap_bytes`       | Aggregate native storage across active script scopes, session objects, cached cultures and retained results.                                                                                            |
 | `collection_items` | Elements in one materialization, including captured pipeline records, entries in a dictionary and total new slots across one jagged array construction or cast. Replacing an entry costs no extra slot. |
 | `string_units`     | UTF-16 code units per string. A supplementary character uses two.                                                                                                                                       |
 | `big_integer_bits` | Magnitude bits per BigInteger. The sign costs no extra bit and zero uses none.                                                                                                                          |
@@ -295,9 +299,33 @@ the host and mutations completed before the error remain visible.
 
 A streamed range can produce many records without allocating an array.
 Use `CompiledScript::execute_until` for cancellation, or stop at the sink.
-Value checks apply to immediate values. They do not walk every object reachable
-through retained handles or restrict the host's own frame operations. A host
-that needs an overall memory or time ceiling must also control process resources.
+
+#### What the heap budget measures
+
+Use `Session::heap_bytes()` between runs and `Frame::heap_bytes()` in a sink.
+To measure active scopes without imposing a smaller ceiling, set
+`heap_bytes` to `Some(usize::MAX)`. With metering disabled the frame reports
+only session storage and the current output field separator.
+The engine checks the combined charge during script execution and bound
+method calls. Lowering a limit leaves existing values intact. If those values
+already exceed the new limit, release retained results and call
+`Session::collect()`, clear unneeded culture cache entries or raise the limit
+before running more code. With metering enabled the engine collects
+unreachable objects at dispatch points, including cycles.
+
+The charge includes occupied slots, container backing storage including
+spare vector capacity, variable tables, captured records and live operands.
+Aliases share the charge for their payload. Strings use the larger of UTF-8
+and UTF-16 storage for text, and BigIntegers use their significant machine
+words. A shared type graph costs one charge per distinct node. Materializing
+its expanded name costs the resulting string size. A zero budget still
+permits streaming inline scalars.
+
+This is a logical byte count. Free slots, collector and accounting metadata,
+temporary Rust scratch buffers, parsed and compiled code, host allocations
+and external library memory fall outside it. Direct host frame operations
+can allocate independently. Their session objects count on the next run.
+Use process controls for a hard memory ceiling.
 
 ### Bounds that remain
 

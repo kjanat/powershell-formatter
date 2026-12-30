@@ -30,6 +30,39 @@ use unicode_normalization::UnicodeNormalization;
 
 type Result<T> = std::result::Result<T, Error>;
 
+// Text builders hold an immutable frame after argument binding. Take one
+// heap snapshot, then compare projected lengths in constant time as we grow.
+struct OutputBudget<'a, 's> {
+    frame: &'a Frame<'s>,
+    span: Span,
+    remaining: Option<usize>,
+}
+
+impl<'a, 's> OutputBudget<'a, 's> {
+    fn new(frame: &'a Frame<'s>, span: Span) -> Self {
+        Self {
+            frame,
+            span,
+            remaining: crate::limits::remaining_heap(frame),
+        }
+    }
+
+    fn bytes(&self, additional: usize) -> Result<()> {
+        if self
+            .remaining
+            .is_some_and(|remaining| additional > remaining)
+        {
+            crate::limits::heap(self.frame, additional, self.span)?;
+        }
+        Ok(())
+    }
+
+    fn string(&self, units: usize) -> Result<()> {
+        crate::limits::string(self.frame, units, self.span)?;
+        self.bytes(crate::limits::text_bytes(units))
+    }
+}
+
 struct Call<'a> {
     text: &'a [u16],
     overload: &'a binding::Overload,
@@ -96,7 +129,7 @@ pub(super) fn invoke_utf16(
         | Op::ToUpperInvariant
         | Op::ToLowerInvariant
         | Op::ToUpperOrdinal
-        | Op::ToLowerOrdinal => call.case()?,
+        | Op::ToLowerOrdinal => call.case(frame)?,
         Op::Normalize | Op::IsNormalized => call.normalize(frame)?,
         Op::Trim | Op::TrimStart | Op::TrimEnd => call.trim(frame)?,
         Op::Split => call.split(frame)?,
@@ -220,20 +253,24 @@ impl Call<'_> {
         // Count UTF-16 elements before staging a converted array.
         let charge = |len| {
             if self.overload.params[index] == Param::CharArray {
-                crate::limits::collection(frame, len, self.span)?;
+                crate::limits::materialized_items::<u16>(frame, len, self.span)?;
             }
             Ok::<(), Error>(())
         };
         match v {
             Value::Null => Ok(Utf16::Borrowed(&[])),
             Value::String(s) => {
-                if frame.execution_limits().collection_items.is_some() {
+                if frame.execution_limits().collection_items.is_some()
+                    || frame.execution_limits().heap_bytes.is_some()
+                {
                     charge(s.encode_utf16().count())?;
                 }
                 Ok(Utf16::encode(s))
             }
             Value::Utf16(u) => {
-                charge(u.len())?;
+                if self.overload.params[index] == Param::CharArray {
+                    crate::limits::collection(frame, u.len(), self.span)?;
+                }
                 Ok(Utf16::Borrowed(u))
             }
             Value::Object(h) if let Ok(Object::Array(a)) = frame.inspect(*h) => {
@@ -358,7 +395,7 @@ impl Call<'_> {
         Ok(name)
     }
 
-    fn case(&self) -> Result<Value> {
+    fn case(&self, frame: &Frame<'_>) -> Result<Value> {
         let name = if matches!(
             self.method,
             Op::ToUpperInvariant | Op::ToLowerInvariant | Op::ToUpperOrdinal | Op::ToLowerOrdinal
@@ -380,6 +417,7 @@ impl Call<'_> {
             Op::ToUpper | Op::ToUpperInvariant | Op::ToUpperOrdinal
         );
         let ordinal = matches!(self.method, Op::ToUpperOrdinal | Op::ToLowerOrdinal);
+        crate::limits::materialized_string(frame, self.text.len(), self.span)?;
         #[cfg(windows)]
         if !ordinal
             && pwsh_runtime::icu_version().is_none()
@@ -431,11 +469,12 @@ impl Call<'_> {
             if self.method == Op::IsNormalized {
                 return Ok(Value::Boolean(text.chars().eq(chars)));
             }
+            let budget = OutputBudget::new(frame, self.span);
             let mut result = String::new();
             let mut units = 0;
             for c in chars {
                 units += c.len_utf16();
-                crate::limits::string(frame, units, self.span)?;
+                budget.string(units)?;
                 result.push(c);
             }
             Ok(string(result))
@@ -458,21 +497,18 @@ impl Call<'_> {
         } else {
             self.string_arg(frame, 0)?
         };
-        let mut out = Buffer::with_capacity(self.text.len());
+        let budget = OutputBudget::new(frame, self.span);
+        let mut out = Buffer::default();
         let mut chars = self.text.iter().copied().peekable();
         while let Some(c) = chars.next() {
             if matches!(c, 13 | 10 | 12 | 0x85 | 0x2028 | 0x2029) {
                 if c == 13 && chars.peek() == Some(&10) {
                     chars.next();
                 }
-                crate::limits::string(
-                    frame,
-                    out.len().saturating_add(replacement.len()),
-                    self.span,
-                )?;
+                budget.string(out.len().saturating_add(replacement.len()))?;
                 out.extend_from_slice(&replacement);
             } else {
-                crate::limits::string(frame, out.len() + 1, self.span)?;
+                budget.string(out.len() + 1)?;
                 out.push(c)
             }
         }
@@ -562,7 +598,7 @@ impl Call<'_> {
                 if width <= units.len() {
                     return from_units(self.text, self.span);
                 }
-                crate::limits::string(frame, width, self.span)?;
+                crate::limits::materialized_string(frame, width, self.span)?;
                 let extra = width - units.len();
                 result = Buffer::with_capacity(width);
                 result.extend_from_slice(units);
@@ -580,7 +616,7 @@ impl Call<'_> {
                 self.at_most(index.into(), len, "startIndex")?;
                 let pos = index as usize;
                 let width = units.len().saturating_add(addition.len());
-                crate::limits::string(frame, width, self.span)?;
+                crate::limits::materialized_string(frame, width, self.span)?;
                 result = Buffer::with_capacity(width);
                 result.extend_from_slice(&units[..pos]);
                 result.extend_from_slice(&addition);
@@ -597,7 +633,7 @@ impl Call<'_> {
                     self.at_most(start.into(), len - i64::from(count), "startIndex")?;
                     &units[start as usize..start as usize + n]
                 };
-                crate::limits::collection(frame, slice.len(), self.span)?;
+                crate::limits::typed_array(frame, "Char", 1, slice.len(), self.span)?;
                 let items = slice.iter().copied().map(Value::Char).collect();
                 return Ok(Value::Object(
                     frame
@@ -640,10 +676,16 @@ impl Call<'_> {
                     units.len()
                 };
                 if remove {
+                    crate::limits::materialized_string(
+                        frame,
+                        units.len() - (end - from),
+                        self.span,
+                    )?;
                     result = Buffer::with_capacity(units.len() - (end - from));
                     result.extend_from_slice(&units[..from]);
                     result.extend_from_slice(&units[end..]);
                 } else {
+                    crate::limits::materialized_string(frame, end - from, self.span)?;
                     return from_units(&units[from..end], self.span);
                 }
             }

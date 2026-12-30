@@ -12,6 +12,7 @@ use pwsh_ast::Constant;
 use pwsh_ast::Nested;
 use pwsh_ast::Node;
 use pwsh_ast::Span;
+use pwsh_runtime::Array;
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Decimal;
 use pwsh_runtime::Frame;
@@ -365,7 +366,31 @@ pub(super) fn bind_string(
     value: &Value,
     span: Span,
 ) -> Result<Option<ClrString>, Error> {
-    let result = match value {
+    let result = convert_string(frame, value, span, None)?;
+    if let Some(text) = &result {
+        limits::value(frame, &Value::from(text.clone()), span)?;
+    }
+    Ok(result)
+}
+
+// A b-bit nonzero magnitude is at least 2^(b-1). This lower bound
+// on log10(2) never rejects a value whose decimal rendering would fit.
+// Keep the sign separate and validate the actual digits after formatting.
+fn decimal_units(n: &BigInt) -> usize {
+    let digits =
+        u128::from(n.bits().saturating_sub(1)) * 301_029_995_663_981 / 1_000_000_000_000_000 + 1;
+    usize::try_from(digits + u128::from(n.sign() == num_bigint::Sign::Minus)).unwrap_or(usize::MAX)
+}
+
+// An array cast validates these conversions against a single running
+// projection shared by all layers. Standalone bindings use bind_string.
+fn convert_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<Option<ClrString>, Error> {
+    Ok(match value {
         Value::NullString => Some(ClrString::Null),
         Value::TypeSignature(s) if s.definition().is_none() && !s.suffix().ends_with(']') => {
             Some(ClrString::Null)
@@ -376,13 +401,15 @@ pub(super) fn bind_string(
         Value::String(s) => Some(ClrString::Text(s.clone())),
         Value::Utf16(s) => Some(ClrString::Utf16(s.clone())),
         Value::Char(c @ 0xd800..=0xdfff) => Some(ClrString::Utf16([*c].into())),
-        Value::Object(_) => bind_utf16(frame, value, span)?.map(|s| ClrString::from_utf16(&s)),
+        Value::Object(_) => {
+            checked_utf16(frame, value, span, projected)?.map(|s| ClrString::from_utf16(&s))
+        }
+        Value::BigInteger(n) => {
+            preflight_decimal(frame, n, span, projected)?;
+            Some(ClrString::from(n.to_string()))
+        }
         _ => scalar_string(value).map(ClrString::from),
-    };
-    if let Some(text) = &result {
-        limits::value(frame, &Value::from(text.clone()), span)?;
-    }
-    Ok(result)
+    })
 }
 
 /// Bind a non-null method argument without converting aggregate output to a
@@ -392,7 +419,31 @@ pub(super) fn bind_utf16<'a>(
     value: &'a Value,
     span: Span,
 ) -> Result<Option<Utf16<'a>>, Error> {
-    let result = match encode_argument(frame, value, span) {
+    checked_utf16(frame, value, span, None)
+}
+
+pub(super) fn preflight_decimal(
+    frame: &Frame<'_>,
+    n: &BigInt,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<(), Error> {
+    let units = decimal_units(n);
+    if let Some(base) = projected {
+        limits::string(frame, units, span)?;
+        limits::heap_total(frame, base.saturating_add(limits::text_bytes(units)), span)
+    } else {
+        limits::materialized_string(frame, units, span)
+    }
+}
+
+fn checked_utf16<'a>(
+    frame: &mut Frame<'_>,
+    value: &'a Value,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<Option<Utf16<'a>>, Error> {
+    let result = match encode_argument(frame, value, span, projected) {
         // A stale list view cannot be converted. The caller chooses the
         // conversion error (cast or method argument) for this context.
         Err(Error::Invocation {
@@ -411,6 +462,7 @@ fn encode_argument<'a>(
     frame: &mut Frame<'_>,
     value: &'a Value,
     span: Span,
+    projected: Option<usize>,
 ) -> Result<Option<Utf16<'a>>, Error> {
     let h = match value {
         Value::NullString => return Ok(None),
@@ -423,6 +475,10 @@ fn encode_argument<'a>(
         Value::Char(c) => return Ok(Some(Utf16::unit(*c))),
         Value::Rune(c) => return Ok(Some(Utf16::rune(*c))),
         Value::Object(h) => *h,
+        Value::BigInteger(n) => {
+            preflight_decimal(frame, n, span, projected)?;
+            return Ok(Some(Utf16::encode(&n.to_string())));
+        }
         _ => return Ok(scalar_string(value).map(|s| Utf16::encode(&s))),
     };
     match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
@@ -446,6 +502,21 @@ fn encode_argument<'a>(
         }
         _ => return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s))),
     };
+    // A repeated alias contributes its text once per occurrence to the
+    // join. Guard each append using one snapshot of the fixed input graph.
+    let base = projected.or_else(|| {
+        frame
+            .execution_limits()
+            .heap_bytes
+            .map(|_| frame.heap_bytes())
+    });
+    let check = |frame: &Frame<'_>, units: usize| {
+        limits::string(frame, units, span)?;
+        if let Some(base) = base {
+            limits::heap_total(frame, base.saturating_add(limits::text_bytes(units)), span)?;
+        }
+        Ok::<(), Error>(())
+    };
     let mut units = Buffer::default();
     let field_separator = frame.output_field_separator.clone();
     let separator = field_separator
@@ -454,7 +525,7 @@ fn encode_argument<'a>(
     let mut first = true;
     while let Some(item) = stream.next(frame)? {
         if !first {
-            crate::limits::string(frame, units.len().saturating_add(separator.len()), span)?;
+            check(frame, units.len().saturating_add(separator.len()))?;
             units.extend_from_slice(&separator);
         }
         first = false;
@@ -462,8 +533,12 @@ fn encode_argument<'a>(
             Value::NullString => continue,
             Value::Char(c) => Utf16::unit(*c),
             Value::Utf16(_) | Value::String(_) => Utf16::string(&item).unwrap(),
+            Value::BigInteger(n) => {
+                check(frame, units.len().saturating_add(decimal_units(n)))?;
+                Utf16::encode(&n.to_string())
+            }
             Value::TypeSignature(signature) => {
-                limits::string(frame, units.len().saturating_add(signature.units()), span)?;
+                check(frame, units.len().saturating_add(signature.units()))?;
                 Utf16::encode(&signature.to_string())
             }
             other => {
@@ -476,7 +551,7 @@ fn encode_argument<'a>(
                 Utf16::encode(&text)
             }
         };
-        crate::limits::string(frame, units.len().saturating_add(part.len()), span)?;
+        check(frame, units.len().saturating_add(part.len()))?;
         units.extend_from_slice(&part);
     }
     if !units.is_empty() && matches!(field_separator, Some(ClrString::Null)) {
@@ -685,13 +760,28 @@ pub(super) fn convert(
         Elements(&'a str, crate::Stream),
         Finish(&'a str, usize),
     }
+    let mut heap = frame
+        .execution_limits()
+        .heap_bytes
+        .map(|_| frame.heap_usage());
     let mut work = vec![Work::Cast(&name, value)];
     let mut results = Vec::new();
     let mut total = 0usize;
-    let mut charge = |frame: &Frame<'_>, len: usize| {
+    // Reserve capacity for every in-flight layer, even before its child
+    // conversions finish. Aliased arrays of the requested type skip this
+    // charge because the cast returns the existing handle.
+    let mut charge = |frame: &Frame<'_>,
+                      heap: &mut Option<pwsh_runtime::HeapUsage>,
+                      element: &str,
+                      len: usize| {
         limits::collection(frame, len, span)?;
         total = total.checked_add(len).ok_or_else(unsupported)?;
-        limits::total(frame, total, span)
+        limits::total(frame, total, span)?;
+        if let Some(usage) = heap {
+            usage.add_bytes(Array::allocation_bytes(element, 1, len));
+            limits::heap_total(frame, usage.bytes(), span)?;
+        }
+        Ok::<(), Error>(())
     };
     while let Some(step) = work.pop() {
         match step {
@@ -708,9 +798,14 @@ pub(super) fn convert(
                 }
                 let Some((element, rank)) = split_array_type(name) else {
                     let converted = match (name, value) {
-                        ("String", value) => bind_string(frame, &value, span)?
-                            .ok_or_else(unsupported)?
-                            .into(),
+                        ("String", value) => convert_string(
+                            frame,
+                            &value,
+                            span,
+                            heap.as_ref().map(pwsh_runtime::HeapUsage::bytes),
+                        )?
+                        .ok_or_else(unsupported)?
+                        .into(),
                         ("Type", value) => crate::members::types::convert_type(frame, value, span)?,
                         ("Numerics.BigInteger", value @ Value::String(_)) => {
                             let n = big_integer(&value).ok_or_else(|| {
@@ -740,7 +835,11 @@ pub(super) fn convert(
                         }
                         (_, value) => scalar(frame, name, value, span).ok_or_else(unsupported)?,
                     };
-                    limits::value(frame, &converted, span)?;
+                    limits::per_value(frame, &converted, span)?;
+                    if let Some(usage) = &mut heap {
+                        usage.value(&converted);
+                        limits::heap_total(frame, usage.bytes(), span)?;
+                    }
                     results.push(converted);
                     continue;
                 };
@@ -790,12 +889,12 @@ pub(super) fn convert(
                 if element == "Char"
                     && let Value::Utf16(s) = &value
                 {
-                    charge(frame, s.len())?;
+                    charge(frame, &mut heap, element, s.len())?;
                     results.extend(s.iter().copied().map(Value::Char));
                 } else if element == "Char"
                     && let Value::String(s) = &value
                 {
-                    charge(frame, s.encode_utf16().count())?;
+                    charge(frame, &mut heap, element, s.encode_utf16().count())?;
                     results.extend(s.encode_utf16().map(Value::Char));
                 } else {
                     if let Value::Object(h) = &value
@@ -803,7 +902,7 @@ pub(super) fn convert(
                     {
                         // Check the whole layer before visiting it. A cursor
                         // avoids staging a copy and a work item per element.
-                        charge(frame, array.len())?;
+                        charge(frame, &mut heap, element, array.len())?;
                         work.push(Work::Elements(element, crate::Stream::Array(*h, 0)));
                         continue;
                     }
@@ -821,7 +920,7 @@ pub(super) fn convert(
                             message,
                         }
                     })?;
-                    charge(frame, entries.len())?;
+                    charge(frame, &mut heap, element, entries.len())?;
                     work.extend(entries.into_iter().rev().map(|v| Work::Cast(element, v)));
                 }
             }
@@ -852,6 +951,7 @@ pub(super) fn new_array(
     let mut name = canonical.as_str();
     let mut dims = args;
     let mut layers = Vec::new();
+    let mut bytes = 0usize;
     let mut parents = 1usize;
     let mut total = 0usize;
     while !dims.is_empty() {
@@ -877,6 +977,8 @@ pub(super) fn new_array(
         if parents != 0 {
             limits::collection(frame, len, span)?;
         }
+        bytes = bytes
+            .saturating_add(parents.saturating_mul(Array::allocation_bytes(element, rank, len)));
         layers.push((element, lengths, parents, len));
         limits::total(
             frame,
@@ -887,6 +989,17 @@ pub(super) fn new_array(
         total = total.checked_add(parents).ok_or_else(unsupported)?;
         dims = rest;
         name = element;
+    }
+    // Each inner array occupies a slot, including every empty child in
+    // e.g. new(n,0). The default value is immutable and shared across leaves.
+    let default = Value::default_for(name).ok_or_else(unsupported)?;
+    if frame.execution_limits().heap_bytes.is_some() {
+        let mut usage = frame.heap_usage();
+        usage.add_bytes(bytes);
+        if parents != 0 {
+            usage.value(&default);
+        }
+        limits::heap_total(frame, usage.bytes(), span)?;
     }
     // A jagged constructor with multiple lengths creates distinct inner
     // arrays, whereas [int[][]]::new(n) leaves n null references.
@@ -901,7 +1014,7 @@ pub(super) fn new_array(
             items.try_reserve_exact(len).map_err(|_| unsupported())?;
             match &mut children {
                 Some(children) => items.extend(children.take(len)),
-                None => items.resize(len, Value::default_for(element).ok_or_else(unsupported)?),
+                None => items.resize(len, default.clone()),
             }
             let h = frame
                 .typed_array(element, dimensions.clone(), items)
@@ -971,11 +1084,40 @@ pub(super) fn index(
         // IList slices index each element independently. Missing positions
         // and invalidated range getters yield null without enumeration.
         let count = frame.list_count(*h).unwrap_or(0);
+        if slice {
+            limits::array::<Value>(frame, indices.len(), span)?;
+            if frame.execution_limits().heap_bytes.is_some() && count != 0 {
+                // A SyncRoot read can lazily box entries. Reserve their
+                // identities and the result together before the first read.
+                let mut selected = Vec::new();
+                for key in &indices {
+                    if let Some(i) = position(count, subscript(key).ok_or_else(unsupported)?) {
+                        selected.push(i);
+                    }
+                }
+                let growth = frame
+                    .list_slice_growth_bytes(*h, &selected)
+                    .map_err(|_| unsupported())?;
+                limits::heap(
+                    frame,
+                    growth.saturating_add(Array::allocation_bytes("Object", 1, indices.len())),
+                    span,
+                )?;
+            }
+        }
         let mut values = Vec::with_capacity(indices.len());
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;
             let value = match position(count, n) {
-                Some(i) => frame.list_item(*h, i).map_err(|_| unsupported())?,
+                Some(i) => {
+                    if !slice && frame.execution_limits().heap_bytes.is_some() {
+                        let growth = frame
+                            .list_item_growth_bytes(*h, i)
+                            .map_err(|_| unsupported())?;
+                        limits::heap(frame, growth, span)?;
+                    }
+                    frame.list_item(*h, i).map_err(|_| unsupported())?
+                }
                 None => Value::Null,
             };
             if !slice {
@@ -990,10 +1132,16 @@ pub(super) fn index(
     }
     if matches!(object, Some(Object::View(_))) {
         let entries = enumerable(frame, target.clone(), span)?;
+        let mut budget = slice
+            .then(|| crate::operators::ArrayBudget::new(frame, "Object", span))
+            .transpose()?;
         let mut values = Vec::new();
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;
             if let Some(i) = position(entries.len(), n) {
+                if let Some(budget) = &mut budget {
+                    budget.check(frame, values.len() + 1)?;
+                }
                 values.push(entries[i].clone())
             }
         }
@@ -1021,6 +1169,7 @@ pub(super) fn index(
         if !matches!(indices.first(), Some(Value::Object(_))) {
             return element(&indices);
         }
+        limits::array::<Value>(frame, indices.len(), span)?;
         for coords in indices {
             let Value::Object(h) = coords else {
                 return Err(unsupported());
@@ -1031,6 +1180,9 @@ pub(super) fn index(
             output.push(element(coords)?);
         }
     } else {
+        let mut budget = slice
+            .then(|| crate::operators::ArrayBudget::new(frame, "Object", span))
+            .transpose()?;
         for key in &indices {
             let n = || subscript(key).ok_or_else(unsupported);
             let value = match object {
@@ -1056,6 +1208,9 @@ pub(super) fn index(
                 _ => position(1, n()?).map(|_| target.clone()),
             };
             if let Some(value) = value {
+                if let Some(budget) = &mut budget {
+                    budget.check(frame, output.len() + 1)?;
+                }
                 output.push(value);
             }
         }
@@ -1111,6 +1266,7 @@ pub(super) fn set_index(
             let index = position(items.len(), subscript(&key).ok_or_else(unsupported)?)
                 .ok_or_else(unsupported)?;
             let text = bind_string(frame, &value, span)?.ok_or_else(unsupported)?;
+            limits::value(frame, &Value::from(text.clone()), span)?;
             frame
                 .replace_string(*h, index, text)
                 .map_err(|_| unsupported())
@@ -1141,6 +1297,14 @@ pub(super) fn set_index(
             if let Value::Int32(i) = key
                 && map.order() == Order::Ordered
             {
+                if frame.execution_limits().heap_bytes.is_some()
+                    && (i as usize) < map.entries().len()
+                {
+                    let growth = frame
+                        .dictionary_index_heap_growth(*h, i as usize, true)
+                        .map_err(|_| unsupported())?;
+                    limits::heap(frame, growth, span)?;
+                }
                 frame
                     .set_key_at(*h, i as usize, value)
                     .map_err(|_| Error::Invocation {
@@ -1155,10 +1319,12 @@ pub(super) fn set_index(
                     message: capacity_error(n),
                 })
             } else {
-                if !matches!(key, Value::Null | Value::AutomationNull)
-                    && map.get_key(frame.key(&key)).is_none()
-                {
-                    limits::dictionary_insert(frame, map, span)?;
+                if !matches!(key, Value::Null | Value::AutomationNull) {
+                    if map.get_key(frame.key(&key)).is_none() {
+                        limits::dictionary_key_insert(frame, map, &key, span)?;
+                    } else if frame.execution_limits().heap_bytes.is_some() {
+                        limits::heap(frame, map.replacement_heap_growth(frame.key(&key)), span)?;
+                    }
                 }
                 frame.set_key(*h, key, value).map_err(|e| {
                     if e == pwsh_runtime::Error::IndexOutOfBounds {

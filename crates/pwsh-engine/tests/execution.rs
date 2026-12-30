@@ -624,9 +624,27 @@ fn record(frame: &pwsh_runtime::Frame<'_>, event: pwsh_engine::Event) -> Result<
 }
 
 fn native_result(source: &str, input: &[String]) -> Result<Value, String> {
+    let result = run_with_heap_policy(source, input, None);
+    assert_eq!(
+        run_with_heap_policy(source, input, Some(usize::MAX)),
+        result,
+        "heap accounting changed execution of {source}"
+    );
+    result
+}
+
+fn run_with_heap_policy(
+    source: &str,
+    input: &[String],
+    heap_bytes: Option<usize>,
+) -> Result<Value, String> {
     use pwsh_engine::Error;
     use std::ops::ControlFlow;
     let mut session = pwsh_runtime::Session::default();
+    session.set_execution_limits(pwsh_engine::ExecutionLimits {
+        heap_bytes,
+        ..Default::default()
+    });
     let mut records = Vec::new();
     let result = pwsh_engine::execute(&mut session, source, input, |frame, event| {
         // Snapshot at emission, before any subsequent mutation of the graph.

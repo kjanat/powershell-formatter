@@ -170,7 +170,7 @@ pub(in crate::members) fn property(
                     } else {
                         0
                     };
-                    crate::limits::string(
+                    crate::limits::materialized_string(
                         frame,
                         signature.full_name_units().saturating_add(extra),
                         span,
@@ -183,7 +183,13 @@ pub(in crate::members) fn property(
                     Some(string(text))
                 }
                 Property::GenericTypeArguments if constructed => {
-                    crate::limits::collection(frame, signature.parameters().len(), span)?;
+                    crate::limits::typed_array(
+                        frame,
+                        "Type",
+                        1,
+                        signature.parameters().len(),
+                        span,
+                    )?;
                     Some(array(frame, "Type", signature.parameters().to_vec(), span)?)
                 }
                 Property::GenericTypeParameters => Some(array(frame, "Type", Vec::new(), span)?),

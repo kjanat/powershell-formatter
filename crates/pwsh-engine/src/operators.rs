@@ -1,5 +1,6 @@
 mod big_integer;
 mod collections;
+pub(super) use collections::ArrayBudget;
 mod conversion;
 use super::*;
 use compile::Relation;
@@ -58,7 +59,18 @@ pub(super) fn repeat(
     if count == 1 {
         return Ok(text.clone());
     }
-    limits::string(frame, len.saturating_mul(count), span)?;
+    let units = len.saturating_mul(count);
+    limits::materialized_string(frame, units, span)?;
+    if let Value::String(s) = text
+        && s.len() > len.saturating_mul(2)
+    {
+        // Some BMP text occupies more bytes in the native UTF-8 payload.
+        limits::heap(
+            frame,
+            limits::text_bytes(0).saturating_add(s.len().saturating_mul(count)),
+            span,
+        )?;
+    }
     match text {
         Value::String(s) => Ok(Value::String(s.repeat(count).into())),
         Value::Utf16(units) => Ok(Value::from_utf16(&units.repeat(count))),
@@ -122,13 +134,16 @@ pub(super) fn compare(
     };
     // Always return an array, even for zero or one match. Compare just
     // one level so nested, possibly cyclic arrays retain their identity.
+    let mut budget = collections::ArrayBudget::new(frame, "Object", span)?;
     let mut matched = Vec::new();
     while let Some(item) = stream.next(frame)? {
         if compare_scalar(frame, relation, ignore_case, &item, r, span)? {
-            limits::collection(frame, matched.len() + 1, span)?;
+            budget.check(frame, matched.len() + 1)?;
             matched.push(item);
         }
     }
+    // Unmatched tail items can also allocate cursor boxes.
+    budget.check(frame, matched.len())?;
     Ok(Value::Object(
         frame
             .array(matched)

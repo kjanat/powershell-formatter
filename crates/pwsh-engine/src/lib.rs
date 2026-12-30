@@ -7,6 +7,9 @@
 //!
 //! [ExecutionLimits] are optional per-session host policy. The default has
 //! no native budget. A breach aborts execution with [Error::ResourceLimit].
+//! Set [ExecutionLimits::heap_bytes] to charge live storage across the session,
+//! including values retained from earlier runs. Inspect [Session::heap_bytes]
+//! between calls and [Frame::heap_bytes] inside a sink.
 //! Streaming a range does not materialize it. Use a step budget or cancellation
 //! to stop long pipelines. See the [runtime documentation](pwsh_runtime) for
 //! managed execution and the lifetime of retained objects.
@@ -49,7 +52,6 @@ use compile::Op;
 use compile::Program;
 pub use compile::compile;
 use data::Argument;
-use expressions::enumerable;
 use expressions::eval;
 use expressions::read;
 use pwsh_ast::InvocationOperator;
@@ -210,10 +212,12 @@ impl Scope<'_> {
         if let Some(pending) = &self.pending {
             match &pending.stream {
                 Stream::Array(h, _) | Stream::Cursor(h, _) => roots.push(Value::Object(*h)),
-                Stream::Values(rest) => trace_values(roots, rest.as_slice()),
+                Stream::Scalar(rest) => trace_values(roots, rest.as_slice()),
                 Stream::Batches(batches) => {
                     for rest in batches {
-                        trace_values(roots, rest.as_slice());
+                        let (a, b) = rest.as_slices();
+                        trace_values(roots, a);
+                        trace_values(roots, b);
                     }
                 }
                 Stream::Range(..) | Stream::Done => {}
@@ -344,6 +348,7 @@ fn assign<'a>(
                 null_conditional: false,
             } => {
                 let receiver = read(ast, scopes, frame, *expression)?;
+                frame.account_operand(&receiver);
                 if let Ok(key) = name(ast, *member) {
                     Target::Member(receiver, key, ast.span(id))
                 } else if let Value::Object(h) = receiver
@@ -360,6 +365,7 @@ fn assign<'a>(
                                 .into(),
                         );
                     }
+                    frame.account_operand(&key);
                     Target::Index(receiver, key, ast.span(id))
                 } else {
                     return Err(Error::Unsupported(ast.span(id)));
@@ -369,11 +375,13 @@ fn assign<'a>(
                 target,
                 index,
                 null_conditional: false,
-            } => Target::Index(
-                read(ast, scopes, frame, *target)?,
-                read(ast, scopes, frame, *index)?,
-                ast.span(*left),
-            ),
+            } => {
+                let receiver = read(ast, scopes, frame, *target)?;
+                frame.account_operand(&receiver);
+                let key = read(ast, scopes, frame, *index)?;
+                frame.account_operand(&key);
+                Target::Index(receiver, key, ast.span(*left))
+            }
             _ => Target::Variable(*left),
         });
         id = *right;
@@ -425,7 +433,29 @@ fn store(
     targets: Vec<Target<'_>>,
     value: Value,
 ) -> Result<(), Error> {
-    for target in targets.into_iter().rev() {
+    let mut targets = targets;
+    while let Some(target) = targets.pop() {
+        // A completed capture hands its buffer to the array. Refresh the
+        // scopes after that transfer and after each write in a chain.
+        if frame.execution_limits().heap_bytes.is_some() {
+            let span = match target {
+                Target::Variable(id) => ast.span(id),
+                Target::Index(_, _, s) | Target::Member(_, _, s) => s,
+            };
+            limits::scopes(frame, scopes, span)?;
+            for target in targets.iter().chain([&target]) {
+                match target {
+                    Target::Member(v, ..) => frame.account_operand(v),
+                    Target::Index(v, key, _) => {
+                        frame.account_operand(v);
+                        frame.account_operand(key);
+                    }
+                    Target::Variable(_) => {}
+                }
+            }
+            frame.account_operand(&value);
+            limits::heap(frame, 0, span)?;
+        }
         // Variables copy a boxed value type. Object slots retain the box,
         // even in a chain that also assigns to a variable.
         match target {
@@ -444,14 +474,22 @@ fn store(
                 if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
                     && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
             {
+                let is_key = key.eq_ignore_ascii_case("Key");
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .entry_write_growth(h, is_key, &value)
+                        .map_err(|_| Error::Unsupported(span))?;
+                    limits::heap(frame, bytes, span)?;
+                }
                 frame
-                    .set_entry(h, key.eq_ignore_ascii_case("Key"), value.clone())
+                    .set_entry(h, is_key, value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
             }
             Target::Member(Value::Object(h), key, span)
                 if key.eq_ignore_ascii_case("Value")
                     && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
             {
+                limits::reference_writes(frame, &[(h, &value)], span)?;
                 frame
                     .set_reference(h, value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
@@ -475,16 +513,34 @@ fn store(
                 if frame.is_read_only(h) {
                     return Err(data::read_only(span));
                 }
-                if let Ok(Object::Dictionary(map)) = frame.inspect(h)
-                    && map.get(key).is_none()
-                {
-                    limits::text(frame, key, span)?;
-                    limits::dictionary_insert(frame, map, span)?;
+                let name = Value::String(key.into());
+                if let Ok(Object::Dictionary(map)) = frame.inspect(h) {
+                    let insert = map.get(key).is_none();
+                    if insert {
+                        limits::text(frame, key, span)?;
+                        limits::collection(
+                            frame,
+                            map.entries().len().max(map.lookup_entries().len()) + 1,
+                            span,
+                        )?;
+                    }
+                    if frame.execution_limits().heap_bytes.is_some() {
+                        let mut usage = frame.heap_usage();
+                        if insert || map.order() == Order::Ordered {
+                            usage.value(&name);
+                        }
+                        usage.add_bytes(if insert {
+                            map.insertion_heap_growth()
+                        } else {
+                            map.replacement_heap_growth(frame.key(&name))
+                        });
+                        limits::heap_total(frame, usage.bytes(), span)?;
+                    }
                 }
                 frame
-                    .set(
+                    .set_key(
                         h,
-                        key,
+                        name,
                         if value == Value::AutomationNull {
                             Value::Null
                         } else {
@@ -544,9 +600,7 @@ fn store(
             }
             Target::Variable(target) => {
                 let key = writable(ast, target, false)?;
-                let value = frame
-                    .copy_entry(value.clone())
-                    .map_err(|_| Error::InvalidArgumentHandle)?;
+                let value = limits::copy_entry(frame, value.clone(), ast.span(target))?;
                 if key == "_" {
                     let owner = scopes
                         .last()
@@ -603,6 +657,7 @@ fn call<'a>(
             });
         }
     }
+    limits::items::<Scope<'_>>(frame, 1, ast.span(id))?;
     let mut child = block(ast, *body, stages)?;
     child.function = Some(declared);
     let params = match &ast[*body] {
@@ -635,12 +690,13 @@ fn call<'a>(
         }
         let key = writable(ast, *name, true)?;
         let value = read(ast, scopes, frame, arg)?;
-        child.variables.insert(
-            key,
-            frame
-                .copy_entry(value)
-                .map_err(|_| Error::InvalidArgumentHandle)?,
-        );
+        if frame.execution_limits().heap_bytes.is_some() {
+            frame.account_operand(&value);
+            limits::heap(frame, 0, ast.span(arg))?;
+        }
+        child
+            .variables
+            .insert(key, limits::copy_entry(frame, value, ast.span(arg))?);
     }
     Ok(child)
 }
@@ -748,8 +804,8 @@ impl Stages {
 }
 
 enum Stream {
-    Values(std::vec::IntoIter<Value>),
-    Batches(Vec<std::vec::IntoIter<Value>>),
+    Scalar(Option<Value>),
+    Batches(Vec<std::collections::VecDeque<Value>>),
     Array(pwsh_runtime::Handle, usize),
     Cursor(pwsh_runtime::Handle, Span),
     Range(range::Range),
@@ -778,12 +834,12 @@ impl Stream {
     fn next(&mut self, frame: &mut Frame<'_>) -> Result<Option<Value>, Error> {
         Ok(match self {
             Self::Cursor(h, span) => return members::cursors::next(frame, *h, *span),
-            Self::Values(values) => values.next(),
+            Self::Scalar(value) => value.take(),
             Self::Batches(batches) => loop {
                 let Some(batch) = batches.last_mut() else {
                     break None;
                 };
-                if let Some(item) = batch.next() {
+                if let Some(item) = batch.pop_front() {
                     break Some(item);
                 }
                 batches.pop();
@@ -822,6 +878,7 @@ fn output(
         && let Op::Binary(Binary::Range, left, right) = ast.op(*expression)
     {
         let a = read(ast, scopes, frame, *left)?;
+        frame.account_operand(&a);
         let b = read(ast, scopes, frame, *right)?;
         return Ok(Stream::Range(range::Range::new(
             frame,
@@ -841,11 +898,9 @@ fn output(
             let value = if direct_input {
                 value
             } else {
-                frame
-                    .copy_entry(value)
-                    .map_err(|_| Error::InvalidArgumentHandle)?
+                limits::copy_entry(frame, value, ast.span(id))?
             };
-            Stream::Values(enumerable(frame, value, ast.span(id))?.into_iter())
+            Stream::Scalar((value != Value::AutomationNull).then_some(value))
         }
         None => Stream::Done,
     })
@@ -1084,16 +1139,17 @@ fn release_collectors(scopes: &mut [Scope<'_>], exit: bool) -> Option<Pending> {
         let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
         // A return or exit releases existing buffers as separate streams.
         // Never concatenate outer and inner assignments into a larger array.
-        let mut batches = Vec::new();
+        let mut batches = Vec::<std::collections::VecDeque<Value>>::new();
         if let Some((stages, first)) = captures.next() {
             scope.stages = stages;
-            batches.push(first.outputs.into_iter());
-            batches.extend(captures.map(|(_, inner)| inner.outputs.into_iter()));
+            batches.push(first.outputs.into());
+            batches
+                .extend(captures.map(|(_, inner)| std::collections::VecDeque::from(inner.outputs)));
         }
         if let Some(assignment) = scope.assignment.take() {
-            batches.push(assignment.outputs.into_iter());
+            batches.push(assignment.outputs.into());
         }
-        batches.retain(|b| b.len() != 0);
+        batches.retain(|b| !b.is_empty());
         if !batches.is_empty() {
             batches.reverse();
             return Some(Pending {
@@ -1124,11 +1180,13 @@ fn execute_scoped(
     }
     let mut scopes = vec![block(ast, ast.root(), Stages::default())?];
     let mut frame = session.frame();
+    let metered = frame.execution_limits().heap_bytes.is_some();
     let mut remaining = frame.execution_limits().steps;
     let mut threshold = 64;
     let mut roots = Vec::new();
     let mut inputs = input.iter();
     let mut empty_process = input.is_empty();
+    let mut streaming = false;
     while !scopes.is_empty() {
         if cancelled() {
             return Ok(ControlFlow::Break(()));
@@ -1140,7 +1198,24 @@ fn execute_scoped(
                 span: ast.span(ast.root()),
             })?;
         }
-        if frame.live_objects() >= threshold {
+        // With a heap budget, collect before charging the next statement.
+        // Otherwise short-lived garbage could trip the budget before the
+        // normal object-count threshold is reached.
+        let continuing = std::mem::take(&mut streaming);
+        // Once a variable has a reference cell, that cell owns its value.
+        // Keep the name for lookup but release any superseded Rc payload.
+        if metered && !continuing {
+            for scope in &mut scopes {
+                for key in scope.references.get_mut().keys() {
+                    if let Some(old) = scope.variables.get_mut(key) {
+                        *old = Value::Null;
+                    }
+                }
+            }
+        }
+        if !continuing
+            && ((metered && frame.live_objects() != 0) || frame.live_objects() >= threshold)
+        {
             for scope in &scopes {
                 scope.trace(&mut roots);
             }
@@ -1151,6 +1226,11 @@ fn execute_scoped(
             threshold = frame.live_objects().saturating_mul(2).max(64);
         }
         let top = scopes.len() - 1;
+        if metered && !continuing {
+            frame.output_field_separator = None;
+            let source = scopes[top].remaining.first().copied().unwrap_or(ast.root());
+            limits::scopes(&mut frame, &scopes, ast.span(source))?;
+        }
         let scope = &mut scopes[top];
         if let Some(event) = scope.deferred_event.take().transpose()?
             && emit(&frame, event).is_break()
@@ -1180,7 +1260,15 @@ fn execute_scoped(
             if value == Value::AutomationNull {
                 continue;
             }
-            limits::value(&frame, &value, ast.span(ast.root()))?;
+            // Ranges yield inline scalars. An array yields existing values
+            // already included in the live arena. Draining either cannot
+            // increase the heap unless a consumer stores a record.
+            let stable = metered && matches!(pending.stream, Stream::Array(..) | Stream::Range(..));
+            if stable {
+                limits::per_value(&frame, &value, ast.span(ast.root()))?;
+            } else {
+                limits::value(&frame, &value, ast.span(ast.root()))?;
+            }
             match pending.stages.split_first() {
                 Some((Stage::Assign { owner, branch }, _)) => {
                     let sink = match branch {
@@ -1192,6 +1280,17 @@ fn execute_scoped(
                     }
                     .expect("active assignment");
                     limits::collection(&frame, sink.outputs.len() + 1, ast.span(sink.rhs))?;
+                    if metered && sink.outputs.len() == sink.outputs.capacity() {
+                        let growth = pwsh_runtime::HeapUsage::vec_growth::<Value>(
+                            sink.outputs.capacity(),
+                            sink.outputs.len() + 1,
+                        );
+                        let mut usage = frame.heap_usage();
+                        usage.value(&value);
+                        usage.add_bytes(growth);
+                        limits::heap_total(&frame, usage.bytes(), ast.span(sink.rhs))?;
+                    }
+                    streaming = stable && sink.outputs.len() < sink.outputs.capacity();
                     sink.outputs.push(value);
                 }
                 Some((Stage::ForEach { script, owner }, tail)) => {
@@ -1232,6 +1331,7 @@ fn execute_scoped(
                     scopes.push(consumer);
                 }
                 None => {
+                    streaming = stable;
                     let record = frame.retain(value).expect("frame output");
                     if emit(&frame, Event::Success(record)).is_break() {
                         return Ok(ControlFlow::Break(()));
@@ -1256,7 +1356,10 @@ fn execute_scoped(
             let value = match outputs.len() {
                 0 => Value::AutomationNull,
                 1 => outputs.pop().unwrap(),
-                _ => Value::Object(frame.array(outputs).expect("pipeline values")),
+                _ => {
+                    limits::heap_slot(&frame, ast.span(ast.root()))?;
+                    Value::Object(frame.array(outputs).expect("pipeline values"))
+                }
             };
             if let Err(e) = store(ast, &mut scopes, &mut frame, targets, value)
                 && let Some(event) = commands::runtime_error(&scopes, &frame, e)?
@@ -1275,6 +1378,14 @@ fn execute_scoped(
                     .next()
                     .map(|s| {
                         limits::text(&frame, s, ast.span(process))?;
+                        if metered {
+                            limits::heap(
+                                &frame,
+                                limits::text_bytes(s.encode_utf16().count())
+                                    .max(s.len().saturating_add(2 * size_of::<usize>())),
+                                ast.span(process),
+                            )?;
+                        }
                         Ok(Value::String(s.as_str().into()))
                     })
                     .transpose()?
@@ -1283,7 +1394,13 @@ fn execute_scoped(
                 // Writes in begin cannot supply the process input.
                 None
             } else {
-                scope.variables.get("_").cloned()
+                scope
+                    .references
+                    .borrow()
+                    .get("_")
+                    .and_then(|h| frame.reference_value(*h).ok())
+                    .or_else(|| scope.variables.get("_"))
+                    .cloned()
             };
             if begin.is_some()
                 || value.is_some()
@@ -1396,9 +1513,20 @@ fn invoke_scoped(
                 .map_err(|_| Error::InvalidArgumentHandle)?;
         }
     }
+    // A caller may have released retained values or changed the limit.
+    // Object arguments can be raw handles, so protect those during collection.
     let mut frame = session.frame();
+    if frame.execution_limits().heap_bytes.is_some() {
+        frame
+            .collect(arguments)
+            .map_err(|_| Error::InvalidArgumentHandle)?;
+        let mut usage = pwsh_runtime::HeapUsage::default();
+        usage.values(arguments);
+        frame.replace_execution_heap(usage);
+        limits::heap(&frame, 0, span)?;
+    }
     for arg in arguments {
-        limits::value(&frame, arg, span)?;
+        limits::per_value(&frame, arg, span)?;
     }
     let value = members::invoke(
         &mut frame,
@@ -1409,6 +1537,8 @@ fn invoke_scoped(
     )?;
     if let Some(v) = &value {
         limits::value(&frame, v, span)?;
+    } else {
+        limits::heap(&frame, 0, span)?;
     }
     Ok(value.map(|value| {
         frame

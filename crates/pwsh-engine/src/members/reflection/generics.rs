@@ -297,7 +297,7 @@ pub(super) fn invoke(
                 if let Some(def) = signature.definition() {
                     names.push(Some(format!("{def}{}", signature.suffix())));
                 } else {
-                    crate::limits::string(frame, signature.units(), call.span)?;
+                    crate::limits::materialized_string(frame, signature.units(), call.span)?;
                     names.push(Some(signature.to_string()));
                 }
                 continue;

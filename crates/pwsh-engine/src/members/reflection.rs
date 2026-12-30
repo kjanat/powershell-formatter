@@ -50,7 +50,7 @@ fn sequence(
     values: Vec<Value>,
     span: Span,
 ) -> Result<Value, Error> {
-    crate::limits::collection(frame, values.len(), span)?;
+    crate::limits::array::<Value>(frame, values.len(), span)?;
     frame
         .metadata_sequence(kind, values)
         .map(Value::Object)
@@ -93,7 +93,7 @@ fn array(
     items: Vec<Value>,
     span: Span,
 ) -> Result<Value, Error> {
-    crate::limits::collection(frame, items.len(), span)?;
+    crate::limits::typed_array(frame, element, 1, items.len(), span)?;
     frame
         .typed_array(element, vec![items.len()], items)
         .map(Value::Object)
@@ -159,7 +159,7 @@ fn metadata_owner<'a>(
     if let Value::TypeSignature(signature) = receiver
         && signature.definition().is_some()
     {
-        crate::limits::string(frame, signature.full_name_units(), span)?;
+        crate::limits::materialized_string(frame, signature.full_name_units(), span)?;
         return Ok(Cow::Owned(encode(&signature.full_name()).into_owned()));
     }
     Ok(Cow::Borrowed(name))
@@ -436,7 +436,7 @@ pub(super) fn invoke(
                 return Err(call.null("parameterTypes"));
             }
             let mut types = arguments(frame, params);
-            crate::limits::collection(frame, types.len(), span)?;
+            crate::limits::materialized_items::<Value>(frame, types.len(), span)?;
             for ty in &mut types {
                 if let Value::String(s) = ty {
                     *ty = types::literal(s, span).map_err(|_| call.null("parameterTypes"))?;
@@ -466,7 +466,7 @@ pub(super) fn invoke(
                 Op::GetFunctionPointerReturnType => pointer.result().clone(),
                 Op::GetFunctionPointerParameterTypes => {
                     let types = pointer.parameters();
-                    crate::limits::collection(frame, types.len(), span)?;
+                    crate::limits::typed_array(frame, "Type", 1, types.len(), span)?;
                     array(frame, "Type", types.to_vec(), span)?
                 }
                 _ => types_array(frame, "", span)?,
@@ -478,7 +478,7 @@ pub(super) fn invoke(
                 && p.suffix() == "[]" =>
         {
             let element = p.with_suffix("");
-            crate::limits::string(frame, element.units(), span)?;
+            crate::limits::materialized_string(frame, element.units(), span)?;
             return Err(call.error(
                 "ArgumentException",
                 format!("The type '{element}' may not be used as a type argument."),
@@ -537,7 +537,7 @@ pub(super) fn invoke(
                 && p.definition().is_some()
                 && p.suffix().is_empty() =>
         {
-            crate::limits::collection(frame, p.parameters().len(), span)?;
+            crate::limits::typed_array(frame, "Type", 1, p.parameters().len(), span)?;
             array(frame, "Type", p.parameters().to_vec(), span)?
         }
         (Op::GetGenericArguments, []) => array(frame, "Type", generic_arguments(name), span)?,

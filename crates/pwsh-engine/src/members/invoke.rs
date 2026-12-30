@@ -281,6 +281,7 @@ pub(crate) fn invoke_expression(
                     continue;
                 }
                 Op::Copy => {
+                    super::check_binding(frame, span)?;
                     return Ok(Some(Value::Object(
                         frame
                             .bind(*m.clone())
@@ -549,6 +550,7 @@ pub(crate) fn invoke_expression(
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
         {
+            crate::limits::reference_writes(frame,&[(h,value)],span)?;
             frame.set_reference(h, value.clone()).map_err(runtime)?;
             return Ok(None);
         }
@@ -622,7 +624,7 @@ pub(crate) fn invoke_expression(
                                 format!("Item has already been added. Key in dictionary: '{original}'  Key being added: '{added}'"),
                             ));
                         }
-                        crate::limits::dictionary_insert(frame, map, span)?;
+                        crate::limits::dictionary_key_insert(frame, map, key, span)?;
                         frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
@@ -642,6 +644,10 @@ pub(crate) fn invoke_expression(
                         if let Value::Int32(i) = index
                             && map.order() == Order::Ordered && overload.params.first()==Some(&Param::Int)
                         {
+                            if frame.execution_limits().heap_bytes.is_some() && (*i as usize)<map.entries().len() {
+                                let bytes=frame.dictionary_index_heap_growth(*h,*i as usize,true).map_err(runtime)?;
+                                crate::limits::heap(frame,bytes,span)?;
+                            }
                             frame.set_key_at(*h, *i as usize, value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_SET_RANGE.into()),
                                 pwsh_runtime::Error::NullKey => exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()),
@@ -649,7 +655,9 @@ pub(crate) fn invoke_expression(
                             })?;
                         } else {
                             if map.get_key(frame.key(index)).is_none() {
-                                crate::limits::dictionary_insert(frame, map, span)?;
+                                crate::limits::dictionary_key_insert(frame, map, index, span)?;
+                            } else if frame.execution_limits().heap_bytes.is_some(){
+                                crate::limits::heap(frame,map.replacement_heap_growth(frame.key(index)),span)?;
                             }
                             frame.set_key(*h, index.clone(), value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_ITEM_RANGE.into()),
@@ -659,6 +667,10 @@ pub(crate) fn invoke_expression(
                         return Ok(None);
                     }
                     (Op::Remove, [key]) => {
+                        if frame.execution_limits().heap_bytes.is_some(){
+                            let bytes=frame.removal_heap_growth(*h,key).map_err(runtime)?;
+                            crate::limits::heap(frame,bytes,span)?;
+                        }
                         frame.remove_key(*h, key).map_err(runtime)?;
                         return Ok(None);
                     }
@@ -666,7 +678,13 @@ pub(crate) fn invoke_expression(
                         frame.clear(*h).map_err(runtime)?;
                         return Ok(None);
                     }
-                    (Op::Clone, []) => Value::Object(frame.clone_dictionary(*h).map_err(runtime)?),
+                    (Op::Clone, []) => {
+                        crate::limits::collection(frame, map.entries().len(), span)?;
+                        if frame.execution_limits().heap_bytes.is_some(){
+                            crate::limits::heap(frame, map.clone_heap_bytes(), span)?;
+                        }
+                        Value::Object(frame.clone_dictionary(*h).map_err(runtime)?)
+                    }
                     _ => return collections::invoke(frame, *h, op, args, span, &exception),
                 },
                 Object::Array(a) => match (op, args) {
@@ -792,6 +810,7 @@ pub(crate) fn invoke_expression(
                         None => Value::Int32(-1),
                     },
                     (Op::Clone, []) => {
+                        crate::limits::typed_array(frame,a.element_type(),a.dimensions().len(),a.len(),span)?;
                         let (element, dimensions, items) = (a.element_type().to_owned(), a.dimensions().to_vec(), a.to_vec());
                         Value::Object(frame.typed_array(&element, dimensions, items).map_err(runtime)?)
                     }

@@ -87,6 +87,15 @@ impl ManagedObject {
             Payload::Method { .. } => "System.Management.Automation.PSMethod".into(),
         }
     }
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        // Instances are charged by the managed interpreter. The adapter
+        // for a bound method keeps a native receiver and member name.
+        if let Payload::Method { receiver, name } = &self.0 {
+            usage.value(receiver);
+            usage.text(name);
+        }
+    }
+
     pub fn receiver(&self) -> Option<&Value> {
         match &self.0 {
             Payload::Method { receiver, .. } => Some(receiver),

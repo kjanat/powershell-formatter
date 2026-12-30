@@ -297,6 +297,14 @@ fn dictionary_property(
     }))
 }
 
+fn check_binding(frame: &Frame<'_>, span: Span) -> Result<(), Error> {
+    crate::limits::heap(
+        frame,
+        pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::BoundMember>(),
+        span,
+    )
+}
+
 // None means no member. A present member whose value is null participates
 // in member-access enumeration and shadows methods in the usual way.
 fn property(
@@ -340,9 +348,8 @@ fn property(
         return Ok(Some(value));
     }
     if let Some(mut method) = resolve(frame, receiver, folded) {
-        method.receiver = frame
-            .copy_entry(method.receiver)
-            .map_err(|_| unsupported())?;
+        method.receiver = crate::limits::copy_entry(frame, method.receiver, span)?;
+        check_binding(frame, span)?;
         return Ok(Some(Value::Object(
             frame.bind(method).map_err(|_| unsupported())?,
         )));
@@ -564,6 +571,8 @@ pub(super) fn read(
     let mut empty = std::collections::HashSet::new();
     let mut progress = 0;
     let mut results = Vec::new();
+    let mut projection = None;
+    let mut live = 0;
     let mut value = receiver;
     loop {
         if let Some(found) = property(frame, &value, key, &folded, span)? {
@@ -574,9 +583,35 @@ pub(super) fn read(
             if !items.is_empty() || frame.is_managed(&value) {
                 progress += 1;
             }
-            crate::limits::collection(frame, results.len().saturating_add(items.len()), span)?;
+            let count = results.len().saturating_add(items.len());
+            crate::limits::collection(frame, count, span)?;
+            // Retain a single identity set across the projection. Refresh
+            // it after a getter can have changed the underlying heap.
+            if frame.execution_limits().heap_bytes.is_some()
+                && (projection.is_none()
+                    || live != frame.live_objects()
+                    || frame.is_managed(&value))
+            {
+                let mut usage = frame.heap_usage();
+                for item in &results {
+                    usage.value(item);
+                }
+                projection = Some(usage);
+                live = frame.live_objects();
+            }
             for item in &items {
-                crate::limits::value(frame, item, span)?;
+                crate::limits::per_value(frame, item, span)?;
+                if let Some(usage) = &mut projection {
+                    usage.value(item);
+                }
+            }
+            if let Some(usage) = &projection {
+                let array = if count > 1 {
+                    pwsh_runtime::Array::allocation_bytes("Object", 1, count)
+                } else {
+                    0
+                };
+                crate::limits::heap_total(frame, usage.bytes().saturating_add(array), span)?;
             }
             results.extend(items);
         } else if let Value::Object(h) = value

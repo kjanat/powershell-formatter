@@ -1,5 +1,8 @@
 #![doc = include_str!("../README.md")]
 
+mod accounting;
+mod heap;
+pub use heap::HeapUsage;
 mod managed;
 pub use managed::ManagedError;
 pub use managed::ManagedLimits;
@@ -348,13 +351,25 @@ pub struct Handle {
 #[must_use = "dropping the last retained root permits collection"]
 #[derive(Clone, Debug)]
 pub struct Retained {
-    value: Value,
+    value: RetainedValue,
     _root: Option<Rc<()>>,
+}
+
+// Inline scalars require no allocation. Host-held strings and other
+// heap-backed scalars must remain visible to the session across runs,
+// including when the host only enables accounting after retaining them.
+#[derive(Clone, Debug)]
+enum RetainedValue {
+    Inline(Value),
+    Shared(Rc<Value>),
 }
 
 impl Retained {
     pub fn value(&self) -> &Value {
-        &self.value
+        match &self.value {
+            RetainedValue::Inline(v) => v,
+            RetainedValue::Shared(v) => v,
+        }
     }
 }
 
@@ -476,6 +491,9 @@ struct Slot {
 /// These do not change managed VM limits or restrict direct host heap operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExecutionLimits {
+    /// Aggregate native heap bytes for this session, including retained
+    /// roots, live execution values and container backing storage.
+    pub heap_bytes: Option<usize>,
     /// Elements per materialization, including dictionary entries, pipeline
     /// captures and the total slots of a single jagged construction or cast.
     pub collection_items: Option<usize>,
@@ -494,6 +512,7 @@ pub struct ExecutionLimits {
 #[derive(Default)]
 pub struct Session {
     execution_limits: ExecutionLimits,
+    retained_scalars: std::collections::HashMap<accounting::ScalarId, Weak<Value>>,
     culture: globalization::Culture,
     time_zone: Option<TimeZone>,
     clock: Option<std::time::SystemTime>,
@@ -523,6 +542,7 @@ impl Session {
     pub fn frame(&mut self) -> Frame<'_> {
         Frame {
             session: self,
+            execution_heap: HeapUsage::default(),
             output_field_separator: None,
         }
     }
@@ -568,6 +588,7 @@ impl Session {
     }
 
     fn trace(&mut self, roots: &[Value]) {
+        self.retained_scalars.retain(|_, v| v.strong_count() != 0);
         // Mark on enqueue so a million aliases still need one work entry.
         self.marked.resize(self.slots.len(), false);
         self.marked.fill(false);
@@ -676,6 +697,7 @@ impl Session {
 /// on early error, cancellation or unwinding.
 pub struct Frame<'a> {
     session: &'a mut Session,
+    execution_heap: HeapUsage,
     /// Active caller's $OFS for conversions of collections to strings.
     /// None selects the default space. Resolved text holds no heap handles.
     pub output_field_separator: Option<ClrString>,
@@ -876,6 +898,7 @@ impl Frame<'_> {
         } else {
             None
         };
+        let value = self.session.retain_scalar(value);
         Ok(Retained { value, _root: root })
     }
 

@@ -97,6 +97,7 @@ pub(super) fn invoke(
             return Err(missing());
         };
         let (k, v) = *pair.clone();
+        crate::limits::reference_writes(frame, &[(key, &k), (value, &v)], span)?;
         frame.set_reference(key, k).map_err(runtime)?;
         frame.set_reference(value, v).map_err(runtime)?;
         return Ok(None);

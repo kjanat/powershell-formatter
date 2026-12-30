@@ -113,21 +113,46 @@ impl Call<'_> {
         Ok(None)
     }
 
-    // A range can be smaller than its backing list. Growth affects the
-    // entire list, and Clone copies even the elements outside the range.
-    fn check_backing_size(&self, frame: &Frame<'_>, additional: usize) -> Result<(), Error> {
-        if frame.execution_limits().collection_items.is_none() && additional == 0 {
-            return Ok(());
+    pub(super) fn check_boxes(&self, frame: &Frame<'_>, h: Handle) -> Result<(), Error> {
+        if frame.execution_limits().heap_bytes.is_some() {
+            let bytes = frame
+                .list_box_growth_bytes(h)
+                .map_err(|e| self.runtime(e))?;
+            crate::limits::heap(frame, bytes, self.span)?;
         }
+        Ok(())
+    }
+
+    // Growth through a range affects the entire backing list. Even a
+    // same-size splice can detach an ordered dictionary's lookup table.
+    fn check_splice(
+        &self,
+        frame: &Frame<'_>,
+        start: usize,
+        removed: usize,
+        replacement: &[Value],
+    ) -> Result<(), Error> {
         let root = frame.list_root(self.h).map_err(|e| self.runtime(e))?;
         let total = frame.list_count(root).map_err(|e| self.runtime(e))?;
-        crate::limits::collection(frame, total.saturating_add(additional), self.span)
+        let inserted = replacement.len();
+        let required = total.saturating_sub(removed).saturating_add(inserted);
+        if inserted > removed {
+            crate::limits::collection(frame, required, self.span)?;
+        }
+        if frame.execution_limits().heap_bytes.is_some() {
+            let bytes = frame
+                .list_splice_growth_bytes(self.h, start, removed, replacement)
+                .map_err(|e| self.runtime(e))?;
+            crate::limits::heap(frame, bytes, self.span)?;
+        }
+        Ok(())
     }
 
     pub(super) fn list(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {
         let h = self.h;
         let runtime = |e| self.runtime(e);
         let len = frame.list_window_count(h).map_err(runtime)?;
+        let list_bytes = pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::List>();
         let range = matches!(frame.inspect(h),Ok(Object::List(l)) if l.is_range());
         // A range rejects trimming unconditionally. GetRange checks its
         // explicit offsets before checking for concurrent modification.
@@ -139,6 +164,7 @@ impl Call<'_> {
         }
         if let (Op::GetRange, [i, count]) = (self.method, self.args) {
             let r = self.range(i, count, len)?;
+            crate::limits::heap(frame, list_bytes, self.span)?;
             return frame
                 .list_range(h, r.start, r.len())
                 .map(|x| Some(Value::Object(x)))
@@ -164,7 +190,17 @@ impl Call<'_> {
                 return Ok(None);
             }
             (Op::Clone, []) => {
-                self.check_backing_size(frame, 0)?;
+                let root = frame.list_root(h).map_err(runtime)?;
+                let total = frame.list_count(root).map_err(runtime)?;
+                crate::limits::collection(frame, total, self.span)?;
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .list_box_growth_bytes(root)
+                        .map_err(runtime)?
+                        .saturating_add(list_bytes * if root == h { 1 } else { 2 })
+                        .saturating_add(total.saturating_mul(size_of::<Value>()));
+                    crate::limits::heap(frame, bytes, self.span)?;
+                }
                 return frame
                     .clone_list(h)
                     .map(|h| Some(Value::Object(h)))
@@ -175,10 +211,12 @@ impl Call<'_> {
         let mut output = None;
         let (start, removed, replacement) = match (self.method, self.args) {
             (Op::ReadItem | Op::Item, [i]) => {
-                return frame
-                    .list_item(h, self.position(i, len, false)?)
-                    .map(Some)
-                    .map_err(runtime);
+                let index = self.position(i, len, false)?;
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame.list_item_growth_bytes(h, index).map_err(runtime)?;
+                    crate::limits::heap(frame, bytes, self.span)?;
+                }
+                return frame.list_item(h, index).map(Some).map_err(runtime);
             }
             (Op::WriteItem, [i, v]) => (self.position(i, len, false)?, 1, vec![v.clone()]),
             (Op::Add, [v]) => {
@@ -228,6 +266,7 @@ impl Call<'_> {
                 }
             }
             _ => {
+                self.check_boxes(frame, h)?;
                 let mut items = frame.list_boxes(h).map_err(runtime)?;
                 match (self.method, self.args) {
                     (Op::ToArray, _) => return self.to_array(frame, items),
@@ -242,8 +281,8 @@ impl Call<'_> {
                 (0, len, items)
             }
         };
-        if replacement.len() > removed {
-            self.check_backing_size(frame, replacement.len() - removed)?;
+        if replacement.len() > removed || frame.execution_limits().heap_bytes.is_some() {
+            self.check_splice(frame, start, removed, &replacement)?;
         }
         frame
             .splice_list(h, start, removed, replacement)

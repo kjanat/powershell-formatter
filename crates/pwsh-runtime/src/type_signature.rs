@@ -84,6 +84,40 @@ fn display_parts(mut name: &str) -> impl Iterator<Item = &str> {
 }
 
 impl TypeSignature {
+    pub(super) fn allocation_ids(&self) -> (*const (), Option<*const ()>) {
+        (
+            Rc::as_ptr(&self.node).cast(),
+            self.suffix.as_ref().map(|s| Rc::as_ptr(s).cast()),
+        )
+    }
+
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        let mut pending = vec![self];
+        while let Some(sig) = pending.pop() {
+            if let Some(suffix) = &sig.suffix
+                && usage.unique(suffix)
+            {
+                usage.add_bytes(suffix.text.len());
+            }
+            if !usage.unique(&sig.node) {
+                continue;
+            }
+            usage.add_items::<Value>(sig.node.parameters.capacity());
+            if let Kind::Generic { assembly_names, .. } = &sig.node.kind {
+                usage.add_items::<&str>(assembly_names.capacity());
+            }
+            for child in std::iter::once(sig.result()).chain(sig.parameters()) {
+                match child {
+                    Value::TypeSignature(nested) => pending.push(nested),
+                    Value::Type(name) => {
+                        usage.unique(name);
+                    }
+                    _ => unreachable!("validated type operand"),
+                }
+            }
+        }
+    }
+
     /// Construct a function pointer from named types or other signatures.
     pub fn function_pointer(
         result: Value,

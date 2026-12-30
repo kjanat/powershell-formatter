@@ -61,7 +61,7 @@ impl Separators<'_> {
 
 impl Call<'_> {
     fn variadic_chars(&self, frame: &Frame<'_>, parameter: &str) -> Result<Utf16<'_>> {
-        crate::limits::collection(frame, self.args.len(), self.span)?;
+        crate::limits::materialized_items::<u16>(frame, self.args.len(), self.span)?;
         self.args
             .iter()
             .enumerate()
@@ -89,6 +89,7 @@ impl Call<'_> {
                         s = head
                     }
                 }
+                crate::limits::materialized_string(frame, s.len(), self.span)?;
                 return from_units(s, self.span);
             }
             [_] if matches!(self.overload.params, [Param::CharArray | Param::ReadChars]) => {
@@ -98,7 +99,9 @@ impl Call<'_> {
             _ => self.variadic_chars(frame, "trimChars")?,
         };
         let units = self.text;
-        from_units(trim_slice(units, left, right, &chars), self.span)
+        let trimmed = trim_slice(units, left, right, &chars);
+        crate::limits::materialized_string(frame, trimmed.len(), self.span)?;
+        from_units(trimmed, self.span)
     }
 
     fn split_args(
@@ -186,6 +189,20 @@ impl Call<'_> {
         let trim = flags.contains(StringSplitOptions::TRIM_ENTRIES);
         let units = self.text;
         let mut parts = Vec::new();
+        let budget = OutputBudget::new(frame, self.span);
+        let mut bytes = pwsh_runtime::Array::allocation_bytes("String", 1, 0);
+        budget.bytes(bytes)?;
+        // Each token owns a distinct CLR string. Include every previous
+        // token until the entire typed array is transferred to the heap.
+        let mut append = |parts: &mut Vec<Value>, token: &[u16]| -> Result<()> {
+            crate::limits::collection(frame, parts.len() + 1, self.span)?;
+            bytes = bytes
+                .saturating_add(size_of::<Value>())
+                .saturating_add(crate::limits::text_bytes(token.len()));
+            budget.bytes(bytes)?;
+            parts.push(from_units(token, self.span)?);
+            Ok(())
+        };
         let mut start = 0;
         let mut i = 0;
         // Count limits returned fields. After consuming count-1 fields,
@@ -201,16 +218,14 @@ impl Call<'_> {
                 if parts.len() == count - 1 {
                     break;
                 }
-                crate::limits::collection(frame, parts.len() + 1, self.span)?;
-                parts.push(from_units(token, self.span)?);
+                append(&mut parts, token)?;
             }
             i += width;
             start = i;
         }
         let tail = trim_slice(&units[start..], trim, trim, &[]);
         if count > 0 && !(remove_empty && tail.is_empty()) {
-            crate::limits::collection(frame, parts.len() + 1, self.span)?;
-            parts.push(from_units(tail, self.span)?);
+            append(&mut parts, tail)?;
         }
         frame
             .typed_array("String", vec![parts.len()], parts)

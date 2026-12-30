@@ -91,7 +91,7 @@ impl Range {
         let len = self.next.map_or(0, |start| {
             (start.abs_diff(self.end) as usize).saturating_add(1)
         });
-        limits::collection(frame, len, span)?;
+        limits::array::<Value>(frame, len, span)?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(len)

@@ -81,7 +81,7 @@ fn joined_names(frame: &Frame<'_>, args: &[Value], span: Span) -> Result<String>
             });
         units = units.saturating_add(*len);
     }
-    crate::limits::string(frame, units, span)?;
+    crate::limits::materialized_string(frame, units, span)?;
     let mut text = String::new();
     for (i, arg) in args.iter().enumerate() {
         if i != 0 {
@@ -255,14 +255,11 @@ pub(in crate::members) fn enum_argument<T: StringEnum>(
                 return Ok(valid);
             }
             // Mixed arrays report the converted names, not the inputs.
+            let budget = OutputBudget::new(frame, span);
             let mut text = String::new();
             for (i, arg) in array.iter().enumerate() {
                 let name = converted(arg)?.into().to_string();
-                crate::limits::string(
-                    frame,
-                    text.len().saturating_add(name.len() + usize::from(i != 0)),
-                    span,
-                )?;
+                budget.string(text.len().saturating_add(name.len() + usize::from(i != 0)))?;
                 if i != 0 {
                     text.push(',');
                 }

@@ -14,6 +14,25 @@ fn invalid(_: pwsh_runtime::Error) -> Error {
     Error::InvalidArgumentHandle
 }
 
+// GetObjectData can change the type before adding its first field. Apply
+// the same budget check as a direct SetType call before either path commits.
+pub(super) fn set_type(
+    frame: &mut Frame<'_>,
+    h: Handle,
+    ty: Rc<str>,
+    span: Span,
+) -> Result<(), Error> {
+    if frame.execution_limits().heap_bytes.is_some()
+        && let Object::SerializationInfo(info) = frame.inspect(h).map_err(invalid)?
+        && info.object_type != ty
+    {
+        let mut usage = frame.heap_usage();
+        usage.text(&ty);
+        crate::limits::heap_total(frame, usage.bytes(), span)?;
+    }
+    frame.set_serialization_type(h, ty).map_err(invalid)
+}
+
 pub(super) fn add(
     frame: &mut Frame<'_>,
     h: Handle,
@@ -32,6 +51,14 @@ pub(super) fn add(
         && info.field(&name).is_none()
     {
         crate::limits::collection(frame, info.fields.len() + 1, span)?;
+        if frame.execution_limits().heap_bytes.is_some() {
+            let mut usage = frame.heap_usage();
+            usage.clr(&name);
+            usage.text(&declared);
+            usage.value(&value);
+            usage.add_bytes(info.field_growth_bytes());
+            crate::limits::heap_total(frame, usage.bytes(), span)?;
+        }
     }
     if !frame
         .add_field(
@@ -101,6 +128,11 @@ pub(super) fn property(
         }
         Object::FieldCursor(c) if key == Property::Current => {
             return Ok(Some(if c.current().is_some() {
+                crate::limits::heap(
+                    frame,
+                    pwsh_runtime::Session::slot_bytes() + size_of::<SerializationField>(),
+                    span,
+                )?;
                 Value::Object(frame.current_field(h).map_err(invalid)?)
             } else {
                 Value::Null
@@ -240,6 +272,11 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
     }
     match (op, call.args) {
         (Op::GetEnumerator, []) => {
+            crate::limits::heap(
+                frame,
+                pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::FieldCursor>(),
+                call.span,
+            )?;
             return Ok(Some(Value::Object(frame.field_cursor(h).map_err(invalid)?)));
         }
         (Op::MoveNext | Op::Reset, []) => {
@@ -248,11 +285,12 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
         }
         (Op::SetType, [ty]) => {
             let ty = call.type_argument(frame, ty, 0)?;
-            frame.set_serialization_type(h, ty).map_err(invalid)?;
+            set_type(frame, h, ty, call.span)?;
             return Ok(None);
         }
         (Op::WriteAssemblyName | Op::WriteFullTypeName, [v]) => {
             let text = call.text(frame, v, "value")?;
+            crate::limits::value(frame, &Value::from(text.clone()), call.span)?;
             frame
                 .set_serialization_name(h, op == Op::WriteAssemblyName, text)
                 .map_err(invalid)?;

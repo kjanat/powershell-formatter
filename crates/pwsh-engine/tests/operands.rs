@@ -81,11 +81,21 @@ fn observe(session: &mut Session, source: &str) -> Json {
 #[test]
 fn pinned_operand_results() {
     let mut session = Session::default();
+    let mut metered = Session::default();
+    metered.set_execution_limits(pwsh_engine::ExecutionLimits {
+        heap_bytes: Some(usize::MAX),
+        ..Default::default()
+    });
     let mut failures = 0;
     operand_grid::visit(
         include_str!("../../../tests/execution/operands.jsonl"),
         |source, expected| {
             let actual = observe(&mut session, source);
+            assert_eq!(
+                observe(&mut metered, source),
+                actual,
+                "heap accounting changed {source}"
+            );
             if &actual != expected {
                 failures += 1;
                 eprintln!("{source} expected {expected}, got {actual}");

@@ -112,7 +112,7 @@ fn binary(
             ClrString::Text(s) => s.encode_utf16().count(),
             ClrString::Utf16(s) => s.len(),
         };
-        limits::string(frame, units(&left).saturating_add(units(&right)), span)?;
+        limits::materialized_string(frame, units(&left).saturating_add(units(&right)), span)?;
         if let (ClrString::Text(a), ClrString::Text(b)) = (&left, &right) {
             return Ok(Value::String(format!("{a}{b}").into()));
         }
@@ -191,7 +191,7 @@ fn schedule(
         }
         Node::ConvertExpression { child, .. } => visit(*child),
         Node::ArrayLiteral { elements } => {
-            limits::collection(frame, elements.len(), ast.span(id))?;
+            limits::array::<Value>(frame, elements.len(), ast.span(id))?;
             for n in elements.iter().rev() {
                 visit(*n)
             }
@@ -217,6 +217,7 @@ fn schedule(
                 .execution_limits()
                 .collection_items
                 .unwrap_or(usize::MAX);
+            limits::heap_slot(frame, ast.span(id))?;
             let h = frame.dictionary(Order::Unordered);
             frame
                 .set_initial_capacity(h, key_value_pairs.len().min(hint))
@@ -241,6 +242,23 @@ pub(super) fn eval(
     frame: &mut Frame<'_>,
     root: NodeId,
 ) -> Result<Option<Value>, Error> {
+    if frame.execution_limits().heap_bytes.is_none() {
+        return evaluate(ast, scopes, frame, root, None);
+    }
+    let base = frame.replace_execution_heap(Default::default());
+    frame.replace_execution_heap(base.clone());
+    let result = evaluate(ast, scopes, frame, root, Some(&base));
+    frame.replace_execution_heap(base);
+    result
+}
+
+fn evaluate(
+    ast: &Program,
+    scopes: &[Scope<'_>],
+    frame: &mut Frame<'_>,
+    root: NodeId,
+    base: Option<&pwsh_runtime::HeapUsage>,
+) -> Result<Option<Value>, Error> {
     let mut work = vec![Work::Visit(root)];
     let mut values: Vec<Option<Value>> = Vec::new();
     let push =
@@ -251,7 +269,23 @@ pub(super) fn eval(
             values.push(result);
             Ok::<(), Error>(())
         };
+    let mut consumed = false;
     while let Some(task) = work.pop() {
+        // Consumers need the combined cost of all operands. Drop that
+        // snapshot before visiting the next sibling so dead temporaries
+        // cannot be charged against its literals.
+        let consuming = !matches!(task, Work::Visit(_));
+        if let Some(base) = base
+            && (consumed || consuming)
+        {
+            let mut active = base.clone();
+            for v in values.iter().flatten() {
+                active.value(v);
+            }
+            frame.replace_execution_heap(active);
+            limits::heap(frame, 0, ast.span(root))?;
+        }
+        consumed = consuming;
         let id = match task {
             Work::Visit(id) => {
                 match ast.op(id) {
@@ -327,7 +361,7 @@ pub(super) fn eval(
                     });
                 }
                 if let Ok(Object::Dictionary(d)) = frame.inspect(h) {
-                    limits::dictionary_insert(frame, d, span)?;
+                    limits::dictionary_key_insert(frame, d, &key, span)?;
                 }
                 frame
                     .set_key(h, key, value)
@@ -341,12 +375,21 @@ pub(super) fn eval(
                     && value != Value::AutomationNull
                 {
                     if let Some(mut stream) = Stream::collection(frame, &value, span)? {
+                        let allowance = limits::remaining_heap(frame);
                         while let Some(item) = stream.next(frame)? {
-                            limits::collection(frame, values.len() - start + 1, span)?;
-                            push(&mut values, frame, Some(item), span)?;
+                            let count = values.len() - start + 1;
+                            limits::collection(frame, count, span)?;
+                            if let Some(available) = allowance
+                                && (matches!(stream, Stream::Cursor(..))
+                                    || count > available / size_of::<Value>())
+                            {
+                                limits::items::<Value>(frame, count, span)?;
+                            }
+                            limits::per_value(frame, &item, span)?;
+                            values.push(Some(item));
                         }
                     } else {
-                        limits::collection(frame, values.len() - start + 1, span)?;
+                        limits::materialized_items::<Value>(frame, values.len() - start + 1, span)?;
                         values.push(Some(value));
                     }
                 }
@@ -359,13 +402,17 @@ pub(super) fn eval(
         let unsupported = || Error::Unsupported(span);
         let args = values.split_off(start);
         if matches!(&ast[id], Node::ArrayExpression { .. }) {
+            limits::array::<Value>(frame, args.len(), span)?;
             let items = args.into_iter().flatten().collect();
             values.push(Some(array(frame, items)));
             continue;
         }
         let mut args = args.into_iter().map(|v| v.unwrap_or(Value::Null));
         let result = match &ast[id] {
-            Node::ArrayLiteral { .. } => array(frame, args.collect()),
+            Node::ArrayLiteral { .. } => {
+                limits::array::<Value>(frame, args.len(), span)?;
+                array(frame, args.collect())
+            }
             Node::TypeExpression { type_name } => {
                 if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
                     Value::Type(declared.into())
@@ -417,15 +464,38 @@ pub(super) fn eval(
                     else {
                         return Err(unsupported());
                     };
-                    let entries: Vec<_> = map
-                        .entries()
-                        .map(|(k, v)| (k.to_owned(), v.clone()))
-                        .collect();
+                    let count = map.entries().len();
+                    limits::heap_slot(frame, span)?;
                     let ordered = frame.dictionary(Order::Ordered);
                     frame
-                        .set_initial_capacity(ordered, entries.len())
+                        .set_initial_capacity(ordered, count)
                         .map_err(|_| unsupported())?;
-                    for (k, v) in entries {
+                    // Copy handles one at a time instead of staging another table.
+                    let mut remaining = limits::remaining_heap(frame);
+                    for i in 0..count {
+                        let Object::Dictionary(source) =
+                            frame.inspect(h).map_err(|_| unsupported())?
+                        else {
+                            unreachable!()
+                        };
+                        let (k, v) = source
+                            .entries()
+                            .nth(i)
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .unwrap();
+                        if let Some(left) = &mut remaining {
+                            let Object::Dictionary(dest) =
+                                frame.inspect(ordered).map_err(|_| unsupported())?
+                            else {
+                                unreachable!()
+                            };
+                            let bytes =
+                                dest.key_insertion_heap_growth(matches!(k, Value::Object(_)));
+                            if *left < bytes {
+                                limits::heap(frame, bytes, span)?;
+                            }
+                            *left = left.saturating_sub(bytes);
+                        }
                         frame.set_key(ordered, k, v).map_err(|_| unsupported())?;
                     }
                     Value::Object(ordered)

@@ -18,10 +18,19 @@ impl Call<'_> {
             Object::Array(a) => Ok(a.to_vec()),
             Object::StringCollection(items) => Ok(items.iter().cloned().map(Value::from).collect()),
             Object::View(v) if v.kind != ViewKind::Entries => Ok(enumerate_view(frame, *v)),
-            Object::View(_) | Object::List(_) => frame.list_boxes(h).map_err(|e| self.runtime(e)),
+            Object::View(_) | Object::List(_) => {
+                self.check_boxes(frame, h)?;
+                frame.list_boxes(h).map_err(|e| self.runtime(e))
+            }
             Object::Dictionary(map) => {
                 // Snapshot the table before allocating the destination's
                 // independent DictionaryEntry boxes in the same frame.
+                let bytes = pwsh_runtime::Session::slot_bytes() + size_of::<(Value, Value)>();
+                crate::limits::heap(
+                    frame,
+                    bytes.saturating_mul(map.lookup_entries().len()),
+                    self.span,
+                )?;
                 let pairs = map.lookup_entries().cloned().collect::<Vec<_>>();
                 pairs
                     .into_iter()
@@ -257,6 +266,7 @@ impl Call<'_> {
                 return Err(self.cast_error(frame, v, ty));
             }
         }
+        crate::limits::typed_array(frame, ty, 1, items.len(), self.span)?;
         let h = frame
             .typed_array(ty, vec![items.len()], items)
             .map_err(|e| self.runtime(e))?;

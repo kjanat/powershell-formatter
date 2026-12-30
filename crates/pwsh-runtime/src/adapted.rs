@@ -90,7 +90,65 @@ pub struct SerializationInfo {
     pub full_name: Option<ClrString>,
 }
 
+impl SerializationField {
+    pub(super) fn account(&self, usage: &mut HeapUsage) {
+        usage.clr(&self.name);
+        usage.text(&self.declared);
+        usage.value(&self.value);
+    }
+}
+
+fn account_fields(usage: &mut HeapUsage, fields: &Rc<Vec<SerializationField>>) {
+    if usage.unique(fields) {
+        usage.add_items::<SerializationField>(fields.capacity());
+        for field in fields.iter() {
+            field.account(usage);
+        }
+    }
+}
+
 impl SerializationInfo {
+    pub(super) fn account(&self, usage: &mut HeapUsage) {
+        usage.text(&self.object_type);
+        account_fields(usage, &self.fields);
+        usage.add_items::<(ClrString, usize)>(self.positions.capacity());
+        for name in self.positions.keys() {
+            usage.clr(name);
+        }
+        for text in [&self.assembly, &self.full_name].into_iter().flatten() {
+            usage.clr(text);
+        }
+    }
+
+    /// Additional storage needed for a new field. A cursor can retain the
+    /// previous field vector, forcing copy-on-write even with spare capacity.
+    pub fn field_growth_bytes(&self) -> usize {
+        let required = self.fields.len().saturating_add(1);
+        let mut bytes = if Rc::strong_count(&self.fields) > 1 {
+            let capacity =
+                HeapUsage::grown_capacity::<SerializationField>(self.fields.len(), required);
+            size_of::<[usize; 2]>()
+                .saturating_add(size_of::<Vec<SerializationField>>())
+                .saturating_add(capacity.saturating_mul(size_of::<SerializationField>()))
+        } else {
+            HeapUsage::vec_growth::<SerializationField>(self.fields.capacity(), required)
+        };
+        // SerializationInfo only appends entries. Its index grows from
+        // three to seven usable buckets, then doubles at each expansion.
+        let old_capacity = self.positions.capacity();
+        if required > old_capacity {
+            let next = match old_capacity {
+                0 => 3,
+                3 => 7,
+                _ => old_capacity.saturating_mul(2),
+            };
+            bytes = bytes.saturating_add(
+                (next - old_capacity).saturating_mul(size_of::<(ClrString, usize)>()),
+            );
+        }
+        bytes
+    }
+
     pub fn field(&self, name: &ClrString) -> Option<&SerializationField> {
         self.positions.get(name).map(|&i| &self.fields[i])
     }
@@ -110,6 +168,14 @@ pub struct FieldCursor {
 }
 
 impl FieldCursor {
+    pub(super) fn account(&self, usage: &mut HeapUsage) {
+        account_fields(usage, &self.fields);
+    }
+
+    pub fn has_next(&self) -> bool {
+        self.position < self.fields.len()
+    }
+
     pub fn current(&self) -> Option<&SerializationField> {
         self.fields.get(self.position.checked_sub(1)?)
     }
@@ -136,6 +202,35 @@ impl Frame<'_> {
             type_name,
         }))))
     }
+    /// Extra storage for a boxed copy. Both fields share their payloads.
+    pub fn entry_copy_bytes(&self, value: &Value) -> usize {
+        if let Value::Object(h) = value
+            && matches!(self.inspect(*h), Ok(Object::Entry(_)))
+        {
+            Session::slot_bytes() + size_of::<(Value, Value)>()
+        } else {
+            0
+        }
+    }
+
+    /// A session alias copies a boxed entry. Local aliases and direct
+    /// writes into variable cells store the supplied value as-is.
+    pub fn reference_write_growth(&self, h: Handle, value: &Value) -> usize {
+        if let Ok(Object::Reference(r)) = self.inspect(h)
+            && matches!(
+                r.target,
+                ReferenceTarget::Alias {
+                    kind: VariableKind::Session,
+                    ..
+                }
+            )
+        {
+            self.entry_copy_bytes(value)
+        } else {
+            0
+        }
+    }
+
     pub fn set_reference(&mut self, h: Handle, value: Value) -> Result<(), Error> {
         self.session.validate(&value)?;
         // A session variable copies boxed value types. A function slot

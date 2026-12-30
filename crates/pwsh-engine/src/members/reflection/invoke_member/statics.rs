@@ -33,7 +33,7 @@ pub(super) fn create(
                 let detail=format!("count ('{count}') must be a non-negative value. (Parameter 'count')\nActual value was {count}.");
                 call.error("ArgumentOutOfRangeException",detail)
             })?;
-            crate::limits::string(frame, count, call.span)?;
+            crate::limits::materialized_string(frame, count, call.span)?;
             Value::from_utf16(&vec![*c; count])
         }
         ("System.String", [Value::Object(h), rest @ ..]) => {
@@ -53,7 +53,7 @@ pub(super) fn create(
             } else {
                 &chars[..]
             };
-            crate::limits::string(frame, chars.len(), call.span)?;
+            crate::limits::materialized_string(frame, chars.len(), call.span)?;
             let units = chars
                 .iter()
                 .map(|value| match value {
@@ -98,7 +98,7 @@ fn concatenate(
             .len()
             .saturating_add(sep.len())
             .saturating_add(part.len());
-        crate::limits::string(frame, len, span)?;
+        crate::limits::materialized_string(frame, len, span)?;
         result.extend_from_slice(sep);
         result.extend_from_slice(&part);
     }

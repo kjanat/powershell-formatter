@@ -308,13 +308,10 @@ impl<'a> Candidate<'a> {
                 .and_then(|n| n.strip_suffix("[]"))
                 .ok_or(Error::Unsupported(span))?;
             let items = args.split_off(params.len() - 1);
-            crate::limits::collection(frame, items.len(), span)?;
+            let element = element.strip_prefix("System.").unwrap_or(element);
+            crate::limits::typed_array(frame, element, 1, items.len(), span)?;
             let array = frame
-                .typed_array(
-                    element.strip_prefix("System.").unwrap_or(element),
-                    vec![items.len()],
-                    items,
-                )
+                .typed_array(element, vec![items.len()], items)
                 .map_err(|_| Error::Unsupported(span))?;
             args.push(Value::Object(array));
         }

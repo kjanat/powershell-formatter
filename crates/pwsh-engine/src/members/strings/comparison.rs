@@ -429,7 +429,8 @@ impl Call<'_> {
                 "The value cannot be an empty string. (Parameter 'oldValue')".into(),
             ));
         }
-        let mut result = Buffer::with_capacity(text.len());
+        let budget = OutputBudget::new(frame, self.span);
+        let mut result = Buffer::default();
         let mut start = 0;
         mode.visit_matches(text, &old, |found| {
             if found.start < start {
@@ -439,17 +440,13 @@ impl Call<'_> {
                 .len()
                 .saturating_add(found.start - start)
                 .saturating_add(new.len());
-            crate::limits::string(frame, len, self.span)?;
+            budget.string(len)?;
             result.extend_from_slice(&text[start..found.start]);
             result.extend_from_slice(&new);
             start = found.end;
             Ok(true)
         })?;
-        crate::limits::string(
-            frame,
-            result.len().saturating_add(text.len() - start),
-            self.span,
-        )?;
+        budget.string(result.len().saturating_add(text.len() - start))?;
         result.extend_from_slice(&text[start..]);
         from_units(&result, self.span)
     }

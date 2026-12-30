@@ -113,7 +113,7 @@ pub(super) fn display(frame: &Frame<'_>, v: &Value, span: Span) -> Result<Value,
     Ok(string(match v {
         Value::Type(name) => display_type(name),
         Value::TypeSignature(p) => {
-            crate::limits::string(frame, p.units(), span)?;
+            crate::limits::materialized_string(frame, p.units(), span)?;
             p.to_string()
         }
         Value::Metadata(info) => info.text.to_string(),
@@ -202,9 +202,7 @@ pub(super) fn serialize(
             let ignore = mode.ignore_case();
             let mut fields = Vec::new();
             if mode.ordinal() {
-                frame
-                    .set_serialization_type(*h, "System.OrdinalComparer".into())
-                    .map_err(runtime)?;
+                serialization::set_type(frame, *h, "System.OrdinalComparer".into(), span)?;
             } else {
                 let culture =
                     pwsh_runtime::CultureInfo::new(comparer.culture(), true, mode.current());
@@ -242,6 +240,17 @@ pub(super) fn serialize(
             if d.order() == Order::Ordered {
                 let capacity = frame.initial_capacity(*source).map_err(runtime)?;
                 let view = frame.view(*source, ViewKind::Entries).map_err(runtime)?;
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .list_box_growth_bytes(view)
+                        .map_err(runtime)?
+                        .saturating_add(pwsh_runtime::Array::allocation_bytes(
+                            "Object",
+                            1,
+                            frame.list_count(view).map_err(runtime)?,
+                        ));
+                    crate::limits::heap(frame, bytes, span)?;
+                }
                 let items = frame.list_boxes(view).map_err(runtime)?;
                 vec![
                     ("KeyComparer", comparer),
@@ -254,6 +263,12 @@ pub(super) fn serialize(
                 ]
             } else {
                 let version = d.version();
+                crate::limits::heap(
+                    frame,
+                    pwsh_runtime::Array::allocation_bytes("Object", 1, d.entries().len())
+                        .saturating_mul(2),
+                    span,
+                )?;
                 let (keys, values): (Vec<_>, Vec<_>) =
                     d.entries().map(|(k, v)| (k.clone(), v.clone())).unzip();
                 let capacity = d.hash_size();

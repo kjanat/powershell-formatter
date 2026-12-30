@@ -164,7 +164,7 @@ pub(super) fn to_string(
         } else {
             ""
         };
-        crate::limits::string(
+        crate::limits::materialized_string(
             frame,
             sign.encode_utf16().count() + padding + digits.len(),
             call.span,
@@ -190,7 +190,7 @@ pub(super) fn to_string(
                 _ => unreachable!(),
             };
             if let Some(places) = precision {
-                crate::limits::string(frame, places + 1, call.span)?;
+                crate::limits::materialized_string(frame, places + 1, call.span)?;
             }
             return Ok(string(hex_float(n, spec, precision, &culture)));
         }
@@ -214,7 +214,7 @@ pub(super) fn to_string(
     let body = match kind {
         'C' | 'F' | 'P' | 'N' => {
             let places = precision.unwrap_or(culture.precision());
-            crate::limits::string(frame, places + 1, call.span)?;
+            crate::limits::materialized_string(frame, places + 1, call.span)?;
             if kind == 'P' {
                 digits.shift(2)
             }
@@ -223,7 +223,7 @@ pub(super) fn to_string(
         }
         'E' => {
             let places = precision.unwrap_or(6);
-            crate::limits::string(frame, places + 1, call.span)?;
+            crate::limits::materialized_string(frame, places + 1, call.span)?;
             digits.round(places as i32 + 1);
             digits.scientific(places, spec, 3, &culture)
         }

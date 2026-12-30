@@ -411,7 +411,7 @@ fn dictionary(
             else {
                 return Err(missing());
             };
-            crate::limits::collection(frame, d.entries().len(), span)?;
+            crate::limits::array::<(Value, Value)>(frame, d.entries().len(), span)?;
             pairs.extend(d.entries().map(|(k, v)| (k.clone(), v.clone())));
             (
                 i32::try_from(pairs.len()).map_err(|_| missing())?,
@@ -456,6 +456,11 @@ fn dictionary(
                     diagnostic_text(frame, &key, span)
                 ),
             ));
+        }
+        if frame.execution_limits().heap_bytes.is_some()
+            && let Ok(Object::Dictionary(d)) = frame.inspect(h)
+        {
+            crate::limits::dictionary_key_insert(frame, d, &key, span)?;
         }
         frame
             .insert_key(h, i, key, value)
@@ -532,6 +537,9 @@ pub(crate) fn construct_with_capture(
             Ok(Value::Culture(if new {
                 c
             } else {
+                if frame.execution_limits().heap_bytes.is_some() {
+                    crate::limits::heap(frame, frame.cached_culture_growth(&c), span)?;
+                }
                 frame.cached_culture(&c)
             }))
         }
@@ -661,6 +669,7 @@ pub(crate) fn signature_text(
         crate::limits::string(frame, units, span)?;
         sizes.insert(key(sig), units);
     }
+    crate::limits::heap_text(frame, sizes[&key(root)], span)?;
     let mut out = String::with_capacity(sizes[&key(root)]);
     let mut stack = vec![(root, 0)];
     while let Some((sig, i)) = stack.pop() {

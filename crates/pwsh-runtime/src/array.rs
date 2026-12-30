@@ -94,6 +94,30 @@ impl Array {
     /// CLR Array.MaxLength also applies to each dimension when another is zero.
     pub const MAX_LENGTH: usize = 0x7fff_ffc7;
 
+    /// Project the occupied slot, element buffer and shape of a CLR array.
+    /// The caller charges any independently allocated element payloads.
+    pub fn allocation_bytes(element: &str, rank: usize, len: usize) -> usize {
+        let mut bytes =
+            crate::Session::slot_bytes().saturating_add(len.saturating_mul(size_of::<Value>()));
+        if rank != 1 || element != "Object" {
+            bytes = bytes
+                .saturating_add(size_of::<TypedShape>())
+                .saturating_add(element.len())
+                .saturating_add(rank.saturating_mul(size_of::<usize>()));
+        }
+        bytes
+    }
+
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        usage.boxed(self.items.as_ref());
+        usage.values(&self.items);
+        if let Shape::Typed(shape) = &self.shape {
+            usage.boxed(shape.as_ref());
+            usage.boxed(shape.element.as_ref());
+            usage.boxed(shape.dimensions.as_ref());
+        }
+    }
+
     pub fn dimensions(&self) -> &[usize] {
         match &self.shape {
             Shape::Vector(dims) | Shape::Sequence(_, dims) => dims,

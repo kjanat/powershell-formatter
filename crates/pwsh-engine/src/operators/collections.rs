@@ -1,8 +1,50 @@
 //! Collection arithmetic enumerates a single level and preserves object identity.
 use super::*;
+use pwsh_runtime::Array;
 use pwsh_runtime::DictionaryComparer;
 use pwsh_runtime::Handle;
 use pwsh_runtime::enums::StringComparison;
+
+// A plain array stream yields existing values. A cursor can also allocate
+// boxes as it advances. Refresh the snapshot only when new slots appeared.
+pub(crate) struct ArrayBudget {
+    base: Option<(usize, usize)>,
+    overhead: usize,
+    span: Span,
+}
+
+impl ArrayBudget {
+    pub(crate) fn new(frame: &Frame<'_>, element: &str, span: Span) -> Result<Self, Error> {
+        let base = frame
+            .execution_limits()
+            .heap_bytes
+            .map(|_| (frame.live_objects(), frame.heap_bytes()));
+        let mut result = Self {
+            base,
+            overhead: Array::allocation_bytes(element, 1, 0),
+            span,
+        };
+        result.check(frame, 0)?;
+        Ok(result)
+    }
+
+    pub(crate) fn check(&mut self, frame: &Frame<'_>, count: usize) -> Result<(), Error> {
+        limits::collection(frame, count, self.span)?;
+        if let Some((live, base)) = &mut self.base {
+            if *live != frame.live_objects() {
+                *live = frame.live_objects();
+                *base = frame.heap_bytes();
+            }
+            limits::heap_total(
+                frame,
+                base.saturating_add(self.overhead)
+                    .saturating_add(count.saturating_mul(size_of::<Value>())),
+                self.span,
+            )?;
+        }
+        Ok(())
+    }
+}
 
 fn extend(
     frame: &mut Frame<'_>,
@@ -10,8 +52,9 @@ fn extend(
     mut stream: Stream,
     span: Span,
 ) -> Result<(), Error> {
+    let mut budget = ArrayBudget::new(frame, "Object", span)?;
     while let Some(item) = stream.next(frame)? {
-        limits::collection(frame, items.len() + 1, span)?;
+        budget.check(frame, items.len() + 1)?;
         items.push(item);
     }
     Ok(())
@@ -38,7 +81,7 @@ pub(super) fn add(
     if let Some(stream) = Stream::collection(frame, right, span)? {
         extend(frame, &mut items, stream, span)?;
     } else if *right != Value::AutomationNull {
-        limits::collection(frame, items.len() + 1, span)?;
+        limits::array::<Value>(frame, items.len() + 1, span)?;
         items.push(right.clone());
     }
     frame
@@ -68,7 +111,12 @@ fn merge(
     // when the original dictionaries used case-sensitive keys.
     let comparer = DictionaryComparer::new(StringComparison::CurrentCultureIgnoreCase.into())
         .ok_or(Error::Unsupported(span))?;
+    limits::heap_slot(frame, span)?;
     let result = frame.dictionary_with_comparer(order, comparer);
+    let mut bytes = frame
+        .execution_limits()
+        .heap_bytes
+        .map(|_| frame.heap_usage().bytes());
     let mut count = 0;
     for h in [left, right] {
         let Object::Dictionary(d) = frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)?
@@ -121,6 +169,14 @@ fn merge(
                 });
             }
             limits::collection(frame, count + 1, span)?;
+            if let Some(total) = &mut bytes
+                && let Ok(Object::Dictionary(dest)) = frame.inspect(result)
+            {
+                *total = total.saturating_add(
+                    dest.key_insertion_heap_growth(matches!(key, Value::Object(_))),
+                );
+                limits::heap_total(frame, *total, span)?;
+            }
             frame
                 .insert_key(result, count, key, value)
                 .map_err(|_| Error::InvalidArgumentHandle)?;
@@ -168,7 +224,7 @@ pub(super) fn repeat(
         return Ok(left.clone());
     }
     let mut items = Vec::new();
-    if element.is_some() {
+    if let Some(name) = &element {
         let Object::Array(array) = frame
             .inspect(*h)
             .map_err(|_| Error::InvalidArgumentHandle)?
@@ -176,7 +232,7 @@ pub(super) fn repeat(
             unreachable!()
         };
         let len = array.len().saturating_mul(count);
-        limits::collection(frame, len, span)?;
+        limits::typed_array(frame, name, 1, len, span)?;
         items
             .try_reserve_exact(len)
             .map_err(|_| Error::Unsupported(span))?;
@@ -185,13 +241,15 @@ pub(super) fn repeat(
         }
     } else {
         let mut stream = Stream::collection(frame, left, span)?.ok_or(Error::Unsupported(span))?;
+        let mut budget = ArrayBudget::new(frame, "Object", span)?;
         // A zero repeat consumes cursors but never buffers discarded items.
         while let Some(item) = stream.next(frame)? {
             if count != 0 {
-                limits::collection(frame, (items.len() + 1).saturating_mul(count), span)?;
+                budget.check(frame, (items.len() + 1).saturating_mul(count))?;
                 items.push(item);
             }
         }
+        budget.check(frame, items.len().saturating_mul(count))?;
         let additional = items.len().saturating_mul(count.saturating_sub(1));
         items
             .try_reserve_exact(additional)

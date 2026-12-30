@@ -1288,6 +1288,353 @@ impl Frame<'_> {
     }
 }
 
+impl DictionaryComparer {
+    fn account(&self, usage: &mut crate::HeapUsage) {
+        if let Self::Culture(c) = self
+            && usage.unique(c)
+        {
+            c.source.account(usage);
+            c.collator.account(usage);
+        }
+    }
+}
+
+impl Dictionary {
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        self.entries.account(usage);
+        if let Some(state) = &self.ordered {
+            usage.boxed(state.as_ref());
+            if let Some(table) = &state.lookup {
+                table.account(usage);
+            }
+            if let Some(boxes) = &state.boxes {
+                usage.add_items::<Option<Handle>>(boxes.capacity());
+            }
+        }
+    }
+
+    /// New storage for [Frame::clone_dictionary]. The visible entries are
+    /// reinserted, the detached lookup is cloned, and payloads stay shared.
+    /// Mutable keys that have become duplicates can reduce the target size.
+    pub fn clone_heap_bytes(&self) -> usize {
+        let mut bytes = crate::Session::slot_bytes().saturating_add(self.entries.rebuild_bytes());
+        if let Some(state) = &self.ordered {
+            bytes = bytes.saturating_add(size_of::<Ordered>());
+            if let Some(table) = &state.lookup {
+                bytes = bytes.saturating_add(table.clone_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// Replacing the spelling of an existing key detaches the ordered
+    /// dictionary's first-spelling lookup from its visible entry list.
+    pub fn replacement_heap_growth(&self, key: Key<'_>) -> usize {
+        if self.ordered.is_none() {
+            return 0;
+        }
+        let positions = self.positions(key);
+        let Some(slot) = positions.lookup else {
+            return 0;
+        };
+        let mut bytes = if self.detached().is_none()
+            && (self.entries[slot].0 != *key.value || positions.visible != Some(slot))
+        {
+            self.entries.clone_bytes()
+        } else {
+            0
+        };
+        if let Some(i) = positions.visible
+            && matches!(key.value, Value::Object(_))
+        {
+            bytes = bytes.saturating_add(self.entries.splice_growth(i..i + 1, 1, Some(0), false));
+        }
+        bytes
+    }
+
+    /// Additional storage needed to insert a new scalar key without
+    /// counting key and value payloads that can already be live elsewhere.
+    pub fn insertion_heap_growth(&self) -> usize {
+        self.key_insertion_heap_growth(false)
+    }
+
+    /// Object keys promote a small map to indexed lookup immediately.
+    pub fn key_insertion_heap_growth(&self, object_key: bool) -> usize {
+        let required = self.entries.len().saturating_add(1);
+        let mut bytes = self.entries.growth(required, object_key);
+        if let Some(state) = &self.ordered {
+            if let Some(table) = &state.lookup {
+                bytes =
+                    bytes.saturating_add(table.growth(table.len().saturating_add(1), object_key));
+            }
+            if let Some(boxes) = &state.boxes {
+                bytes = bytes.saturating_add(crate::HeapUsage::vec_growth::<Option<Handle>>(
+                    boxes.capacity(),
+                    required,
+                ));
+            }
+        }
+        bytes
+    }
+}
+
+impl List {
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        if let ListData::Owned { items, .. } = &self.data {
+            usage.add_items::<Value>(items.capacity());
+            usage.values(items);
+        }
+    }
+}
+
+impl Frame<'_> {
+    /// Persistent boxing cost of [Self::list_boxes]. Ranges only touch
+    /// entries in their own window, but the first box needs a full table.
+    pub fn list_box_growth_bytes(&self, h: Handle) -> Result<usize, Error> {
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
+        self.box_indices_growth(root, start..start + len)
+    }
+
+    pub fn list_item_growth_bytes(&self, h: Handle, index: usize) -> Result<usize, Error> {
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
+        if index >= len {
+            return Err(Error::IndexOutOfBounds);
+        }
+        self.box_indices_growth(root, std::iter::once(start + index))
+    }
+
+    /// Reading a repeated index boxes that slot only once.
+    pub fn list_slice_growth_bytes(&self, h: Handle, indices: &[usize]) -> Result<usize, Error> {
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
+        if indices.iter().any(|&i| i >= len) {
+            return Err(Error::IndexOutOfBounds);
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.box_indices_growth(
+            root,
+            indices
+                .iter()
+                .filter_map(|&i| seen.insert(i).then_some(start + i)),
+        )
+    }
+
+    fn box_indices_growth(
+        &self,
+        root: Handle,
+        indices: impl Iterator<Item = usize>,
+    ) -> Result<usize, Error> {
+        let Object::View(v) = self.inspect(root)? else {
+            return Ok(0);
+        };
+        let map = self.map(v.dictionary)?;
+        let boxes = map
+            .ordered
+            .as_ref()
+            .and_then(|state| state.boxes.as_deref());
+        let count = indices
+            .filter(|&i| {
+                map.entries[i].0 != Value::AutomationNull
+                    && boxes.is_none_or(|slots| slots[i].is_none())
+            })
+            .count();
+        let each = crate::Session::slot_bytes()
+            + size_of::<(Value, Value)>()
+            + size_of::<(Handle, Vec<Handle>)>()
+            + size_of::<Handle>();
+        let mut bytes = count.saturating_mul(each);
+        if count != 0 && boxes.is_none() {
+            bytes = bytes.saturating_add(
+                map.entries
+                    .len()
+                    .saturating_mul(size_of::<Option<Handle>>()),
+            );
+        }
+        Ok(bytes)
+    }
+
+    /// Mutable DictionaryEntry keys can move away from their cached hash,
+    /// forcing the ordered list and lookup apart on a positional edit.
+    pub fn dictionary_index_heap_growth(
+        &self,
+        h: Handle,
+        index: usize,
+        write: bool,
+    ) -> Result<usize, Error> {
+        let map = self.map(h)?;
+        let (key, _) = map.entries.get(index).ok_or(Error::IndexOutOfBounds)?;
+        let probe = self.key(key);
+        let cached = map.entries.hash_at(index);
+        let hash = if probe.is_entry() {
+            probe.fingerprint(map.comparer())
+        } else {
+            cached
+        };
+        let cloned = map.detached().is_none();
+        if cloned && cached == hash {
+            return Ok(0);
+        }
+        let table = map.lookup();
+        let mut bytes = if cloned { table.clone_bytes() } else { 0 };
+        if write && table.position(probe, hash).is_none() {
+            bytes = bytes.saturating_add(table.splice_growth(
+                table.len()..table.len(),
+                1,
+                matches!(key, Value::Object(_)).then_some(0),
+                cloned,
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub fn removal_heap_growth(&self, h: Handle, key: &Value) -> Result<usize, Error> {
+        let map = self.map(h)?;
+        let probe = self.key(key);
+        if map.ordered.is_none() || map.detached().is_some() || !probe.is_entry() {
+            return Ok(0);
+        }
+        let positions = map.positions(probe);
+        let visible = map
+            .entries
+            .iter()
+            .position(|(k, _)| map.matches_key(probe, k));
+        Ok(if visible.is_some() && visible != positions.lookup {
+            map.entries.clone_bytes()
+        } else {
+            0
+        })
+    }
+
+    /// An alias can update the same entry in multiple ordered lists.
+    pub fn entry_write_growth(
+        &self,
+        h: Handle,
+        is_key: bool,
+        value: &Value,
+    ) -> Result<usize, Error> {
+        let mut bytes = 0usize;
+        if let Some(owners) = self.session.entry_owners.get(&h) {
+            for &owner in owners {
+                let Ok(map) = self.map(owner) else { continue };
+                let Some(boxes) = map.ordered.as_ref().and_then(|state| state.boxes.as_ref())
+                else {
+                    continue;
+                };
+                let Some(i) = boxes.iter().position(|slot| *slot == Some(h)) else {
+                    continue;
+                };
+                if map.detached().is_none() {
+                    bytes = bytes.saturating_add(map.entries.clone_bytes());
+                }
+                if is_key && matches!(value, Value::Object(_)) {
+                    bytes = bytes.saturating_add(map.entries.splice_growth(
+                        i..i + 1,
+                        1,
+                        Some(0),
+                        false,
+                    ));
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Project a splice through the entire backing list, including persistent
+    /// reverse edges from incoming boxes and the ordered map's lookup copy.
+    pub fn list_splice_growth_bytes(
+        &self,
+        h: Handle,
+        offset: usize,
+        removed: usize,
+        incoming: &[Value],
+    ) -> Result<usize, Error> {
+        use crate::HeapUsage;
+        let ListInfo {
+            root, start, len, ..
+        } = self.list_info(h)?;
+        if offset.checked_add(removed).is_none_or(|end| end > len) {
+            return Err(Error::IndexOutOfBounds);
+        }
+        let start = start + offset;
+        let required = self
+            .list_count(root)?
+            .saturating_sub(removed)
+            .saturating_add(incoming.len());
+        match self.inspect(root)? {
+            Object::List(list) => match &list.data {
+                ListData::Owned { items, .. } => {
+                    Ok(HeapUsage::vec_growth::<Value>(items.capacity(), required))
+                }
+                ListData::Range { .. } => unreachable!("list_info returns an owning list"),
+            },
+            Object::View(v) if v.kind == ViewKind::Entries => {
+                let owner = self.map_owner(v.dictionary)?;
+                let map = self.map(owner)?;
+                let state = map.ordered.as_ref().ok_or(Error::ExpectedDictionary)?;
+                let mut bytes = if state.lookup.is_none() {
+                    map.entries.clone_bytes()
+                } else {
+                    0
+                };
+                let mut seen = std::collections::HashSet::new();
+                let mut first_object = None;
+                for (i, item) in incoming.iter().enumerate() {
+                    let Value::Object(h) = item else { continue };
+                    let Object::Entry(pair) = self.inspect(*h)? else {
+                        continue;
+                    };
+                    if !seen.insert(*h) {
+                        continue;
+                    }
+                    if matches!(pair.0, Value::Object(_)) {
+                        first_object.get_or_insert(i);
+                    }
+                    let owners = self.session.entry_owners.get(h);
+                    if owners.is_some_and(|v| v.contains(&owner)) {
+                        continue;
+                    }
+                    if owners.is_none() {
+                        bytes = bytes.saturating_add(size_of::<(Handle, Vec<Handle>)>());
+                    }
+                    bytes = bytes.saturating_add(HeapUsage::vec_growth::<Handle>(
+                        owners.map_or(0, Vec::capacity),
+                        owners.map_or(0, Vec::len) + 1,
+                    ));
+                }
+                bytes = bytes.saturating_add(map.entries.splice_growth(
+                    start..start + removed,
+                    incoming.len(),
+                    first_object,
+                    false,
+                ));
+                if state.boxes.is_some() || !seen.is_empty() {
+                    let capacity = state.boxes.as_ref().map_or_else(
+                        || {
+                            bytes = bytes.saturating_add(
+                                map.entries
+                                    .len()
+                                    .saturating_mul(size_of::<Option<Handle>>()),
+                            );
+                            map.entries.len()
+                        },
+                        Vec::capacity,
+                    );
+                    bytes = bytes.saturating_add(HeapUsage::vec_growth::<Option<Handle>>(
+                        capacity, required,
+                    ));
+                }
+                Ok(bytes)
+            }
+            _ => Err(Error::InvalidElementType),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

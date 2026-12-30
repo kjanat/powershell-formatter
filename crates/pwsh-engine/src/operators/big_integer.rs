@@ -139,25 +139,40 @@ pub(super) fn arithmetic(
     let a = convert(frame, l, span).map_err(|detail| argument(0, l, TYPE, detail))?;
     let b = convert(frame, r, span).map_err(|detail| argument(1, r, TYPE, detail))?;
     let (a, b) = (a.as_ref(), b.as_ref());
+    if matches!(op, Binary::Divide | Binary::Remainder) && b.is_zero() {
+        return Err(exception("Attempted to divide by zero."));
+    }
+    // A nonzero product has m+n-1 or m+n bits. An addition can cancel
+    // completely when opposite signs meet, likewise same-sign subtraction.
+    // Charge a guaranteed minimum before computing and validate the actual
+    // magnitude afterwards, including the one-bit multiplication boundary.
+    if frame.execution_limits().big_integer_bits.is_some()
+        || frame.execution_limits().heap_bytes.is_some()
+    {
+        let minimum = match op {
+            Binary::Multiply if !a.is_zero() && !b.is_zero() => {
+                (a.bits() - 1).saturating_add(b.bits())
+            }
+            Binary::Divide => a.bits().saturating_sub(b.bits()),
+            Binary::Add if a.sign() == b.sign() => a.bits().max(b.bits()),
+            Binary::Subtract if a.sign() != b.sign() => a.bits().max(b.bits()),
+            _ => 0,
+        };
+        limits::big_integer(frame, minimum, span)?;
+        limits::heap(
+            frame,
+            pwsh_runtime::HeapUsage::big_integer_bytes(minimum),
+            span,
+        )?;
+    }
     let result = match op {
         Binary::Add => a + b,
         Binary::Subtract => a - b,
-        Binary::Multiply => {
-            // A nonzero product has either m + n - 1 or m + n bits. Reject
-            // guaranteed overflows before multiplying, then check the exact
-            // result for the one-bit boundary and for the other operators.
-            if frame.execution_limits().big_integer_bits.is_some() && !a.is_zero() && !b.is_zero() {
-                crate::limits::big_integer(frame, (a.bits() - 1).saturating_add(b.bits()), span)?;
-            }
-            a * b
-        }
-        Binary::Divide | Binary::Remainder if b.is_zero() => {
-            return Err(exception("Attempted to divide by zero."));
-        }
+        Binary::Multiply => a * b,
         Binary::Divide => a / b,
         Binary::Remainder => a % b,
         _ => unreachable!(),
     };
-    crate::limits::big_integer(frame, result.bits(), span)?;
+    limits::big_integer(frame, result.bits(), span)?;
     Ok(Value::BigInteger(result.into()))
 }
