@@ -40,6 +40,21 @@ fn reject_stale_provenance_and_unknown_capture_types() {
     let mut stale = SNAPSHOT.clone();
     stale["provenance"]["Capture.cs"] = "old".into();
     assert!(validate(&stale).unwrap_err().contains("provenance"));
+    for field in [
+        "powershell",
+        "dotnet",
+        "icu",
+        "culture",
+        "timeZone",
+        "tzdata",
+    ] {
+        let mut stale = SNAPSHOT.clone();
+        stale["provenance"]["environment"][field] = "old".into();
+        assert!(
+            validate(&stale).unwrap_err().contains("provenance"),
+            "{field}"
+        );
+    }
     let mut bad = SNAPSHOT.clone();
     bad["cases"]["containers"]["result"]["records"][0]["value"]["type"] = "Dictionary`2".into();
     assert!(validate(&bad).unwrap_err().contains("containers"));

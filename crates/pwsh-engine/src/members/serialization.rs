@@ -54,32 +54,64 @@ pub(super) fn property(
     span: Span,
 ) -> Result<Output, Error> {
     let object = frame.inspect(h).map_err(invalid)?;
-    let field=match object {
-        Object::SerializationInfo(info)=>return Ok(Some(match key {
-            Property::MemberCount=>size(info.fields.len(), span)?,
-            Property::ObjectType=>Value::Type(info.object_type.clone()),
-            Property::FullTypeName=>info.full_name.clone().map(Value::from).unwrap_or_else(||string(info.object_type.clone())),
-            Property::AssemblyName=> info.assembly.clone().map(Value::from).unwrap_or_else(||{
-                let assembly=if info.object_type.starts_with("System.Management.Automation.") {catalog::AUTOMATION}
-                else if info.object_type.starts_with("System.Collections.Specialized.") {", System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"}
-                else {catalog::CORE};
-                string(assembly.trim_start_matches(", "))
-            }),
-            Property::IsAssemblyNameSetExplicit=>Value::Boolean(info.assembly.is_some()),
-            Property::IsFullTypeNameSetExplicit=>Value::Boolean(info.full_name.is_some()),
-            _=>return Ok(None),
-        })),
-        Object::Context(ctx)=>return Ok(match key{
-            Property::State=>Some(Value::from(ctx.state)), Property::Context=>Some(ctx.payload.clone()), _=>None,
-        }),
-        Object::FieldCursor(c) if key==Property::Current=>return Ok(Some(
-            if c.current().is_some(){Value::Object(frame.current_field(h).map_err(invalid)?)}else{Value::Null})),
-        Object::FieldCursor(c)=>match c.current(){
-            Some(field)=>field,
-            None=>return Ok(matches!(key,Property::Name|Property::Value|Property::ObjectType).then_some(Value::Null)),
+    let field = match object {
+        Object::SerializationInfo(info) => {
+            return Ok(Some(match key {
+                Property::MemberCount => size(info.fields.len(), span)?,
+                Property::ObjectType => Value::Type(info.object_type.clone()),
+                Property::FullTypeName => info
+                    .full_name
+                    .clone()
+                    .map(Value::from)
+                    .unwrap_or_else(|| string(info.object_type.clone())),
+                Property::AssemblyName => {
+                    info.assembly.clone().map(Value::from).unwrap_or_else(|| {
+                        let assembly = if info
+                            .object_type
+                            .starts_with("System.Management.Automation.")
+                        {
+                            catalog::AUTOMATION
+                        } else if info
+                            .object_type
+                            .starts_with("System.Collections.Specialized.")
+                        {
+                            catalog::SPECIALIZED
+                        } else {
+                            catalog::CORE
+                        };
+                        string(assembly.trim_start_matches(", "))
+                    })
+                }
+                Property::IsAssemblyNameSetExplicit => Value::Boolean(info.assembly.is_some()),
+                Property::IsFullTypeNameSetExplicit => Value::Boolean(info.full_name.is_some()),
+                _ => return Ok(None),
+            }));
+        }
+        Object::Context(ctx) => {
+            return Ok(match key {
+                Property::State => Some(Value::from(ctx.state)),
+                Property::Context => Some(ctx.payload.clone()),
+                _ => None,
+            });
+        }
+        Object::FieldCursor(c) if key == Property::Current => {
+            return Ok(Some(if c.current().is_some() {
+                Value::Object(frame.current_field(h).map_err(invalid)?)
+            } else {
+                Value::Null
+            }));
+        }
+        Object::FieldCursor(c) => match c.current() {
+            Some(field) => field,
+            None => {
+                return Ok(
+                    matches!(key, Property::Name | Property::Value | Property::ObjectType)
+                        .then_some(Value::Null),
+                );
+            }
         },
-        Object::Field(field)=>field.as_ref(),
-        _=>return Ok(None),
+        Object::Field(field) => field.as_ref(),
+        _ => return Ok(None),
     };
     Ok(match key {
         Property::Name => Some(field.name.clone().into()),

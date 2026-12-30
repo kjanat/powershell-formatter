@@ -1,7 +1,7 @@
 # Development only. Capture the CLR metadata of the native adapter's operand
-# types. The Rust engine never loads an assembly or executes a reflected method.
+# types. The native reflection adapter reads the generated tables offline.
 $ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.ToString() -ne '7.7.1') { throw 'Expected PowerShell 7.7.1' }
+$pin = & "$PSScriptRoot/../../tests/powershell-oracle/require-version.ps1"
 $roots = [type[]]@(
 	[object], [type], [void], [array], [string], [bool], [char], [byte], [sbyte],
 	[int16], [uint16], [int], [uint], [long], [ulong], [float], [double], [decimal],

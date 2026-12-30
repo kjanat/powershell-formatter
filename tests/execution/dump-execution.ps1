@@ -7,10 +7,19 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop'
 $pin = [IO.File]::ReadAllText("$PSScriptRoot/../powershell-oracle/fixtures/VERSION").Trim()
 if ($PSVersionTable.PSVersion.ToString() -cne $pin) { throw "Execution fixtures require PowerShell $pin" }
+$tools = "$PSScriptRoot/../powershell-oracle"
+$baseline = (Get-Content "$tools/runtime-provenance.json" -Raw | ConvertFrom-Json -AsHashtable).environment
+if ($Refresh) {
+	$baseline = & "$tools/require-version.ps1" -Provenance
+}
 Add-Type -Path "$PSScriptRoot/Worker.cs"
 $provenance = [ordered]@{}
 foreach ($file in 'dump-execution.ps1', 'Worker.cs', 'Publish.ps1', 'Capture.cs', 'manifest.json') {
 	$provenance[$file] = [Worker]::Fingerprint("$PSScriptRoot/$file")
+}
+$provenance.environment = $baseline
+foreach ($file in 'environment.py', 'require-version.ps1') {
+	$provenance[$file] = [Worker]::Fingerprint("$tools/$file")
 }
 $manifest = [IO.File]::ReadAllText("$PSScriptRoot/manifest.json") | ConvertFrom-Json -AsHashtable -DateKind String
 if ($manifest.culture -cne 'en-US' -or $manifest.cases -isnot [Collections.IDictionary] -or !$manifest.cases.Count) {
@@ -50,6 +59,12 @@ function Invoke-Example($Name, $Example) {
 	foreach ($key in 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR') {
 		$value = [Environment]::GetEnvironmentVariable($key)
 		if ($value) { $info.Environment[$key] = $value }
+	}
+	# The opt-in baseline launcher extracts private ICU and time-zone data.
+	if ($Refresh) {
+		foreach ($key in 'LD_LIBRARY_PATH', 'DOTNET_ICU_VERSION_OVERRIDE', 'TZDIR', 'TZ', 'LC_ALL', 'LANG') {
+			$info.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
+		}
 	}
 	$info.Environment['ORACLE_CAPTURE'] = "$PSScriptRoot/Capture.cs"
 	$info.Environment['ORACLE_CULTURE'] = $manifest.culture

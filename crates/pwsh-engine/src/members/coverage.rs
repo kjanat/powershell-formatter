@@ -170,11 +170,16 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
 fn catalog_invocations_reach_native_handlers() {
     let mut session = Session::default();
     let mut frame = session.frame();
-    let mut visited = 0;
-    let mut additional = 0;
+    let mut remaining = catalog::SIGNATURE_COUNTS.to_vec();
     let mut failed = Vec::new();
     for (i, receiver) in samples(&mut frame).into_iter().enumerate() {
         let kind = receiver_type(&frame, &receiver).unwrap();
+        let index = remaining
+            .iter()
+            .position(|(ty, _)| *ty == kind)
+            .expect("duplicate or uncatalogued receiver");
+        let (_, expected) = remaining.swap_remove(index);
+        let mut visited = 0;
         for &key in catalog::NAMES {
             let Some(method) = catalog::lookup(kind, key) else {
                 continue;
@@ -401,17 +406,13 @@ fn catalog_invocations_reach_native_handlers() {
                         ));
                     }
                 }
-                if matches!(kind, Receiver::FieldCursor | Receiver::Field) {
-                    additional += 1;
-                } else {
-                    visited += 1;
-                }
+                visited += 1;
             }
         }
+        assert_eq!(visited, expected, "{kind:?} signature count");
     }
+    assert!(remaining.is_empty(), "unprobed receivers: {remaining:?}");
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    assert_eq!(visited, 1835);
-    assert_eq!(additional, 20);
 }
 
 // These methods are visible to reflection but either have no binding in

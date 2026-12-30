@@ -6,6 +6,20 @@ idiomatic_version_file_disable_files = ["node:package.json"]
 [tool_alias]
 kani-verifier = "github:cargo-bins/cargo-quickinstall"
 
+# The PowerShell distribution pins its bundled Microsoft.NETCore.App patch.
+# Pin globalization data independently of shell upgrades. Only the Linux x64
+# generator uses these packages, extracted privately without installing them.
+[vars]
+oracle_dotnet        = "bundled"
+oracle_icu           = "72.1-3+deb12u1"
+oracle_icu_url       = "https://snapshot.debian.org/file/33fdfc4e0715648c57182b80bcaf0254a0372776"
+oracle_icu_sha256    = "f7f6f99c6d7b025914df2447fc93e11d22c44c0c8bdd8b6f36691c9e7ddcef88"
+oracle_tzdata        = "2026b-0+deb12u1"
+oracle_tzdata_url    = "https://snapshot.debian.org/file/f7b49c89052ed912ebfeda7008a63756ffce17ca"
+oracle_tzdata_sha256 = "0edb49f4dffe0d5608069f7e4ba4d69544d3b9e86fc314dd8b75e9958d8e5e98"
+oracle_culture       = "en-US"
+oracle_zone          = "Etc/UTC"
+
 # Rust and Wasm targets are managed by rustup via rust-toolchain.toml.
 [tools]
 npm                    = "12"

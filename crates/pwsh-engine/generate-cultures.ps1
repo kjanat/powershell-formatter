@@ -1,12 +1,8 @@
-# Development only. Run with PowerShell 7.7.1 and DOTNET_ICU_VERSION_OVERRIDE=72.
+# Regenerate with make runtime-oracles.
 # Native formatting reads the generated data without starting a CLR or loading ICU.
 $ErrorActionPreference = 'Stop'
-# DisplayName is localized according to the host's UI language.
-[cultureinfo]::CurrentUICulture = [cultureinfo]::GetCultureInfo('en-US')
-if ($PSVersionTable.PSVersion.ToString() -ne '7.7.1') { throw 'Expected PowerShell 7.7.1' }
+$pin = & "$PSScriptRoot/../../tests/powershell-oracle/require-version.ps1"
 $cultures = [cultureinfo]::GetCultures([Globalization.CultureTypes]::AllCultures)
-$modules = [Diagnostics.Process]::GetCurrentProcess().Modules.ModuleName
-if (!($modules -like 'libicuuc.so.72*')) { throw 'Expected ICU 72' }
 
 # GetCultures lists script-qualified names (such as zh-Hans-CN). Also ask
 # the runtime about their conventional short language-region spellings.

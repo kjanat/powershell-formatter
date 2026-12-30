@@ -208,6 +208,19 @@ jobs:
         with: { persist-credentials: false }
       - uses: kjanat/mise-action@v6
         with: { install_args: powershell }
+      - name: Check host culture and historical time-zone behavior
+        shell: pwsh
+        run: |
+          if (!$IsWindows) {
+            ./tests/powershell-oracle/check-host.ps1
+            return
+          }
+          $original = (Get-TimeZone).Id
+          try {
+            Set-TimeZone -Id 'Romance Standard Time'
+            ./tests/powershell-oracle/check-host.ps1
+          }
+          finally { Set-TimeZone -Id $original }
       - name: Check execution worker cleanup
         timeout-minutes: 3
         run: pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/check-runner.ps1 -LifecycleOnly
@@ -239,16 +252,20 @@ jobs:
           $version = (Get-Content tests/pssa-parity/expected/VERSION -Raw).Trim()
           Write-Host "pinned PSScriptAnalyzer: ${version}; PowerShell: $($PSVersionTable.PSVersion)"
           Install-Module PSScriptAnalyzer -RequiredVersion $version -Force -Scope CurrentUser
+      - name: Regenerate runtime data with the pinned toolchain
+        run: make runtime-oracles
+      - name: Check runtime provenance and drift detection
+        run: make check-runtime-oracles
       - name: Regenerate oracle fixtures
-        run: make oracles
+        run: python3 tests/powershell-oracle/environment.py make oracles
       - name: Differentials against fixtures
         run: make oracle-test
       - name: Audit PowerShell parser and AST
         run: make oracle-audit
       - name: Fail if fixtures drifted
         run: |
-          git diff --exit-code --stat -- tests/powershell-oracle tests/pssa-parity
-          test -z "$(git ls-files --others --exclude-standard -- tests/powershell-oracle tests/pssa-parity)"
+          git diff --exit-code --stat -- crates tests/powershell-oracle tests/pssa-parity
+          test -z "$(git ls-files --others --exclude-standard -- crates tests/powershell-oracle tests/pssa-parity)"
       - name: Summarize coverage
         run: cat "${SYNTAX_COVERAGE}/matrix.md" >>"${GITHUB_STEP_SUMMARY}"
       - uses: actions/upload-artifact@v7

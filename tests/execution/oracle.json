@@ -1,11 +1,26 @@
 {
   "version": "7.7.1",
   "provenance": {
-    "dump-execution.ps1": "fe3ddc0ff9f7cb3d",
+    "dump-execution.ps1": "19770d0aeeca73b7",
     "Worker.cs": "16367680aaa90733",
     "Publish.ps1": "1b1c40e60578349f",
     "Capture.cs": "7398e7c69266c5d0",
-    "manifest.json": "47cf72a3bc865e83"
+    "manifest.json": "47cf72a3bc865e83",
+    "environment": {
+      "powershell": "7.7.1",
+      "dotnet": "11.0.1",
+      "runtime": "linux-x64",
+      "icu": "72.1",
+      "icuPackage": "72.1-3+deb12u1",
+      "icuSha256": "f7f6f99c6d7b025914df2447fc93e11d22c44c0c8bdd8b6f36691c9e7ddcef88",
+      "culture": "en-US",
+      "timeZone": "Etc/UTC",
+      "tzdata": "2026b",
+      "tzdataPackage": "2026b-0+deb12u1",
+      "tzdataSha256": "0edb49f4dffe0d5608069f7e4ba4d69544d3b9e86fc314dd8b75e9958d8e5e98"
+    },
+    "environment.py": "e9fcc57d2180b28c",
+    "require-version.ps1": "090d0d8dce214a58"
   },
   "culture": "en-US",
   "cases": {

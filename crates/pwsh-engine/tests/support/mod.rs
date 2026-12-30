@@ -352,7 +352,14 @@ pub fn validate(snapshot: &Value) -> Result<(), String> {
     {
         return Err("wrong PowerShell version, culture or timeout".into());
     }
+    let baseline: Value = serde_json::from_str(include_str!(
+        "../../../../tests/powershell-oracle/runtime-provenance.json"
+    ))
+    .map_err(|e| e.to_string())?;
     let producer = json!({
+        "environment": baseline["environment"],
+        "environment.py": fingerprint(include_bytes!("../../../../tests/powershell-oracle/environment.py")),
+        "require-version.ps1": fingerprint(include_bytes!("../../../../tests/powershell-oracle/require-version.ps1")),
         "dump-execution.ps1": fingerprint(include_bytes!("../../../../tests/execution/dump-execution.ps1")),
         "Publish.ps1": fingerprint(include_bytes!("../../../../tests/execution/Publish.ps1")),
         "Worker.cs": fingerprint(include_bytes!("../../../../tests/execution/Worker.cs")),

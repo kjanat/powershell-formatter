@@ -74,7 +74,7 @@ larger temporary buffers on the current thread.
 - `CultureInfo` shares format objects across aliases. A writable copy
   owns independent formats. `Frame::cached_culture` returns the shared
   read-only instance for a canonical name until `clear_culture_cache`.
-  The engine uses the PowerShell 7.7.1 and ICU 72 culture tables generated
+  The engine uses the pinned PowerShell and ICU culture tables generated
   by `crates/pwsh-engine/generate-cultures.ps1`.
 - Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
@@ -303,6 +303,6 @@ PowerShell handle for aliases of an exported object. Typed arrays synchronize
 by identity on each crossing, including exceptional returns.
 
 The [integration tests](../pwsh-engine/tests/managed.rs) use two small compiled
-images. Rebuild them from the adjacent C# sources with PowerShell 7.7.1 and
-`crates/pwsh-engine/tests/managed/generate.ps1`. Ordinary tests use the
+images. Rebuild them from the adjacent C# sources with `make runtime-oracles`.
+See [Upgrading PowerShell](../../docs/oracles.md#upgrading-powershell) for the shared pin and full refresh. Ordinary tests use the
 checked-in images directly with no PowerShell or .NET installation.

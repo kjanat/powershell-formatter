@@ -1,9 +1,9 @@
 using namespace Microsoft.CodeAnalysis
 using namespace Microsoft.CodeAnalysis.CSharp
 
-# Offline tests consume the emitted images. Regenerate only with PowerShell 7.7.1.
+# Offline tests consume the emitted images. Compile with the pinned shell.
 $ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.ToString() -ne '7.7.1') { throw 'Requires PowerShell 7.7.1' }
+$pin = & "$PSScriptRoot/../../../../tests/powershell-oracle/require-version.ps1"
 [MetadataReference[]]$references = foreach ($file in 'System.Runtime', 'System.Collections', 'System.Console') {
 	[MetadataReference]::CreateFromFile("$PSHOME/ref/$file.dll")
 }

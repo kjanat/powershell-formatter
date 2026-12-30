@@ -231,7 +231,24 @@ ICU 76 the same binary treats them as equal under ordinal case-insensitive
 comparison. This is a Unicode data change. It can affect variables,
 functions, dictionary keys and named attribute arguments.
 
-We use the ICU 72 mappings for deterministic results across compiler and
+The difference can overwrite a value. With the same Linux PowerShell 7.7.1
+binary and .NET 11.0.1, changing only the loaded ICU build gave the following
+results.
+
+```powershell
+$map = @{}
+$map[[string][char]0x1c89] = 1
+$map[[string][char]0x1c8a] = 2
+$map.Count
+[datetime]::new(2026, 3, 4).ToString('d', [cultureinfo]'en-CA')
+```
+
+| ICU  | Key count | Canadian English short date |
+| ---- | --------- | --------------------------- |
+| 72.1 | 2         | `3/4/2026`                  |
+| 76.1 | 1         | `2026-03-04`                |
+
+We use the [pinned mappings](oracles.md#reproducing-runtime-data) for deterministic results across compiler and
 host upgrades. [The generator](../crates/pwsh-ast/generate-ordinal.ps1)
 checks the reference version and regenerates both the identifier table
 and invariant lowercase table. The [identifier regression](../crates/pwsh-engine/tests/ordinal.rs)

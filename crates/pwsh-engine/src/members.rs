@@ -35,7 +35,7 @@ use pwsh_runtime::Order;
 use pwsh_runtime::Value;
 use pwsh_runtime::ViewKind;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Receiver {
     Secondary,
     CharCursor,
@@ -745,7 +745,7 @@ pub(super) fn reference_type(
     let assembly = if ty.starts_with("System.Management.Automation.") {
         catalog::AUTOMATION
     } else if ty.starts_with("System.Collections.Specialized.") {
-        ", System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"
+        catalog::SPECIALIZED
     } else {
         catalog::CORE
     };

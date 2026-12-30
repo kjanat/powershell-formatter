@@ -177,8 +177,8 @@ fails until that link exists — no token can substitute for it.
 - Oracle fixtures record their generators: pwsh version in
   [`tests/powershell-oracle/fixtures/VERSION`], PSScriptAnalyzer version in
   [`tests/pssa-parity/expected/VERSION`] (the generators and CI install
-  exactly that analyzer build). Regenerate deliberately, review the diff,
-  and update the pins together.
+  exactly that analyzer build). Follow the [PowerShell regeneration steps](oracles.md#upgrading-powershell)
+  for a shell bump. Review the generated diff before merging.
 
 ## Size expectations (x86_64-linux baseline)
 

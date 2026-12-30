@@ -7,6 +7,60 @@ pub(super) const MAX_NAME: usize = 37;
 pub(super) const CORE: &str =
     ", System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e";
 pub(super) const AUTOMATION: &str = ", System.Management.Automation, Version=7.7.0.500, Culture=neutral, PublicKeyToken=31bf3856ad364e35";
+pub(super) const SPECIALIZED: &str = ", System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a";
+
+#[cfg(test)]
+pub(super) const SIGNATURE_COUNTS: &[(Receiver, usize)] = &[
+    (String, 164),
+    (Boolean, 30),
+    (Char, 43),
+    (Byte, 46),
+    (SByte, 46),
+    (Int16, 46),
+    (UInt16, 46),
+    (Int32, 46),
+    (UInt32, 46),
+    (Int64, 46),
+    (UInt64, 46),
+    (Single, 56),
+    (Double, 56),
+    (Decimal, 59),
+    (Hashtable, 44),
+    (Ordered, 47),
+    (Array, 60),
+    (Entry, 9),
+    (Entries, 65),
+    (View, 14),
+    (OrderedView, 21),
+    (Type, 203),
+    (StringCollection, 48),
+    (Method, 13),
+    (Property, 16),
+    (MemberType, 30),
+    (CharCursor, 15),
+    (RuneCursor, 14),
+    (ArrayCursor, 12),
+    (HashCursor, 18),
+    (OrderedCursor, 16),
+    (ListCursor, 12),
+    (RangeCursor, 12),
+    (StringCursor, 12),
+    (Reference, 6),
+    (Serialization, 46),
+    (TypeCode, 30),
+    (DateTime, 81),
+    (Rune, 23),
+    (Culture, 33),
+    (Comparison, 30),
+    (Options, 30),
+    (Normalization, 30),
+    (Comparer, 21),
+    (Context, 6),
+    (Converter, 38),
+    (NullString, 4),
+    (FieldCursor, 13),
+    (Field, 7),
+];
 
 pub(super) use pwsh_runtime::Operation;
 pub(super) use pwsh_runtime::conversion::*;

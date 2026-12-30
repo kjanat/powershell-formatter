@@ -31,13 +31,16 @@ lives beside the recording so the final rename is atomic. Failed validation
 leaves the previous file intact.
 
 The recording includes FNV-1a fingerprints of the manifest, supervisor,
-publisher, capture host and runner. Offline tests compare the checked-in
-producer bytes and version pin to catch drift. Run a trusted refresh after
+publisher, capture host, environment launcher, version check and runner.
+Refresh requires the [baseline environment](../../docs/oracles.md#reproducing-runtime-data).
+Offline tests compare the producer bytes, version pin and environment against
+the runtime provenance manifest. A host replay compares the resulting cases
+without publishing data. Run a trusted refresh after
 reviewing changes to those inputs.
 
 ```sh
 pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1
-pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1 -Refresh
+python3 tests/powershell-oracle/environment.py pwsh -NoLogo -NoProfile -NonInteractive -File tests/execution/dump-execution.ps1 -Refresh
 ```
 
 Each case gets a fresh profile-free, noninteractive process, a temporary working
@@ -104,13 +107,15 @@ entries. The [member tests](../../crates/pwsh-engine/tests/members.rs)
 exercise mutation after the producing frame exits and after collection.
 
 The [catalog generator](../../crates/pwsh-engine/generate-members.ps1) reads
-public member names, signatures and type metadata from PowerShell 7.7.1.
-Regenerate it explicitly with `pwsh -NoProfile -File crates/pwsh-engine/generate-members.ps1`
-and inspect the resulting Rust diff. Native calls dispatch to Rust handlers.
+public member names, signatures and type metadata from the pinned PowerShell.
+Use `make runtime-oracles` for all runtime artifacts or follow the
+[PowerShell upgrade procedure](../../docs/oracles.md#upgrading-powershell)
+for a pin change. Native calls dispatch to Rust handlers.
 
 The [catalog test](../../crates/pwsh-engine/src/members/coverage.rs) probes
-1,361 signatures across 47 receiver types, both directly and through
-`PSMethod.Invoke`. The count includes inherited interface signatures. Several
+every generated signature directly and through `PSMethod.Invoke`. It checks
+each receiver's total against the original PowerShell overload definitions,
+including inherited interface signatures. Several
 signatures can select the same implementation. Each probe must return normally
 or produce a specific expected exception. A missing handler fails the test.
 Separate integration tests check values, mutations, aliasing and diagnostics.
@@ -124,8 +129,7 @@ by-reference returns.
 
 The [culture generator](../../crates/pwsh-engine/generate-cultures.ps1)
 records numeric symbols, grouping, patterns and localized calendar names.
-Regenerate on Linux with ICU 72 installed using
-`DOTNET_ICU_VERSION_OVERRIDE=72 pwsh -NoProfile -File crates/pwsh-engine/generate-cultures.ps1`.
+Use `make runtime-oracles` to reproduce the recorded environment.
 Calendar arithmetic is Gregorian. String comparisons use ICU4X for linguistic
 ordering and the pinned case tables for ordinal comparisons. String hashes
 are seeded per process, so compare hash equality within one session.

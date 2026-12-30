@@ -24,7 +24,7 @@ FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 .PHONY: \
 	fmt fmt-check lint rust-build rust-test rust-check doc-test kani bench \
 	schema schema-check wasm-plugin wasm-formatter wasm host-parity \
-	dprint-e2e oracle-test oracle-audit oracles ast-oracle fuzz fuzz-smoke \
+	dprint-e2e oracle-test oracle-audit oracles ast-oracle runtime-oracles check-runtime-oracles refresh-powershell fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
 	jsr-check jsr-publish \
 	build test check ci pack release clean
@@ -111,6 +111,27 @@ oracle-audit:
 
 ast-oracle:
 	pwsh -NoProfile -File tests/powershell-oracle/generate-ast.ps1
+
+ORACLE_ENV = python3 tests/powershell-oracle/environment.py
+
+runtime-oracles:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/generate-runtime.ps1
+
+check-runtime-oracles:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/check-runtime.ps1
+
+# Explicit opt-in. Review tests/execution/manifest.json and its runner first.
+refresh-powershell:
+	$(ORACLE_ENV) $(MAKE) refresh-powershell-pinned
+
+.PHONY: refresh-powershell-pinned
+refresh-powershell-pinned:
+	pwsh -NoProfile -File tests/powershell-oracle/generate-runtime.ps1
+	$(MAKE) ast-oracle
+	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1
+	pwsh -NoProfile -File tests/powershell-oracle/dump-ast.ps1 -Path tests/powershell-oracle/ast/linux/decl-configuration.ps1 -OutPath tests/powershell-oracle/ast/linux/decl-configuration.json
+	node tests/corpus/check.mjs --refresh
+	pwsh -NoProfile -File tests/execution/dump-execution.ps1 -Refresh
 
 oracles: ast-oracle
 	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1
