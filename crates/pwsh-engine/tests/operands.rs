@@ -87,6 +87,8 @@ fn pinned_operand_results() {
         ..Default::default()
     });
     let mut failures = 0;
+    let report = std::env::var_os("PWSH_REPORT_DIR");
+    let mut observed = std::collections::BTreeMap::new();
     operand_grid::visit(
         include_str!("../../../tests/execution/operands.jsonl"),
         |source, expected| {
@@ -96,6 +98,9 @@ fn pinned_operand_results() {
                 actual,
                 "heap accounting changed {source}"
             );
+            if report.is_some() {
+                observed.insert(source.to_owned(), result_label(&actual).to_owned());
+            }
             if &actual != expected {
                 failures += 1;
                 eprintln!("{source} expected {expected}, got {actual}");
@@ -103,4 +108,30 @@ fn pinned_operand_results() {
         },
     );
     assert_eq!(failures, 0, "PowerShell operand results differ");
+    if let Some(dir) = report {
+        use operand_grid::cases::BINARY;
+        use operand_grid::cases::OPERANDS;
+        use operand_grid::cases::UNARY;
+        let data =
+            json!({"operands":OPERANDS, "binary":BINARY, "unary":UNARY, "observed":observed});
+        std::fs::write(
+            std::path::Path::new(&dir).join("operands.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+// Report the very same stream that passed exact comparison. Empty output
+// and a single explicit null must have different labels.
+fn result_label(stream: &Json) -> &str {
+    match stream.as_array().unwrap().as_slice() {
+        [] => "Silent",
+        [record] => match record[0].as_str().unwrap() {
+            "Hashtable" | "OrderedDictionary" => "Dictionary",
+            ty if ty.ends_with("[]") => "Array",
+            ty => ty,
+        },
+        _ => "Multiple",
+    }
 }

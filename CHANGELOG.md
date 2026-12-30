@@ -6,6 +6,7 @@
 
 - Remove fixed nesting and unclosed delimiter reporting caps. Configure input size, nesting and retained diagnostics with `ParseLimits`. Index UTF-16 positions once, including for nested cursors.
 - **Breaking change** — Parse and format results expose whether diagnostics were suppressed. Check the completion status before treating an empty diagnostic list as success.
+- Expose `Operator::ALL` to enumerate every scanner operator kind in declaration order.
 
 ### pwsh-ast
 

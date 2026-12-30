@@ -27,6 +27,20 @@ function table(headers, rows) {
 	return [line(headers), line(headers.map(() => '---')), ...rows.map(line)].join('\n');
 }
 
+function outcomes(samples, separator) {
+	const results = [`${count(samples, returned)} with output`];
+	for (const [result, label] of [
+		['Silent', 'without output'],
+		['Error', 'errors'],
+		['Invalid', 'invalid'],
+		['Unsupported', 'unsupported'],
+	]) {
+		const n = count(samples, x => x === result);
+		if (n) results.push(`${n} ${n === 1 && result === 'Error' ? 'error' : label}`);
+	}
+	return results.join(separator);
+}
+
 function overview(d) {
 	const { operators, syntax, members, formatter, execution } = d;
 	const nodes = values(syntax.nodes);
@@ -54,9 +68,7 @@ function overview(d) {
 		[
 			'Operand combinations',
 			'operands',
-			`${samples.length} native probes · ${count(samples, returned)} produced output · ${
-				count(samples, x => x === 'Error')
-			} errors · ${count(samples, x => x === 'Unsupported')} unsupported`,
+			`${d.operandMatches}/${samples.length} PowerShell matches · ${outcomes(samples, ' · ')}`,
 		],
 		[
 			'Formatting',
@@ -249,7 +261,8 @@ export function operandPage({ operands, grids, unary }) {
 	const cell = x => short[x] ?? x;
 	return page(
 		'Operand combinations',
-		'These [native probes](../../tests/compatibility/probes.rs) show observed output types for specific values. They do not compare the values to PowerShell. Errors include cases such as division by zero.',
+		'The [offline comparison](../../crates/pwsh-engine/tests/operands.rs) checks each complete output stream against [pinned PowerShell results](../../tests/execution/operands.jsonl). It compares types, values and order, including error IDs and messages. The tables summarize those results for the expressions below.',
+		'Silent means no records, such as a filter with no matches. Null means one null record. Err means PowerShell and the native engine reported the same error, such as division by zero. See [how to regenerate the recordings](../../tests/execution/README.md).',
 		entries(short).map(([key, value]) => `**${value}** ${key}`).join(' · '),
 		'## Samples and unary operators',
 		table(
@@ -261,9 +274,7 @@ export function operandPage({ operands, grids, unary }) {
 		...entries(grids).map(([op, rows]) => {
 			assert.equal(rows.length, labels.length);
 			const results = rows.flat();
-			const stats = `${count(results, returned)} with output, ${count(results, r => r === 'Error')} errors, ${
-				count(results, r => r === 'Unsupported')
-			} unsupported`;
+			const stats = outcomes(results, ', ');
 			return [
 				`<details><summary><code>${op}</code> · ${stats}</summary>`,
 				table(

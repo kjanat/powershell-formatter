@@ -58,32 +58,6 @@ fn example(op: Operator) -> String {
     .into()
 }
 
-// Preserve left/right order and include value-sensitive alternatives for
-// strings and numbers. These expressions are deliberately small and pure.
-const OPERANDS: &[(&str, &str)] = &[
-    ("Null", "$null"),
-    ("Boolean", "$true"),
-    ("SByte", "1y"),
-    ("Byte", "1uy"),
-    ("Int16", "1s"),
-    ("UInt16", "1us"),
-    ("Int32", "2"),
-    ("Negative", "(-1)"),
-    ("Zero", "0"),
-    ("UInt32", "2u"),
-    ("Int64", "2L"),
-    ("UInt64", "2ul"),
-    ("Single", "[single]1.5"),
-    ("Double", "1.5"),
-    ("Decimal", "1.5d"),
-    ("Char", "[char]'A'"),
-    ("Text", "'a'"),
-    ("Digits", "'2'"),
-    ("Array", "(1,2)"),
-    ("Hashtable", "@{a=1}"),
-    ("Ordered", "[ordered]@{a=1}"),
-];
-
 fn observe(session: &mut Session, source: &str) -> String {
     let mut output = vec![];
     let result = pwsh_engine::execute(session, source, &[], |frame, event| {
@@ -158,32 +132,6 @@ pub(super) fn report(dir: &Path, native: &BTreeMap<&str, Outcome>) {
     ] {
         operators.push(operator(&mut session, op, source));
     }
-    let mut unary = BTreeMap::new();
-    for op in ["+", "-", "!", "-not"] {
-        let row: Vec<_> = OPERANDS
-            .iter()
-            .map(|(_, value)| observe(&mut session, &format!("{op} ({value})")))
-            .collect();
-        unary.insert(op, row);
-    }
-    let mut grids = BTreeMap::new();
-    for op in [
-        "+", "-", "*", "/", "%", "..", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-ceq", "-cne",
-        "-clt", "-cle", "-cgt", "-cge",
-    ] {
-        let mut rows = vec![];
-        for (_, left) in OPERANDS {
-            let mut row = vec![];
-            for (_, right) in OPERANDS {
-                let source = format!("({left}) {op} ({right})");
-                let result = observe(&mut session, &source);
-                assert_ne!(result, "Invalid", "{source}");
-                row.push(result);
-            }
-            rows.push(row);
-        }
-        grids.insert(op, rows);
-    }
     let cases: BTreeMap<_, _> = native
         .iter()
         .map(|(id, outcome)| {
@@ -197,6 +145,6 @@ pub(super) fn report(dir: &Path, native: &BTreeMap<&str, Outcome>) {
             )
         })
         .collect();
-    let data = json!({"operators":operators,"operands":OPERANDS,"unary":unary,"grids":grids,"cases":cases});
+    let data = json!({"operators":operators,"cases":cases});
     std::fs::write(dir.join("engine.json"), serde_json::to_vec(&data).unwrap()).unwrap();
 }

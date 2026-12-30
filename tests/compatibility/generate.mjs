@@ -67,6 +67,35 @@ export function pairMembers(probes) {
 	return [...pairs.keys()].sort().map(key => pairs.get(key));
 }
 
+// Use the full expression as the key. A missing, extra or transposed
+// observation must fail even when the totals happen to stay the same.
+export function operandResults({ operands, binary, unary, observed }) {
+	const cells = new Map(Object.entries(observed));
+	const total = cells.size;
+	const take = source => {
+		const result = cells.get(source);
+		assert(typeof result === 'string' && result.length > 0, source);
+		assert(!['Unsupported', 'Invalid'].includes(result), source);
+		cells.delete(source);
+		return result;
+	};
+	const rows = ops => [...ops].sort();
+	const grids = Object.fromEntries(
+		rows(binary).map(op => [
+			op,
+			operands.map(([, left]) => operands.map(([, right]) => take(`(${left}) ${op} (${right})`))),
+		]),
+	);
+	const singles = Object.fromEntries(
+		rows(unary).map(op => [
+			op,
+			operands.map(([, value]) => take(`${op} (${value})`)),
+		]),
+	);
+	assert.equal(cells.size, 0, 'unexpected operand results');
+	return { operands, grids, unary: singles, operandMatches: total };
+}
+
 export function collect(dir) {
 	const { cases, ...operators } = json(join(dir, 'engine.json'));
 	const matrix = json('tests/execution/matrix.json');
@@ -84,6 +113,7 @@ export function collect(dir) {
 		pssa: text('tests/pssa-parity/expected/VERSION').trim(),
 		syntax: syntax(json(join(dir, 'syntax.json'))),
 		...operators,
+		...operandResults(json(join(dir, 'operands.json'))),
 		execution: { matrix, cases, differences },
 		formatter: json(join(dir, 'formatter.json')),
 		members: pairMembers(json(join(dir, 'members.json'))),
@@ -146,6 +176,8 @@ function main(mode) {
 			'pssa_parity',
 			'--test',
 			'execution',
+			'--test',
+			'operands',
 		], { stdio: 'inherit', env: { ...process.env, PWSH_REPORT_DIR: dir } });
 		const data = collect(dir);
 		const { pages, summary } = render(data);

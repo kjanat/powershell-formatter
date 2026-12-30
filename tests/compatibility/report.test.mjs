@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { check, pairMembers, verifyLinks } from './generate.mjs';
+import { check, operandResults, pairMembers, verifyLinks } from './generate.mjs';
 import { code, operandPage } from './render.mjs';
 
 const direct = {
@@ -63,4 +63,39 @@ test('report links resolve before writing and surface missing tests and anchors'
 	verifyLinks(pages);
 	assert.throws(() => verifyLinks({ ...pages, 'suite.md': '[bad](#missing)' }), /missing #missing/);
 	assert.throws(() => verifyLinks({ ...pages, 'suite.md': '[bad](missing.rs)' }), /missing missing.rs/);
+});
+
+test('empty filter output and a null record have distinct totals', () => {
+	const page = operandPage({
+		operands: [['Null', '$null'], ['Array', '(1,2)']],
+		unary: {},
+		grids: { '-eq': [['Null', 'Error'], ['Silent', 'Unsupported']] },
+	});
+	assert.match(page, /1 with output, 1 without output, 1 error, 1 unsupported/);
+	assert.match(page, /\| 2 Array \| Silent \| — \|/);
+});
+
+test('operand evidence is complete and keyed by ordered expression', () => {
+	const data = {
+		operands: [['Text', "'a'"], ['Integer', '2']],
+		unary: ['-'],
+		binary: ['+'],
+		observed: {
+			'(2) + (2)': 'Int32',
+			"(2) + ('a')": 'Error',
+			"('a') + (2)": 'String',
+			"('a') + ('a')": 'String',
+			'- (2)': 'Int32',
+			"- ('a')": 'Error',
+		},
+	};
+	const result = operandResults(data);
+	assert.equal(result.operandMatches, 6);
+	assert.deepEqual(result.grids['+'], [['String', 'String'], ['Error', 'Int32']]);
+	assert.deepEqual(result.unary['-'], ['Error', 'Int32']);
+	assert.throws(() => operandResults({ ...data, observed: { ...data.observed, x: 'Int32' } }), /unexpected/);
+	data.observed['- (2)'] = 'Unsupported';
+	assert.throws(() => operandResults(data), assert.AssertionError);
+	delete data.observed['- (2)'];
+	assert.throws(() => operandResults(data), assert.AssertionError);
 });

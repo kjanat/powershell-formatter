@@ -8,7 +8,7 @@ Reference versions are PowerShell 7.7.1 and PSScriptAnalyzer 1.25.0. Only exact 
 | --- | --- |
 | [Syntax](compatibility/syntax.md) | 63 AST classes · 58 seen in valid scripts · 56 in recovery · 72/76 exact fixture matches |
 | [Operators and punctuation](compatibility/operators.md) | 77 scanner kinds · 99 examples · 98 parsed · 98 stable after formatting · 33 produced output |
-| [Operand combinations](compatibility/operands.md) | 8022 native probes · 5753 produced output · 139 errors · 2130 unsupported |
+| [Operand combinations](compatibility/operands.md) | 8022/8022 PowerShell matches · 6206 with output · 60 without output · 1756 errors |
 | [Formatting](compatibility/formatting.md) | 27 options · 89/90 PSScriptAnalyzer matches stable on a second pass |
 | [Execution parity](#execution-parity) | 30/31 exact PowerShell matches · 1 reviewed difference · 0 unimplemented |
 | [Member dispatch](compatibility/members.md) | 381 names · 1855 signatures · 1683 direct and 1594 bound calls returned normally |
