@@ -182,16 +182,35 @@ impl TimeZone {
         #[cfg(unix)]
         if self.system.is_some() {
             let after = self.at_utc(ticks + limit);
-            // Test each candidate against the UTC rules. Gaps and overlaps
-            // both choose standard time unless the occurrence is explicit.
+            // Test each candidate against the UTC rules. Overlaps prefer
+            // standard time and keep the first of two standard offsets.
             return match (
                 self.at_utc(ticks - current.ticks()) == current,
                 self.at_utc(ticks - after.ticks()) == after,
             ) {
                 (true, false) => current,
                 (false, true) => after,
-                _ if current.daylight => after,
-                _ => current,
+                (true, true) if current.daylight => after,
+                (true, true) => current,
+                // A skipped wall time belongs to the incoming adjustment
+                // rule. The standard offset can change even without DST.
+                (false, false) if !after.daylight => after,
+                (false, false) => {
+                    // TimeZoneInfo separates a daylight rule's total offset
+                    // into a standard component and a delta in [-12h, 12h].
+                    // Moving the excess day into the standard component
+                    // preserves the local side of a historical date-line move.
+                    let delta = after.minutes - self.initial.minutes;
+                    let adjustment = if delta > 720 {
+                        1440
+                    } else if delta < -720 {
+                        -1440
+                    } else {
+                        0
+                    };
+                    ZoneOffset::new((self.initial.minutes + adjustment).clamp(-840, 840), false)
+                        .unwrap()
+                }
             };
         }
         let start = self

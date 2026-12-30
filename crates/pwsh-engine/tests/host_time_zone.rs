@@ -18,6 +18,10 @@ fn unix_zoneinfo_resolution() {
             #[cfg(target_os = "linux")]
             ("date-line", "Pacific/Kiritimati"),
             ("brussels", "Europe/Brussels"),
+            ("skipped-day", "Pacific/Kiritimati"),
+            ("quarter-hour", "Asia/Kathmandu"),
+            ("daylight-gap", "Pacific/Apia"),
+            ("standard-change", "Europe/Moscow"),
             ("empty-root", "Europe/Brussels"),
             ("invalid", "UTC+5"),
             ("isolated", "Pacific/Kiritimati"),
@@ -36,38 +40,76 @@ fn unix_zoneinfo_resolution() {
         }
         return;
     };
-    if matches!(case.as_str(), "brussels" | "empty-root") {
-        brussels_transitions();
-        return;
-    }
-    let mut session = Session::default();
-    let mut times = Vec::new();
-    let result = run(
-        &mut session,
-        r#"
+    let source = r#"
         '0001-01-02T00:00:00Z'.ToDateTime($null).ToString('O')
         '1905-01-02T00:00:00Z'.ToDateTime($null).ToString('O')
         '2026-01-02T00:00:00Z'.ToDateTime($null).ToString('O')
-    "#,
-        |item| {
-            times.push(item.value().clone());
-            Continue(())
-        },
-    );
-    assert_eq!(result.unwrap(), Continue(()));
-    let expected = match case.as_str() {
-        "date-line" => [
-            "0001-01-02T13:31:00.0000000+13:31",
-            "1905-01-01T13:20:00.0000000-10:40",
-            "2026-01-02T14:00:00.0000000+14:00",
-        ],
-        "invalid" | "isolated" => [
-            "0001-01-02T00:00:00.0000000+00:00",
-            "1905-01-02T00:00:00.0000000+00:00",
-            "2026-01-02T00:00:00.0000000+00:00",
-        ],
+    "#;
+    match case.as_str() {
+        "brussels" | "empty-root" => brussels_transitions(),
+        "skipped-day" => assert_wall_dates(
+            r#"
+                [datetime]::new(1979,10,1,0,5,0).ToUniversalTime().ToString('O')
+                [datetime]::new(1994,12,31,12,0,0).ToUniversalTime().ToString('O')
+            "#,
+            [
+                "1979-10-01T10:05:00.0000000Z",
+                "1994-12-30T22:00:00.0000000Z",
+            ],
+        ),
+        "quarter-hour" => assert_wall_dates(
+            "[datetime]::new(1986,1,1,0,4,0).ToUniversalTime().ToString('O')",
+            ["1985-12-31T18:19:00.0000000Z"],
+        ),
+        "daylight-gap" => assert_wall_dates(
+            r#"
+                [datetime]::new(2011,9,24,3,30,0).ToUniversalTime().ToString('O')
+                [datetime]::new(2011,12,30,12,0,0).ToUniversalTime().ToString('O')
+            "#,
+            [
+                "2011-09-24T14:30:00.0000000Z",
+                "2011-12-29T23:00:00.0000000Z",
+            ],
+        ),
+        "standard-change" => assert_wall_dates(
+            r#"
+                [datetime]::new(2011,3,27,2,30,0).ToUniversalTime().ToString('O')
+                [datetime]::new(2014,10,26,1,15,0).ToUniversalTime().ToString('O')
+            "#,
+            [
+                "2011-03-26T22:30:00.0000000Z",
+                "2014-10-25T21:15:00.0000000Z",
+            ],
+        ),
+        "date-line" => assert_wall_dates(
+            source,
+            [
+                "0001-01-02T13:31:00.0000000+13:31",
+                "1905-01-01T13:20:00.0000000-10:40",
+                "2026-01-02T14:00:00.0000000+14:00",
+            ],
+        ),
+        "invalid" | "isolated" => assert_wall_dates(
+            source,
+            [
+                "0001-01-02T00:00:00.0000000+00:00",
+                "1905-01-02T00:00:00.0000000+00:00",
+                "2026-01-02T00:00:00.0000000+00:00",
+            ],
+        ),
         _ => panic!("Unknown zone test {case}"),
-    };
+    }
+}
+
+#[cfg(unix)]
+fn assert_wall_dates<const N: usize>(source: &str, expected: [&str; N]) {
+    let mut session = Session::default();
+    let mut times = Vec::new();
+    let result = run(&mut session, source, |item| {
+        times.push(item.value().clone());
+        Continue(())
+    });
+    assert_eq!(result.unwrap(), Continue(()));
     assert_eq!(times, expected.map(|s| Value::String(s.into())));
 }
 
