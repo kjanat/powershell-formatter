@@ -102,7 +102,7 @@ Execution describes the whole example. A type means one success record. Multiple
 | `??=` | `QuestionQuestionEquals` | `$x ??= 1` | Yes | Stable | Unsupported |
 | `??` | `QuestionQuestion` | `$null ?? 1` | Yes | Stable | Unsupported |
 | `?.` | `QuestionDot` | `${x}?.Length` | Yes | Stable | Unsupported |
-| `?[` | `QuestionLBracket` | `${x}?[0]` | Yes | Skipped | Unsupported |
+| `?[` | `QuestionLBracket` | `${x}?[0]` | Yes | Stable | Unsupported |
 | `+` | `Plus` | `+ (2)` | Yes | Stable | Int32 |
 | `-` | `Minus` | `- (2)` | Yes | Stable | Int32 |
 | `++` | `PlusPlus` | `$x = 2; ++$x` | Yes | Stable | Unsupported |
