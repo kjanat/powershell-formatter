@@ -179,9 +179,13 @@ impl Hash for NamedType {
 }
 impl From<Rc<str>> for NamedType {
     fn from(name: Rc<str>) -> Self {
-        if let Some((ty, assembly)) = name.split_once(", ")
+        // Only a separator after the final bracket can qualify the whole
+        // type. Earlier separators belong to assembly-qualified arguments.
+        let tail = name.rfind(']').map_or(0, |i| i + 1);
+        if let Some((end, assembly)) = name[tail..].split_once(", ")
             && let Some(a) = AssemblyId::lookup(assembly)
         {
+            let ty = &name[..tail + end.len()];
             let mut base = ty;
             while let Some((inner, _)) = TypeModifier::split_last(base) {
                 base = inner;

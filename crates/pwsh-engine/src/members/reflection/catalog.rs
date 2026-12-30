@@ -125,40 +125,11 @@ impl Type {
         self.by_token(token).next()
     }
     pub fn mapping(&self, interface: &str) -> Option<[&'static str; 2]> {
-        if let Some(tokens) = indexed(self.mappings, interface) {
-            return Some(tokens);
-        }
-        // Reflection records interface maps only for closed constructions.
-        // CLR method tokens belong to the generic definition. Reuse its
-        // recorded tokens at the corresponding interface position, while
-        // keeping the actual closed owner for signature substitution.
-        if self.parameters.is_empty() || self.definition != self.name {
-            return None;
-        }
-        let position = super::parts(self.interfaces).position(|name| name == interface)?;
-        let family = interface.split('[').next()?;
-        let start = self.id.index();
-        TYPES[start..]
-            .iter()
-            .take_while(|t| t.name.starts_with(self.name))
-            .filter(|t| t.definition == self.name)
-            .find_map(|t| {
-                let name = super::parts(t.interfaces).nth(position)?;
-                if name.split('[').next()? != family {
-                    return None;
-                }
-                indexed(t.mappings, name)
-            })
+        indexed(self.mappings, interface)
     }
 }
 pub(super) fn by_id(id: TypeId) -> Option<&'static Type> {
-    TYPES.get(id.index()).or_else(|| {
-        id.as_definition()?;
-        EXTRA_DEFINITIONS
-            .binary_search_by_key(&id, |t| t.id)
-            .ok()
-            .map(|i| &EXTRA_DEFINITIONS[i])
-    })
+    TYPES.get(id.index())
 }
 
 pub(super) fn lookup(name: &str) -> Option<&'static Type> {
@@ -238,7 +209,12 @@ mod tests {
     #[test]
     fn typed_lookup_preserves_member_owners_and_generic_definitions() {
         for &id in TypeId::ALL {
-            if id.index() >= TypeId::MEMBER_COUNT && !id.is_generic_definition() {
+            if id.index() >= TypeId::MEMBER_COUNT {
+                assert!(
+                    !id.is_generic_definition(),
+                    "missing table for {}",
+                    id.name()
+                );
                 assert!(by_id(id).is_none());
                 assert!(lookup(id.name()).is_none());
                 continue;
@@ -271,6 +247,39 @@ mod tests {
                     assert!(method.text.contains(param.name));
                 }
                 assert_eq!(id.method_parameter(method.token, arity), None);
+            }
+        }
+    }
+
+    #[test]
+    fn open_interface_maps_resolve_both_method_tables() {
+        for t in TYPES
+            .iter()
+            .filter(|t| t.id.is_generic_definition() && !t.id.is_interface())
+        {
+            for template in t.id.interfaces() {
+                let family = template.split('[').next().unwrap();
+                let interface = lookup(template).or_else(|| lookup(family)).unwrap();
+                let [source, target] = t
+                    .mapping(template)
+                    .unwrap_or_else(|| panic!("missing map {} -> {template}", t.name));
+                let tokens = |text: &str| {
+                    text.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<i32>().unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let source = tokens(source);
+                let target = tokens(target);
+                assert_eq!(source.len(), target.len());
+                for (from, to) in source.into_iter().zip(target) {
+                    assert!(interface.member(from).is_some(), "{template} token {from}");
+                    assert!(
+                        t.member(to).or_else(|| interface.member(to)).is_some(),
+                        "{} -> {template} token {to}",
+                        t.name
+                    );
+                }
             }
         }
     }

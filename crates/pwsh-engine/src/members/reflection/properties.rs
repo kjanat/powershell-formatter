@@ -313,14 +313,6 @@ pub(in crate::members) fn property(
         let value = match key {
             Property::Name => Some(string(p.parameter.name)),
             Property::GenericParameterAttributes => Some(Value::from(p.parameter.flags)),
-            Property::BaseType => Some(ty(p
-                .parameter
-                .constraints
-                .iter()
-                .rev()
-                .filter_map(|name| pwsh_runtime::TypeId::lookup(name))
-                .find(|ty| !ty.is_interface())
-                .map_or("System.Object", pwsh_runtime::TypeId::name))),
             Property::FullName | Property::AssemblyQualifiedName => Some(Value::Null),
             Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
             Property::DeclaringType | Property::ReflectedType => Some(ty(p.member.declaring)),
@@ -337,27 +329,17 @@ pub(in crate::members) fn property(
         }
     }
     if let Some(p) = parameter(name) {
-        let result =
-            match key {
-                Property::Name => Some(string(p.parameter.name)),
-                Property::FullName
-                | Property::AssemblyQualifiedName
-                | Property::DeclaringMethod => Some(Value::Null),
-                Property::MetadataToken => Some(Value::Int32(p.parameter.token)),
-                Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
-                Property::GenericParameterAttributes => Some(Value::from(p.parameter.flags)),
-                Property::DeclaringType | Property::ReflectedType => Some(ty(p.owner.name)),
-                Property::BaseType => Some(ty(
-                    if !p.parameter.flags.contains(
-                        pwsh_runtime::enums::GenericParameterAttributes::NON_NULLABLE_VALUE,
-                    ) {
-                        "System.Object"
-                    } else {
-                        "System.ValueType"
-                    },
-                )),
-                _ => None,
-            };
+        let result = match key {
+            Property::Name => Some(string(p.parameter.name)),
+            Property::FullName | Property::AssemblyQualifiedName | Property::DeclaringMethod => {
+                Some(Value::Null)
+            }
+            Property::MetadataToken => Some(Value::Int32(p.parameter.token)),
+            Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
+            Property::GenericParameterAttributes => Some(Value::from(p.parameter.flags)),
+            Property::DeclaringType | Property::ReflectedType => Some(ty(p.owner.name)),
+            _ => None,
+        };
         if result.is_some() {
             return Ok(result);
         }

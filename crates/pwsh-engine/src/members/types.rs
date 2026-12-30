@@ -30,6 +30,7 @@ pub(crate) fn type_text(name: &str) -> String {
     let alias = match base {
         "System.Boolean" => "bool",
         "System.Byte" => "byte",
+        "System.Numerics.BigInteger" => "bigint",
         "System.SByte" => "sbyte",
         "System.Int16" => "short",
         "System.UInt16" => "ushort",
@@ -42,6 +43,8 @@ pub(crate) fn type_text(name: &str) -> String {
         "System.Decimal" => "decimal",
         "System.Char" => "char",
         "System.String" => "string",
+        "System.Uri" => "uri",
+        "System.Type" => "type",
         "System.DateTime" => "datetime",
         "System.Array" => "array",
         "System.Collections.Hashtable" => "hashtable",
@@ -644,6 +647,39 @@ pub(crate) fn construct_with_capture(
     }
 }
 
+fn generic_base(name: &str) -> &str {
+    // List`1+Enumerator retains its declaring type's arity. Only an
+    // arity suffix on the final component is replaced by [arguments].
+    name.rsplit_once('`')
+        .filter(|(_, arity)| !arity.is_empty() && arity.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
+}
+// Interned constructed arguments use the same accelerators as their
+// graph equivalents. Only the finite catalogue is traversed here.
+pub(super) fn argument_text(name: &str) -> String {
+    let mut inner = name;
+    while let Some((base, _)) = pwsh_runtime::TypeModifier::split_last(inner) {
+        inner = base;
+    }
+    if let Some(id) = pwsh_runtime::TypeId::lookup(inner)
+        && !id.is_generic_definition()
+        && let Some(definition) = id.definition()
+    {
+        let args = id
+            .arguments()
+            .iter()
+            .map(|arg| argument_text(arg))
+            .collect::<Vec<_>>();
+        return format!(
+            "{}[{}]{}",
+            generic_base(definition.name()),
+            args.join(","),
+            &name[inner.len()..]
+        );
+    }
+    type_text(name)
+}
+
 // PowerShell spells generic type arguments using accelerators. Count each
 // shared signature once, then emit the requested text in one traversal.
 pub(crate) fn signature_text(
@@ -651,7 +687,6 @@ pub(crate) fn signature_text(
     root: &pwsh_runtime::TypeSignature,
     span: Span,
 ) -> Result<Option<String>, Error> {
-    use pwsh_runtime::TypeSignature;
     if root.definition().is_none() {
         return if root.modifiers().array_rank().is_some() {
             Ok(None)
@@ -659,15 +694,6 @@ pub(crate) fn signature_text(
             Ok(Some(String::new()))
         };
     }
-    fn base(s: &TypeSignature) -> &str {
-        // List`1+Enumerator retains its declaring type's arity. Only an
-        // arity suffix on the final component is replaced by [arguments].
-        let name = s.definition().unwrap();
-        name.rsplit_once('`')
-            .filter(|(_, arity)| !arity.is_empty() && arity.bytes().all(|b| b.is_ascii_digit()))
-            .map_or(name, |(base, _)| base)
-    }
-    use pwsh_runtime::TypeRef;
     // Cached structural hashes make lookup independent of expanded size.
     let mut sizes = std::collections::HashMap::new();
     let mut stack = vec![(root, false)];
@@ -687,14 +713,16 @@ pub(crate) fn signature_text(
             }
             continue;
         }
-        let mut units = base(sig).encode_utf16().count()
+        let mut units = generic_base(sig.definition().unwrap())
+            .encode_utf16()
+            .count()
             + sig.suffix().len()
             + sig.parameters().len().max(1)
             + 1;
         for value in sig.parameters() {
             let count = match value {
                 TypeRef::Signature(child) => sizes[child],
-                TypeRef::Named(name) => type_text(name).encode_utf16().count(),
+                TypeRef::Named(name) => argument_text(name).encode_utf16().count(),
             };
             units = units.saturating_add(count);
         }
@@ -706,7 +734,7 @@ pub(crate) fn signature_text(
     let mut stack = vec![(root, 0)];
     while let Some((sig, i)) = stack.pop() {
         if i == 0 {
-            out.push_str(base(sig));
+            out.push_str(generic_base(sig.definition().unwrap()));
             out.push('[');
         }
         let Some(arg) = sig.parameter(i) else {
@@ -720,7 +748,7 @@ pub(crate) fn signature_text(
         stack.push((sig, i + 1));
         match arg {
             TypeRef::Signature(child) => stack.push((child, 0)),
-            TypeRef::Named(name) => out.push_str(&type_text(name)),
+            TypeRef::Named(name) => out.push_str(&argument_text(name)),
         }
     }
     Ok(Some(out))

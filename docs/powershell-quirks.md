@@ -314,3 +314,27 @@ integer result exactly, the engine reports overflow.
 The [reviewed difference](../tests/execution/differences.json) pins both
 values. The [matrix](../tests/execution/matrix.json) counts the discrepancy
 as partial compatibility.
+
+## Array method signatures containing function pointers
+
+PowerShell 7.7.1 can construct this array and reflect the full CLR type
+of its `Get` method. Reading the PowerShell overload display returns
+`$null`. Calling the getter explicitly reports `ExtendedTypeSystemException`
+with a null reference message. Indexing the missing display gives `NullArray`.
+
+```powershell
+$list = ([ordered]@{}).Keys.SyncRoot
+$p = [int].MakeFunctionPointerType(@([string]), $true).MakeArrayType()
+$d = [Action[int]].GetGenericTypeDefinition().MakeGenericType($p)
+$a = $list.ToArray($d)
+$a.Get.GetType().FullName
+$a.Get.OverloadDefinitions -eq $null
+$a.Get.get_OverloadDefinitions()
+$a.Set.OverloadDefinitions[0]
+```
+
+The null reference message looks like an upstream display bug. We preserve
+the CLR signature, property result and error IDs. Our explicit getter and
+`ToString()` diagnostics identify the function pointer array that PowerShell
+cannot spell in its overload display. The [regression](../crates/pwsh-engine/tests/closed_array_methods.rs)
+also checks that `Address` retains its assembly-qualified signature.

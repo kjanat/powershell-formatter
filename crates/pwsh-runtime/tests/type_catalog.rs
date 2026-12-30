@@ -141,3 +141,35 @@ fn every_closed_application_roundtrips_with_its_legal_modifiers() {
         }
     }
 }
+
+#[test]
+fn delegate_bounds_accept_delegate_bases_and_constructions_only() {
+    use pwsh_runtime::GenericArgument;
+    use pwsh_runtime::GenericBinding;
+    use pwsh_runtime::SignatureError;
+    use pwsh_runtime::static_types::Action;
+    use pwsh_runtime::static_types::ActionDefinition;
+    use pwsh_runtime::static_types::Delegate;
+    use pwsh_runtime::static_types::DelegateInvocationListEnumerator;
+    use pwsh_runtime::static_types::Int32;
+    use pwsh_runtime::static_types::MulticastDelegate;
+    use pwsh_runtime::static_types::StaticType;
+    use pwsh_runtime::static_types::String;
+    let d = DefinitionId::lookup("System.Delegate+InvocationListEnumerator`1").unwrap();
+    for ty in [
+        Delegate::type_ref(),
+        MulticastDelegate::type_ref(),
+        Action::<Int32>::type_ref(),
+        ActionDefinition::type_ref(),
+    ] {
+        assert!(GenericBinding::new(d, vec![GenericArgument::try_from(ty).unwrap()]).is_ok());
+    }
+    let sig = DelegateInvocationListEnumerator::<Action<Int32>>::signature();
+    assert_eq!(sig.parameter(0), Some(&Action::<Int32>::type_ref()));
+    for ty in [String::type_ref(), Int32::type_ref()] {
+        assert_eq!(
+            GenericBinding::new(d, vec![GenericArgument::try_from(ty).unwrap()]),
+            Err(SignatureError::Constraint { index: 0 })
+        );
+    }
+}

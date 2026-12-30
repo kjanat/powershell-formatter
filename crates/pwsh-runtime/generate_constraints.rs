@@ -15,7 +15,7 @@ pub fn requirements<'a>(t: &CatalogType<'a>, index: usize) -> Vec<(&'a str, Vec<
     t.parameters[index]
         .constraints
         .split('|')
-        .filter(|s| !s.is_empty() && *s != "System.ValueType")
+        .filter(|s| !s.is_empty() && !matches!(*s, "System.ValueType" | "System.Delegate"))
         .map(|constraint| {
             let (family, slots) = if constraint == t.name {
                 (t.name, (0..t.parameters.len()).collect::<Vec<_>>())

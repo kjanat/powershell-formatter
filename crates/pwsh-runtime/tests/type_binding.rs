@@ -141,11 +141,13 @@ fn qualified_input_rejects_spoofed_assemblies_and_invalid_nested_bindings() {
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let child = arg(name.clone());
-            let TypeRef::Signature(sig) = child.as_type() else {
-                panic!()
-            };
-            assert_eq!(sig.full_name(), name);
+            for input in [name.clone(), format!("{name}, {core}")] {
+                let child = arg(input);
+                let TypeRef::Signature(sig) = child.as_type() else {
+                    panic!()
+                };
+                assert_eq!(sig.full_name(), name);
+            }
         })
         .unwrap()
         .join()
@@ -195,4 +197,83 @@ fn interned_and_static_children_have_the_same_identity_and_hash() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn outer_qualification_preserves_catalogue_identity_for_nested_and_modified_types() {
+    use pwsh_runtime::static_types::Int32;
+    use pwsh_runtime::static_types::List;
+
+    let list = List::<Int32>::signature();
+    let qualified = format!("{}, {}", list.full_name(), AssemblyId::CORE.name());
+    assert_eq!(arg(qualified).as_type(), &TypeRef::Signature(list));
+
+    for &id in TypeId::ALL {
+        let assembly = id.assembly().name();
+        for suffix in ["", "*[,]"] {
+            let name = format!("{}{suffix}, {assembly}", id.name());
+            let actual = TypeRef::try_from(Value::Type(name.into())).unwrap();
+            let expected = TypeRef::from(id)
+                .with_modifiers(suffix.parse().unwrap())
+                .unwrap();
+            assert_eq!(actual, expected, "{}", id.name());
+        }
+    }
+}
+
+#[test]
+fn outer_qualifier_follows_the_definition_even_when_every_assembly_differs() {
+    let list = TypeSignature::generic(DefinitionId::LIST, vec![arg("System.Uri")]).unwrap();
+    let family = DefinitionId::lookup("System.Runtime.CompilerServices.CallSite`1").unwrap();
+    let outer = TypeSignature::generic(family, vec![arg(TypeRef::Signature(list))]).unwrap();
+    assert!(outer.catalog_id().is_none());
+    let assembly = family.assembly();
+    let qualified = TypeRef::from(format!("{}, {}", outer.full_name(), assembly.name()));
+    assert_eq!(qualified.assembly(), Ok(assembly));
+    assert_eq!(
+        arg(qualified.clone()).as_type(),
+        &TypeRef::Signature(outer.clone())
+    );
+    let vector = qualified.with_modifier(TypeModifier::Vector).unwrap();
+    assert_eq!(
+        vector,
+        TypeRef::Signature(outer.with_modifier(TypeModifier::Vector).unwrap())
+    );
+    let wrapped = TypeRef::from(format!("{}[], {}", outer.full_name(), assembly.name()));
+    assert_eq!(arg(wrapped.clone()).as_type(), &vector);
+    assert_eq!(
+        qualified.with_modifiers("[]&".parse().unwrap()).unwrap(),
+        vector.with_modifier(TypeModifier::ByRef).unwrap()
+    );
+}
+
+#[test]
+fn invalid_outer_qualifiers_fail_at_every_binding_entry_point() {
+    let core = AssemblyId::CORE.name();
+    let wrong = AssemblyId::AUTOMATION.name();
+    let list = DefinitionId::LIST.name();
+    let uri = TypeId::lookup("System.Uri").unwrap().assembly().name();
+    for invalid in [
+        format!("{list}[[System.Int32, {core}]], {wrong}"),
+        format!("{list}[[System.Uri, {uri}]], {uri}"),
+        format!("{list}[[System.Uri, {core}]], {core}"),
+        format!("{list}[[System.Uri, {uri}]], {core}, {core}"),
+        format!("{list}[[System.Uri, {uri}]], {core}[]"),
+        format!("{list}[[System.Uri, {uri}]], {core}junk"),
+        format!("{list}[[System.Uri, {uri}]], "),
+        format!("{list}[[System.Uri, {uri}]]foo, {core}"),
+        format!("{list}[[System.Uri, {uri}]]&[], {core}"),
+        format!("{list}[[System.Uri, {uri}], {core}"),
+    ] {
+        let ty = TypeRef::from(invalid.as_str());
+        assert!(ty.assembly().is_err(), "{invalid}");
+        assert!(ty.with_modifier(TypeModifier::Vector).is_err(), "{invalid}");
+        assert!(
+            ty.with_modifiers("[]".parse().unwrap()).is_err(),
+            "{invalid}"
+        );
+        assert!(ParameterType::try_from(ty.clone()).is_err(), "{invalid}");
+        assert!(ReturnType::try_from(ty.clone()).is_err(), "{invalid}");
+        assert!(GenericArgument::try_from(ty).is_err(), "{invalid}");
+    }
 }

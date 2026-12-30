@@ -237,21 +237,18 @@ impl Call<'_> {
         frame: &mut Frame<'_>,
         items: Vec<Value>,
     ) -> Result<Output, Error> {
-        let converted;
-        let args = if let [arg @ Value::String(_)] = self.args
-            && let Some(pwsh_runtime::TypeRef::Signature(sig)) =
-                reflection::type_operand(arg, self.span)
-        {
-            converted = Value::TypeSignature(sig);
-            std::slice::from_ref(&converted)
-        } else {
-            self.args
+        let converted = match self.args {
+            [arg @ (Value::Type(_) | Value::String(_))] => {
+                reflection::array_element(arg, self.span)
+            }
+            _ => None,
         };
+        let args = converted.as_ref().map_or(self.args, std::slice::from_ref);
         let name;
         let ty = match args {
             [] => "Object",
             [Value::Null] => return Err(self.null("type")),
-            [arg @ Value::TypeSignature(element)] => {
+            [Value::TypeSignature(element)] => {
                 if element.open() {
                     return Err(self.fail(
                         "NotSupportedException",
@@ -270,16 +267,18 @@ impl Call<'_> {
                     ));
                 }
                 check_signature_array(frame, element, items.len(), self.span)?;
-                let kind = if reflection::property(frame, arg, Property::IsValueType, self.span)?
-                    == Some(Value::Boolean(true))
-                {
-                    pwsh_runtime::SignatureElement::Value(element.clone())
-                } else {
-                    pwsh_runtime::SignatureElement::Reference {
-                        element: element.clone(),
-                        assignable: reflection::type_assignable,
-                    }
-                };
+                let kind = pwsh_runtime::SignatureElement::new(
+                    element.clone(),
+                    |frame, value, element| {
+                        runtime_type(frame, value, Span::default()).is_ok_and(|actual| {
+                            reflection::type_assignable(
+                                actual,
+                                pwsh_runtime::TypeRef::Signature(element.clone()),
+                            )
+                        })
+                    },
+                )
+                .map_err(|e| self.runtime(e))?;
                 let h = frame
                     .signature_array(kind, items)
                     .map_err(|e| self.runtime(e))?;
@@ -302,7 +301,7 @@ impl Call<'_> {
         if ty != "Object" {
             for v in &items {
                 if v.scalar_type() == Some(ty)
-                    || *v == Value::Null && (ty == "String" || ty.ends_with(']'))
+                    || *v == Value::Null && Value::default_for(ty) == Some(Value::Null)
                     || matches!(v,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::Array(a)) if a.assignable_to(ty)))
                 {
                     continue;

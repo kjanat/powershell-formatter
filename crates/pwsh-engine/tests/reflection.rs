@@ -1281,3 +1281,52 @@ fn type_handle_owners_are_private_to_the_handle() {
         vec![boolean(true); 4]
     );
 }
+
+#[test]
+fn member_signatures_supply_complete_definition_tables_and_maps() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[System.Action[int]]
+        $t.GetMethods().Length
+        $t.GetMethod('Invoke').ToString()
+        $t.GetMethod('Invoke',[type[]]@([int])).ToString()
+        $t.GetMethod('Invoke',[type[]]@([string])) -eq $null
+        $t.GetMethod('Clone').DeclaringType.FullName
+        $t.GetMethod('Clone').ReflectedType.Equals($t)
+        $t.DeclaredMethods.Count
+        $m=$t.GetInterfaceMap([System.ICloneable])
+        $m.TargetMethods.Count
+        $m.TargetMethods[0].Name
+        $m.TargetMethods[0].ReflectedType.Equals($t)
+        $m.TargetMethods[0].DeclaringType.FullName
+        $m.InterfaceMethods[0].Name
+        $p=[System.Collections.Generic.KeyValuePair[string,int]]
+        $p.GetProperty('Key').ToString()
+        $p.GetProperty('Key').PropertyType.Equals([string])
+        $p.GetProperty('Value').PropertyType.Equals([int])
+        $p.DeclaredProperties.Count
+        $p.GetMethod('get_Value').ReturnType.Equals([int])
+        "#
+        ),
+        [
+            number(14),
+            text("Void Invoke(Int32)"),
+            text("Void Invoke(Int32)"),
+            boolean(true),
+            text("System.Delegate"),
+            boolean(true),
+            number(3),
+            number(1),
+            text("Clone"),
+            boolean(true),
+            text("System.Delegate"),
+            text("Clone"),
+            text("System.String Key"),
+            boolean(true),
+            boolean(true),
+            number(2),
+            boolean(true),
+        ]
+    );
+}

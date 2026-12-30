@@ -157,18 +157,40 @@ impl Call<'_> {
         };
         self.error("MissingMethodException", detail)
     }
-    fn check_target(&self, frame: &Frame<'_>, target: &Value) -> Result<(), Error> {
+    fn check_target(
+        &self,
+        frame: &Frame<'_>,
+        target: &Value,
+        owner: &TypeRef,
+        member: &catalog::Member,
+    ) -> Result<(), Error> {
         if *target == Value::Null {
             return Err(self.error("TargetException", "Non-static method requires a target."));
         }
-        let ty = type_name(frame, target, self.span)?;
-        if !assignable(&encode(&ty), self.name) {
-            return Err(self.error(
-                "TargetException",
-                format!("Object type {} does not match target type {ty}.", self.name),
-            ));
+        let actual = runtime_type(frame, target, self.span)?;
+        // A method inherited from Object or Array can be invoked on a
+        // different subtype. A declaration on this receiver must keep its
+        // closed arguments even when the member table uses its definition.
+        let declaring = if declared_on(member, self.name) {
+            Some(owner.clone())
+        } else {
+            let closed = match owner {
+                TypeRef::Signature(sig) => Some(sig),
+                TypeRef::Named(_) => None,
+            };
+            Substitution::new(self.name).member_type(member.declaring, member, closed)
+        };
+        if declaring.is_some_and(|ty| type_assignable(actual, ty)) {
+            return Ok(());
         }
-        Ok(())
+        let ty = type_name(frame, target, self.span)?;
+        Err(self.error(
+            "TargetException",
+            format!(
+                "Object type {} does not match target type {ty}.",
+                member.declaring
+            ),
+        ))
     }
     // A reflected invocation reports InvokeMember as the outer method.
     fn wrap_member_error(&self, err: Error) -> Error {
@@ -319,7 +341,11 @@ impl<'a> Candidate<'a> {
     }
 }
 
-pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Output, Error> {
+pub(super) fn invoke_member(
+    frame: &mut Frame<'_>,
+    call: &Call<'_>,
+    receiver: &TypeRef,
+) -> Result<Output, Error> {
     let [request, mode, binder, target, provided, ..] = call.args else {
         return Err(call.missing());
     };
@@ -376,7 +402,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
             if field.mask & Binding::STATIC.bits() != 0 {
                 return statics::field(call, field).map(Some);
             }
-            call.check_target(frame, target)?;
+            call.check_target(frame, target, receiver, field)?;
             return super::super::property(
                 frame,
                 target,
@@ -469,7 +495,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     } else if member.mask & Binding::STATIC.bits() != 0 {
         statics::invoke(frame, call, member, &args)
     } else {
-        call.check_target(frame, target)?;
+        call.check_target(frame, target, receiver, member)?;
         // The adapter converts ordinary PowerShell null to the empty
         // string. Preserve actual CLR null across this second dispatch.
         for (arg, param) in args.iter_mut().zip(parts(&best.parameters)) {

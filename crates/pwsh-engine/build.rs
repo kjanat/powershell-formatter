@@ -60,21 +60,15 @@ fn main() {
     let mut out = String::new();
     println!("cargo:rerun-if-changed=reflection_rows.rs");
     let mut types = BTreeMap::new();
-    let mut dependencies = BTreeMap::new();
-    let mut dependency = None;
     let mut flags = Vec::new();
     let mut keys = Vec::new();
     let mut current = None;
     out.push_str("static MEMBERS: &[Member] = &[\n");
     for (line_number, row) in reflection_rows::rows(&text) {
-        // Generic definitions used only by member signatures still own
-        // parameters, constraints and variance. Their metadata follows the
-        // member tables in the same order used by the runtime TypeId index.
-        if row[0] == "G" {
+        // Definitions always have complete tables. The remaining identity
+        // records and method parameter constraints belong to the runtime.
+        if matches!(row[0], "D" | "G") {
             break;
-        }
-        if row[0] == "D" {
-            dependency = Some((row[1], row[3]));
         }
         let int = |i: usize| row[i].parse::<i32>().unwrap();
         match row.as_slice() {
@@ -115,7 +109,7 @@ fn main() {
                 writeln!(out,"Member{{kind:{kind}, token:{token}, name:{name:?}, adapter: Adapter::{adapter}, declaring:{declaring:?}, mask:{mask}, text:{desc:?}, result:{result:?}, parameters:{params:?}, generic:{generic}, class:{class:?}, names:{names:?}, required:{required}, variadic:{variadic}, attributes:{attributes}}},").unwrap();
             }
             [
-                "T" | "D",
+                "T",
                 name,
                 base,
                 _,
@@ -130,8 +124,7 @@ fn main() {
                 definition,
                 arguments,
                 layout @ ..,
-            ] if layout.len() == 4 + usize::from(dependency.is_some()) => {
-                let layout = &layout[..4];
+            ] if layout.len() == 4 => {
                 let token = int(6);
                 let attributes = int(7);
                 assert!(current.is_none());
@@ -175,15 +168,7 @@ fn main() {
             ["A", key, value] => current.as_mut().unwrap().annotations.push((*key, *value)),
             ["R", list] => {
                 let t = current.take().unwrap();
-                if let Some(key) = dependency.take() {
-                    let mut t = t;
-                    assert!(list.is_empty());
-                    t.instances = [Some(""), Some("")];
-                    let info = (!t.parameters.is_empty()).then(|| t.finish(list, &keys));
-                    assert!(dependencies.insert(key, info).is_none());
-                } else {
-                    assert!(types.insert(t.name, t.finish(list, &keys)).is_none());
-                }
+                assert!(types.insert(t.name, t.finish(list, &keys)).is_none());
             }
             _ => panic!("invalid reflection row {}: {}", line_number, row[0]),
         }
@@ -195,15 +180,6 @@ fn main() {
         out.push_str(ty);
     }
     out.push_str("];\nconst _: () = assert!(TYPES.len() == TypeId::MEMBER_COUNT);\n");
-    out.push_str("static EXTRA_DEFINITIONS:&[Type]=&[\n");
-    for (offset, definition) in dependencies.into_values().enumerate() {
-        if let Some(ty) = definition {
-            let i = types.len() + offset;
-            write!(out,"Type{{id:TypeId::ALL[{i}],name:TypeId::ALL[{i}].encoded_name(),assembly:TypeId::ALL[{i}].assembly().name(),").unwrap();
-            out.push_str(&ty);
-        }
-    }
-    out.push_str("];\n");
     out.push_str("pub(super) fn flag_bit(property:Property)->Option<TypeFlags>{match property{\n");
     for key in flags {
         assert!(key.chars().all(|c| c.is_ascii_alphanumeric()));

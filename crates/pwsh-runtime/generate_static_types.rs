@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
+const REFERENCE: u32 = 4;
+
 type Names<'a> = BTreeMap<&'a str, String>;
 
 fn identifier(name: &str) -> String {
@@ -103,6 +105,9 @@ fn roles(t: &CatalogType<'_>, open: bool) -> Vec<&'static str> {
         roles.push("Parameter");
     }
     roles.push("Argument");
+    if t.is_delegate {
+        roles.push("DelegateType");
+    }
     if t.is_value_type {
         roles.push("ValueTypeMarker");
         if t.name != "System.Nullable`1" {
@@ -126,7 +131,6 @@ fn roles(t: &CatalogType<'_>, open: bool) -> Vec<&'static str> {
 // interface, or an interface applied to a subset of the definition's slots.
 // Reject unfamiliar metadata at generation time instead of dropping a bound.
 fn constraints(t: &CatalogType<'_>, names: &Names<'_>, required: &mut BTreeSet<String>) -> String {
-    const REFERENCE: u32 = 4;
     const NON_NULLABLE: u32 = 8;
     const CONSTRUCTOR: u32 = 16;
     const ALLOW_BY_REF_LIKE: u32 = 32;
@@ -150,6 +154,9 @@ fn constraints(t: &CatalogType<'_>, names: &Names<'_>, required: &mut BTreeSet<S
         }
         if p.constraints.split('|').any(|s| s == "System.ValueType") {
             result.push_str("+ValueTypeMarker");
+        }
+        if p.constraints.split('|').any(|s| s == "System.Delegate") {
+            result.push_str("+DelegateType");
         }
         for (family, slots) in requirements(t, i) {
             let arguments = slots
@@ -246,13 +253,25 @@ fn applications(types: &[CatalogType<'_>], names: &Names<'_>, checks: &mut Strin
             writeln!(checks, "closed(<{name}>::signature(),TypeId::ALL[{id}]);").unwrap();
         }
     }
-    // Some definitions have no closed row. Exercise those with Int32,
-    // a non-nullable value satisfying all their reflected constraints.
+    // Exercise definitions with no closed row using a witness for each bound.
     for t in types
         .iter()
         .filter(|t| t.definition_index.is_some() && !families.contains(t.name))
     {
-        let args = vec!["Int32"; t.parameters.len()].join(",");
+        let args = t
+            .parameters
+            .iter()
+            .map(|p| {
+                if p.constraints == "System.Delegate" {
+                    "Delegate"
+                } else if p.flags & REFERENCE != 0 {
+                    "Object"
+                } else {
+                    "Int32"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         writeln!(checks, "rebind(&<{}<{args}>>::signature());", names[t.name]).unwrap();
     }
 }

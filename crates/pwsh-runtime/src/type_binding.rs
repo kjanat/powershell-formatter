@@ -115,13 +115,8 @@ impl Classification {
             }
             other => other,
         };
-        let class = Self::of(&ty)?;
-        Ok((ty, class))
-    }
-
-    fn of(ty: &TypeRef) -> Result<Self, SignatureError> {
-        match ty {
-            TypeRef::Signature(sig) => Ok(Self {
+        let class = match &ty {
+            TypeRef::Signature(sig) => Self {
                 assembly: sig.assembly(),
                 shape: sig.modifiers().last().map_or_else(
                     || {
@@ -130,9 +125,10 @@ impl Classification {
                     },
                     Shape::Modified,
                 ),
-            }),
-            TypeRef::Named(name) => Self::named(name, name.base_id()),
-        }
+            },
+            TypeRef::Named(name) => Self::named(name, name.base_id())?,
+        };
+        Ok((ty, class))
     }
 
     fn named(name: &str, id: Option<TypeId>) -> Result<Self, SignatureError> {
@@ -170,8 +166,7 @@ impl Classification {
             }
             (Shape::Variable(def, index), def.assembly())
         } else {
-            let def = parse_application(base)?.definition_id().ok_or(unknown)?;
-            (Shape::Constructed(def), def.assembly())
+            return Err(unknown);
         };
         if first.is_some_and(|m| !shape.accepts(m)) {
             return Err(SignatureError::InvalidModifier);
@@ -260,10 +255,15 @@ fn parse_application(mut text: &str) -> Result<TypeSignature, SignatureError> {
             })
             .transpose()?;
         let Some(parent) = parents.last_mut() else {
-            if !text.is_empty() {
+            let sig = constructed.ok_or(Invalid)?;
+            // An optional outer qualifier follows all modifiers and must
+            // identify the definition's assembly, regardless of its arguments.
+            if !text.is_empty()
+                && text.strip_prefix(", ").and_then(AssemblyId::lookup) != Some(sig.assembly())
+            {
                 return Err(Invalid);
             }
-            return constructed.ok_or(Invalid);
+            return Ok(sig);
         };
         let (qualifier, rest) = text.split_once(']').ok_or(Invalid)?;
         let assembly = match qualifier {
@@ -305,13 +305,14 @@ fn parse_application(mut text: &str) -> Result<TypeSignature, SignatureError> {
 impl TypeRef {
     /// Resolve a dynamic type before applying the next CLR modifier.
     pub fn with_modifier(&self, modifier: TypeModifier) -> Result<Self, SignatureError> {
-        match self {
+        let (ty, class) = Classification::resolve(self.clone())?;
+        match ty {
             Self::Signature(s) => s
                 .with_modifier(modifier)
                 .map(Self::Signature)
                 .ok_or(SignatureError::InvalidModifier),
             Self::Named(name) => {
-                if !Classification::of(self)?.shape.accepts(modifier) {
+                if !class.shape.accepts(modifier) {
                     return Err(SignatureError::InvalidModifier);
                 }
                 Ok(Self::Named(name.modified(modifier)))
@@ -322,7 +323,8 @@ impl TypeRef {
     /// Append a checked chain in one pass. Its first modifier must be
     /// valid for this element, and a terminal byref cannot be wrapped.
     pub fn with_modifiers(&self, modifiers: TypeModifiers) -> Result<Self, SignatureError> {
-        match self {
+        let (ty, class) = Classification::resolve(self.clone())?;
+        match ty {
             Self::Signature(s) => s
                 .modifiers()
                 .concat(&modifiers)
@@ -330,11 +332,10 @@ impl TypeRef {
                 .map(Self::Signature)
                 .ok_or(SignatureError::InvalidModifier),
             Self::Named(name) => {
-                let shape = Classification::of(self)?.shape;
                 let Some(&first) = modifiers.as_slice().first() else {
-                    return Ok(self.clone());
+                    return Ok(Self::Named(name));
                 };
-                if !shape.accepts(first) {
+                if !class.shape.accepts(first) {
                     return Err(SignatureError::InvalidModifier);
                 }
                 Ok(Self::Named(crate::NamedType::from_parts(
@@ -346,7 +347,7 @@ impl TypeRef {
     }
 
     pub fn assembly(&self) -> Result<AssemblyId, SignatureError> {
-        Classification::of(self).map(|c| c.assembly)
+        Classification::resolve(self.clone()).map(|(_, c)| c.assembly)
     }
 }
 
@@ -529,9 +530,13 @@ impl GenericBinding {
         };
         let guaranteed = |flag| shape.parameter().is_some_and(|p| p.flags.contains(flag));
         let value = shape.value();
+        let delegate = ty
+            .or_else(|| shape.parameter()?.class_constraint)
+            .is_some_and(TypeId::is_delegate);
         if !flags.contains(Attributes::ALLOW_BY_REF_LIKE) && shape.by_ref_like()
             || flags.contains(Attributes::REFERENCE)
                 && !(guaranteed(Attributes::REFERENCE)
+                    || delegate
                     || ty.is_some_and(|t| !t.is_value_type())
                     || matches!(shape, Shape::Modified(_)))
             || flags.contains(Attributes::NON_NULLABLE_VALUE)
@@ -541,6 +546,7 @@ impl GenericBinding {
                     || guaranteed(Attributes::DEFAULT_CONSTRUCTOR)
                     || ty.is_some_and(|t| t.has_default_constructor() && !t.is_abstract()))
             || !value && param.constraints.contains(&"System.ValueType")
+            || param.class_constraint.is_some_and(TypeId::is_delegate) && !delegate
         {
             return false;
         }

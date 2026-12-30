@@ -99,12 +99,13 @@ function Add-TypeMetadata([type] $t) {
 		$lines.Add(@('B', [int]$inherit, ($attributes -join '|')) -join "`t")
 	}
 	Write-TypeParameters $t
-	if (!$t.IsInterface -and !$t.ContainsGenericParameters) {
+	if (!$t.IsInterface) {
+		$kind = if ($t.ContainsGenericParameters) { 'J' } else { 'I' }
 		foreach ($interface in $t.GetInterfaces()) {
 			$map = $t.GetInterfaceMap($interface)
 			$source = $map.InterfaceMethods.MetadataToken -join ','
 			$target = $map.TargetMethods.MetadataToken -join ','
-			$lines.Add(@('I', $interface.FullName, $source, $target) -join "`t")
+			$lines.Add(@($kind, ($interface.FullName ?? $interface.ToString()), $source, $target) -join "`t")
 		}
 	}
 	$defaults = $t.GetDefaultMembers()
@@ -193,11 +194,17 @@ function Write-MetadataBatch {
 	# Intern repeated strings (type names, parameter lists, signatures) on
 	# first use. Ordinal keys keep names with distinct casing separate.
 	$counts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
-	foreach ($part in $text.Split([char[]]"`t`n")) {
-		if ($part.Length -gt 6) { $counts[$part]++ }
+	# Open interface maps reuse existing strings without renumbering
+	# the pool captured from closed types.
+	foreach ($line in $text.Split("`n")) {
+		if ($line.StartsWith("J`t", [StringComparison]::Ordinal)) { continue }
+		foreach ($part in $line.Split("`t")) {
+			if ($part.Length -gt 6) { $counts[$part]++ }
+		}
 	}
 	foreach ($line in $text.TrimEnd("`n").Split("`n")) {
 		$fields = $line.Split("`t")
+		if ($fields[0] -eq 'J') { $fields[0] = 'I' }
 		for ($i = 1; $i -lt $fields.Count; $i++) {
 			$part = $fields[$i]
 			if ($part.StartsWith('#', [StringComparison]::Ordinal)) { throw "Reserved prefix in $part" }
@@ -235,33 +242,54 @@ Add-TypeMetadata ([Collections.Generic.EqualityComparer[object]].GetGenericTypeD
 # BigInteger is a native scalar accelerator and lives in System.Runtime.Numerics.
 Add-TypeMetadata ([bigint])
 Write-MetadataBatch
-# Member operands and results can mention types outside the adapter roots.
-# Give their named types and definitions identities and constraints, without
-# importing any additional callable members or following their member graphs.
-$queue = [Collections.Generic.Queue[type]]::new($referenced)
+# Every generic definition reachable through a member signature can become
+# the receiver of a constructed type. Emit its full member table, including
+# interface maps with open templates. Iterate in ordinal batches until all
+# definitions introduced by the new member signatures have been covered.
 $seen = [Collections.Generic.HashSet[type]]::new()
 $extra = [Collections.Generic.SortedDictionary[string, type]]::new([StringComparer]::Ordinal)
-while ($queue.Count) {
-	$t = $queue.Dequeue()
-	if (!$t -or !$seen.Add($t)) { continue }
-	if ($t.HasElementType) {
-		$queue.Enqueue($t.GetElementType())
-		continue
+do {
+	$queue = [Collections.Generic.Queue[type]]::new($referenced)
+	$referenced.Clear()
+	while ($queue.Count) {
+		$t = $queue.Dequeue()
+		if (!$t -or !$seen.Add($t)) { continue }
+		if ($t.HasElementType) {
+			$queue.Enqueue($t.GetElementType())
+			continue
+		}
+		if ($t.IsGenericParameter) {
+			foreach ($c in $t.GetGenericParameterConstraints()) { $queue.Enqueue($c) }
+			continue
+		}
+		if ($t.IsGenericType) {
+			$queue.Enqueue($t.GetGenericTypeDefinition())
+			foreach ($arg in $t.GetGenericArguments()) { $queue.Enqueue($arg) }
+		}
+		if (!$t.FullName) { continue }
+		$queue.Enqueue($t.BaseType)
+		$queue.Enqueue($t.DeclaringType)
+		foreach ($interface in $t.GetInterfaces()) { $queue.Enqueue($interface) }
+		if (!$names.Contains($t.FullName)) { $extra.Add($t.AssemblyQualifiedName, $t) }
 	}
-	if ($t.IsGenericParameter) {
-		foreach ($c in $t.GetGenericParameterConstraints()) { $queue.Enqueue($c) }
-		continue
+	$definitions = @($extra.Values.Where({ $_.IsGenericTypeDefinition }))
+	foreach ($t in $definitions) {
+		# Inherited methods refer to their declaring type by metadata token.
+		for ($owner = $t; $owner; $owner = $owner.BaseType) {
+			[void]$extra.Remove($owner.AssemblyQualifiedName)
+			Add-TypeMetadata $owner
+			# The interface half of each map also needs a member table.
+			# Generic interfaces are covered by the definition queue.
+			foreach ($interface in $owner.GetInterfaces()) {
+				if (!$interface.IsGenericType) {
+					[void]$extra.Remove($interface.AssemblyQualifiedName)
+					Add-TypeMetadata $interface
+				}
+			}
+		}
 	}
-	if ($t.IsGenericType) {
-		$queue.Enqueue($t.GetGenericTypeDefinition())
-		foreach ($arg in $t.GetGenericArguments()) { $queue.Enqueue($arg) }
-	}
-	if (!$t.FullName) { continue }
-	$queue.Enqueue($t.BaseType)
-	$queue.Enqueue($t.DeclaringType)
-	foreach ($interface in $t.GetInterfaces()) { $queue.Enqueue($interface) }
-	if (!$names.Contains($t.FullName)) { $extra.Add($t.AssemblyQualifiedName, $t) }
-}
+} while ($definitions.Count)
+Write-MetadataBatch
 foreach ($t in $extra.Values) {
 	Write-TypeIdentity $t 'D'
 	Write-TypeParameters $t

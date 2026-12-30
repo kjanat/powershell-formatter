@@ -75,6 +75,10 @@ at the input boundary. A by-reference modifier ends the chain.
 `Array::element_signature()` to inspect the element and `Array::type_signature()`
 to obtain the array type. The short name from `Array::element_type()` alone
 cannot distinguish generic arguments or function pointer calling conventions.
+Use `SignatureElement::new` with a closed signature and a host assignment
+predicate. The signature determines nullability and covariance. The runtime
+checks session ownership before calling the predicate on each non-null store,
+including writes through aliases and clones.
 
 ```rust
 use pwsh_runtime::{CallingConvention, ParameterType, ReturnType, TypeId, TypeRef, TypeSignature, Value};

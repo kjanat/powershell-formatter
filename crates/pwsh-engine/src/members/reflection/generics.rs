@@ -121,36 +121,40 @@ pub(super) fn shared(name: &str) -> Option<TypeRef> {
     values.pop()
 }
 
-// Interface templates come from the catalogue. Their arguments are
-// definition parameters or concrete types, e.g. TSelf,TSelf,System.Boolean.
-// Substitute the actual values directly so shared children stay shared.
+// Recurse only into finite catalogue templates, never into a substituted
+// argument. For example, Dictionary<K,V> implements IEnumerable<KeyValuePair<K,V>>.
 fn inherited(s: &TypeSignature, template: &str) -> Option<TypeRef> {
-    if s.modifiers().is_empty()
-        && let Some(d) = s.definition_id()
-        && let Some(i) = d.parameters().iter().position(|p| p.name == template)
-    {
-        return s.parameter(i).cloned();
-    }
-    let (family, params) = template.strip_suffix(']')?.split_once('[')?;
     if s.modifiers().is_vector() {
         return signature(
-            family,
+            template.strip_suffix("[T]")?,
             vec![TypeRef::Signature(s.element_type()?)],
             TypeModifiers::default(),
         );
     }
     let def = s.definition_id()?;
-    let args = arguments(params)
-        .map(|name| {
-            def.parameters()
-                .iter()
-                .position(|p| p.name == name)
-                .and_then(|i| s.parameter(i))
-                .cloned()
-                .or_else(|| type_ref(name))
-        })
-        .collect::<Option<_>>()?;
-    signature(family, args, TypeModifiers::default())
+    let base = root(template);
+    let modifiers = template[base.len()..].parse::<TypeModifiers>().ok()?;
+    if let Some(i) = def.parameters().iter().position(|p| p.name == base) {
+        let argument = s.parameter(i)?;
+        return if modifiers.is_empty() {
+            Some(argument.clone())
+        } else {
+            argument.with_modifiers(modifiers).ok()
+        };
+    }
+    if !base.contains("[[")
+        && let Some((family, params)) = base.strip_suffix(']').and_then(|b| b.split_once('['))
+    {
+        // A self interface can mention its receiver in several slots.
+        if family == def.name() && arguments(params).eq(def.parameters().iter().map(|p| p.name)) {
+            return Some(TypeRef::Signature(s.with_modifiers(modifiers)?));
+        }
+        let args = arguments(params)
+            .map(|name| inherited(s, name))
+            .collect::<Option<_>>()?;
+        return signature(family, args, modifiers);
+    }
+    type_ref(template)
 }
 
 pub(super) fn inherited_type(receiver: &Value, template: &str) -> Value {
@@ -191,8 +195,7 @@ fn named_target(s: &TypeSignature, mut target: &str) -> bool {
     })
 }
 
-fn matching_modifiers(source: &TypeModifiers, target: &TypeModifiers) -> bool {
-    let (source, target) = (source.as_slice(), target.as_slice());
+fn matching_modifiers(source: &[TypeModifier], target: &[TypeModifier]) -> bool {
     source.len() == target.len()
         && source
             .iter()
@@ -202,7 +205,7 @@ fn matching_modifiers(source: &TypeModifiers, target: &TypeModifiers) -> bool {
 
 // Normalize the closed name on either side of a mixed comparison.
 // Contravariant parameters reverse the direction of assignability.
-fn closed_signature(name: &str) -> Option<TypeRef> {
+pub(super) fn closed_signature(name: &str) -> Option<TypeRef> {
     let name = encode(name);
     let inner = root(&name);
     let definition = generic(inner);
@@ -216,13 +219,38 @@ fn closed_signature(name: &str) -> Option<TypeRef> {
     )
 }
 
-fn vector_element(ty: &TypeRef) -> Option<TypeRef> {
+// A vector may implement the target interface beneath compatible outer
+// layers. Peel those layers together, copying the remaining prefix once.
+// An interior pointer fixes its pointee and prevents this conversion.
+fn vector_element(ty: &TypeRef, target: &TypeModifiers) -> Option<TypeRef> {
+    let outer = target.as_slice();
+    if let Some((_, inner)) = outer.split_last()
+        && inner.contains(&TypeModifier::Pointer)
+    {
+        return None;
+    }
     match ty {
-        TypeRef::Named(n) => type_ref(n.strip_suffix("[]")?),
-        TypeRef::Signature(s) if s.modifiers().is_vector() => {
-            s.element_type().map(TypeRef::Signature)
+        TypeRef::Named(n) => {
+            let mut name = n.as_ref();
+            for &expected in outer.iter().rev() {
+                let (base, actual) = TypeModifier::split_last(name)?;
+                if actual != expected && !compatible_arrays(actual, expected) {
+                    return None;
+                }
+                name = base;
+            }
+            type_ref(name.strip_suffix("[]")?)
         }
-        _ => None,
+        TypeRef::Signature(s) => {
+            let source = s.modifiers().as_slice();
+            let (remaining, wrappers) = source.split_at(source.len().checked_sub(outer.len())?);
+            let prefix = remaining.strip_suffix(&[TypeModifier::Vector])?;
+            if !matching_modifiers(wrappers, outer) {
+                return None;
+            }
+            let modifiers = TypeModifiers::try_from(prefix.to_vec()).ok()?;
+            Some(TypeRef::Signature(s.with_modifiers(modifiers)?))
+        }
     }
 }
 
@@ -255,11 +283,10 @@ pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> b
                 pending.push((source, closed));
             }
             (_, TypeRef::Signature(b))
-                if b.modifiers().is_empty()
-                    && b.definition()
-                        .is_some_and(|d| VECTOR_INTERFACES.contains(&d))
+                if b.definition()
+                    .is_some_and(|d| VECTOR_INTERFACES.contains(&d))
                     && let Some(parameter) = b.parameter(0)
-                    && let Some(element) = vector_element(&source) =>
+                    && let Some(element) = vector_element(&source, b.modifiers()) =>
             {
                 if &element == parameter
                     || matches!((&element,parameter),
@@ -272,14 +299,21 @@ pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> b
                 }
                 pending.push((element, parameter.clone()));
             }
-            (TypeRef::Named(s), TypeRef::Signature(_)) => {
+            (TypeRef::Named(s), TypeRef::Signature(b)) => {
+                // A boxed scalar can implement a closed interface even
+                // though its own type has no generic definition.
+                if let Some(id) = b.catalog_id()
+                    && assignable(&encode(s), id.encoded_name())
+                {
+                    continue;
+                }
                 let Some(closed) = closed_signature(s) else {
                     return false;
                 };
                 pending.push((closed, target));
             }
             (TypeRef::Signature(a), TypeRef::Signature(b))
-                if matching_modifiers(a.modifiers(), b.modifiers()) =>
+                if matching_modifiers(a.modifiers().as_slice(), b.modifiers().as_slice()) =>
             {
                 let same_base = a.without_modifiers() == b.without_modifiers();
                 // Only an outermost pointer allows variance. An interior

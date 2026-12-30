@@ -16,6 +16,7 @@ pub struct CatalogType<'a> {
     pub assembly: &'a str,
     pub flags: u64,
     pub arity: usize,
+    pub is_delegate: bool,
     pub is_value_type: bool,
     pub is_by_ref_like: bool,
     pub is_interface: bool,
@@ -63,6 +64,11 @@ fn parse<'a>(
                 let has = |property: &str| bits & flags[property] != 0;
                 let is_definition = has("IsGenericTypeDefinition");
                 assert_eq!(is_definition, row[1] == row[12]);
+                assert!(
+                    !is_definition || !metadata_only,
+                    "definition has no member table: {}",
+                    row[1]
+                );
                 current = Some(CatalogType {
                     name: row[1],
                     expanded: String::new(),
@@ -75,6 +81,8 @@ fn parse<'a>(
                     arity: parts(row[13]).len(),
                     parameters: Vec::new(),
                     definition_index: None,
+                    is_delegate: row[1] == "System.Delegate"
+                        || matches!(row[2], "System.Delegate" | "System.MulticastDelegate"),
                     is_value_type: has("IsValueType"),
                     is_by_ref_like: has("IsByRefLike"),
                     is_abstract: has("IsAbstract"),
@@ -170,7 +178,14 @@ fn all(out: &mut String, kind: &str, count: usize) {
 fn emit_parameters(out: &mut String, types: &[CatalogType<'_>], params: &[GenericParam<'_>]) {
     out.push_str("&[");
     for (index, p) in params.iter().enumerate() {
-        write!(out,"ParameterInfo{{name:{:?},flags:GenericParameterAttributes::from_bits({}).expect(\"invalid parameter flags\"),constraints:&{:?},guarantees:",p.name,p.flags,parts(p.constraints)).unwrap();
+        // CLR BaseType uses the last class constraint. For example, an
+        // enum parameter can specify both Enum and ValueType, in that order.
+        let class = parts(p.constraints)
+            .into_iter()
+            .rev()
+            .find_map(|name| types.iter().position(|t| t.name == name && !t.is_interface))
+            .map_or_else(|| "None".to_owned(), |id| format!("Some(TypeId({id}))"));
+        write!(out,"ParameterInfo{{class_constraint:{class},name:{:?},flags:GenericParameterAttributes::from_bits({}).expect(\"invalid parameter flags\"),constraints:&{:?},guarantees:",p.name,p.flags,parts(p.constraints)).unwrap();
         generate_constraints::guarantees(out, types, params, index);
         out.push_str("},");
     }
@@ -300,7 +315,7 @@ fn generate(
             let def = definitions[t.definition];
             format!("Some(DefinitionId({def}))")
         };
-        write!(out,"TypeInfo{{name:{:?},encoded_name:{:?},assembly:AssemblyId({assembly_id}),flags:TypeFlags({}),definition:{definition},interfaces:&{:?},arguments:&{:?},has_default_constructor:{},generic_methods:&[",t.expanded,t.name,t.flags,parts(t.interfaces),parts(t.arguments),t.has_default_constructor).unwrap();
+        write!(out,"TypeInfo{{name:{:?},encoded_name:{:?},assembly:AssemblyId({assembly_id}),flags:TypeFlags({}),definition:{definition},interfaces:&{:?},arguments:&{:?},has_default_constructor:{},is_delegate:{},generic_methods:&[",t.expanded,t.name,t.flags,parts(t.interfaces),parts(t.arguments),t.has_default_constructor,t.is_delegate).unwrap();
         for (token, index) in &t.generic_methods {
             write!(out, "({token},").unwrap();
             emit_parameters(&mut out, types, &method_params[index]);

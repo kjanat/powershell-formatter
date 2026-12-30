@@ -318,6 +318,7 @@ impl Call<'_> {
                 Err(self.fail("NotSupportedException", "Collection was of a fixed size."))
             }
             (Op::Initialize, []) => Ok(None), // CLR value types with user constructors are not representable here.
+            (Op::Clear, []) if a.is_empty() => Ok(None),
             (Op::Clear, []) => {
                 let default = if a.element_signature().is_some_and(|ty| ty.accepts_null()) {
                     Value::Null

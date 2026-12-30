@@ -16,6 +16,7 @@
 - **Breaking change** — `SerializationInfo::object_type`, `SerializationField::declared` and the corresponding frame APIs use `TypeRef` to preserve constructed types and calling conventions.
 
 - **Breaking change** — Construct function pointers with `ReturnType`, `ParameterType` and `CallingConvention`. For generics, pass a `DefinitionId` and validated `GenericArgument` values. Assembly identity and parameter names come from the pinned catalogue. Use `TypeModifier` and `TypeModifiers` for compound types.
+- **Breaking change** — Use `SignatureElement::new` to create a checked array element. Its signature determines nullability and covariance. The store predicate receives the frame, value and full element signature.
 - Use `pwsh_runtime::static_types` to check known CLR signatures and generic constraints at compile time. Dynamic binding uses the same generated metadata.
 
 - Add per-session `ExecutionLimits` for aggregate native heap bytes, collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.

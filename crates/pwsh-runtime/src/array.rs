@@ -33,27 +33,52 @@ struct SignatureVector {
 
 /// The reflection catalogue determines whether an array can store null
 /// and whether its elements participate in reference covariance.
+///
+/// ```compile_fail,E0616
+/// use pwsh_runtime::{SignatureElement, TypeSignature};
+/// fn replace(slot: &mut SignatureElement, invalid: TypeSignature) {
+///     slot.element = invalid;
+/// }
+/// ```
 #[derive(Clone, Debug)]
-pub enum SignatureElement {
-    Reference {
-        element: TypeSignature,
-        /// Apply the engine's catalogue rules on each store, including
-        /// writes through aliases and clones. This captures no session.
-        assignable: fn(TypeRef, TypeRef) -> bool,
-    },
-    Value(TypeSignature),
+pub struct SignatureElement {
+    element: TypeSignature,
+    // Apply the engine's catalogue rules on each store, including writes
+    // through aliases and clones. This captures no session.
+    assignable: fn(&Frame<'_>, &Value, &TypeSignature) -> bool,
 }
 
 impl SignatureElement {
+    /// Construct a closed array element. The caller supplies its assignment
+    /// rules. The signature itself determines covariance and nullability.
+    pub fn new(
+        element: TypeSignature,
+        assignable: fn(&Frame<'_>, &Value, &TypeSignature) -> bool,
+    ) -> Result<Self, Error> {
+        if element.open() || !element.can_be_array_element() {
+            return Err(Error::InvalidElementType);
+        }
+        Ok(Self {
+            element,
+            assignable,
+        })
+    }
     pub fn signature(&self) -> &TypeSignature {
-        match self {
-            Self::Reference { element, .. } | Self::Value(element) => element,
+        &self.element
+    }
+    fn is_reference(&self) -> bool {
+        match self.element.modifiers().last() {
+            Some(m) => m.array_rank().is_some(),
+            None => self
+                .element
+                .definition_id()
+                .is_some_and(|id| !id.is_value_type()),
         }
     }
-
     pub fn accepts_null(&self) -> bool {
-        matches!(self, Self::Reference { .. })
-            || self.signature().definition() == Some("System.Nullable`1")
+        self.is_reference()
+            || self.element.modifiers().is_empty()
+                && self.element.definition_id() == Some(crate::DefinitionId::NULLABLE)
     }
 }
 
@@ -114,6 +139,11 @@ fn reference_base(name: &str) -> Option<&'static str> {
 
 fn reference_element(name: &str) -> bool {
     reference_base(name).is_some()
+        || crate::TypeId::find(name).is_some_and(|id| {
+            !id.is_value_type()
+                && !id.is_generic_definition()
+                && id.name().strip_prefix("System.") == Some(name)
+        })
 }
 
 fn reference_assignable(mut actual: &str, expected: &str) -> bool {
@@ -197,6 +227,20 @@ impl Array {
         element.with_modifier(TypeModifier::Vector)
     }
 
+    /// CLR array identity for reflection and checked stores. Sequences
+    /// share array storage, but have their own non-array runtime types.
+    pub fn runtime_type(&self) -> Option<TypeRef> {
+        match &self.shape {
+            Shape::Sequence(..) => None,
+            Shape::Signature(_) => self.type_signature().map(TypeRef::Signature),
+            Shape::Typed(_) | Shape::Vector(_) => Some(TypeRef::from(format!(
+                "System.{}[{}]",
+                self.element_type(),
+                ",".repeat(self.dimensions().len() - 1)
+            ))),
+        }
+    }
+
     pub fn sequence(&self) -> Option<MetadataSequence> {
         match self.shape {
             Shape::Sequence(kind, _) => Some(kind),
@@ -239,8 +283,7 @@ impl Array {
             return false;
         }
         if let Shape::Signature(shape) = &self.shape {
-            return expected == "Object"
-                && matches!(shape.element, SignatureElement::Reference { .. });
+            return expected == "Object" && shape.element.is_reference();
         }
         let mut actual = self.element_type();
         while actual != expected {
@@ -371,7 +414,7 @@ impl Frame<'_> {
         element: SignatureElement,
         items: Vec<Value>,
     ) -> Result<Handle, Error> {
-        if items.len() > Array::MAX_LENGTH || !element.signature().can_be_array_element() {
+        if items.len() > Array::MAX_LENGTH {
             return Err(Error::InvalidArrayShape);
         }
         let array = Array {
@@ -391,20 +434,11 @@ impl Frame<'_> {
         let Shape::Signature(shape) = &array.shape else {
             return self.validate_element(array.element_type(), value);
         };
-        let valid = match (&shape.element, value) {
-            (_, Value::Null) => shape.element.accepts_null(),
-            (
-                SignatureElement::Reference {
-                    element,
-                    assignable,
-                },
-                Value::Object(h),
-            ) => {
-                matches!(self.inspect(*h)?, Object::Array(a)
-                    if a.type_signature().is_some_and(|actual|
-                        assignable(TypeRef::Signature(actual), TypeRef::Signature(element.clone()))))
-            }
-            _ => false,
+        self.session.validate(value)?;
+        let valid = if *value == Value::Null {
+            shape.element.accepts_null()
+        } else {
+            (shape.element.assignable)(self, value, shape.element.signature())
         };
         valid.then_some(()).ok_or(Error::InvalidElementType)
     }

@@ -11,9 +11,18 @@ pub(super) fn rank(name: &str) -> Option<usize> {
         .array_rank()
         .map(ArrayRank::get)
 }
+fn parameter_info(name: &str) -> Option<&'static pwsh_runtime::ParameterInfo> {
+    if let Some(p) = parameter(name) {
+        return p.owner.id.as_definition()?.parameters().get(p.index);
+    }
+    method_parameter(name).map(|p| p.parameter)
+}
 pub(super) fn base(name: &str) -> &str {
     if rank(name).is_some() {
         "System.Array"
+    } else if let Some(p) = parameter_info(name) {
+        p.class_constraint
+            .map_or("System.Object", pwsh_runtime::TypeId::encoded_name)
     } else {
         member_table(name).map_or("", |t| t.base)
     }
@@ -224,6 +233,24 @@ pub(super) fn interfaces(name: &str, signature: Option<&TypeSignature>) -> Cow<'
             }
         }
         return Cow::Owned(names);
+    }
+    if let Some(p) = parameter_info(name) {
+        let mut names = Vec::new();
+        for class in p
+            .constraints
+            .iter()
+            .filter_map(|s| pwsh_runtime::TypeId::lookup(s))
+            .filter(|t| !t.is_interface())
+        {
+            for &interface in class.interfaces() {
+                if !names.contains(&interface) {
+                    names.push(interface);
+                }
+            }
+        }
+        if !names.is_empty() {
+            return Cow::Owned(names.join("|"));
+        }
     }
     generics::interfaces(name).map_or(Cow::Borrowed(""), Cow::Owned)
 }

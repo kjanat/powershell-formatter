@@ -186,3 +186,37 @@ fn method_parameter_metadata_tracks_clr_flags_constraint_order_and_open_identity
         ]
     );
 }
+
+#[test]
+fn delegate_parameters_retain_their_class_constraint_and_interfaces() {
+    for source in ["$t", "$t.GetGenericTypeDefinition()"] {
+        assert_eq!(
+            records(&format!(
+                r#"
+            $t=[Delegate].GetMethod('EnumerateInvocationList').ReturnType
+            $p={source}.GetGenericArguments()[0]
+            $p.BaseType.Equals([Delegate])
+            $p.GetInterfaces().Length
+            $p.IsAssignableTo([Delegate])
+            $p.IsAssignableTo([ICloneable])
+            $p.GetGenericParameterConstraints()[0].Equals([Delegate])
+            $r=[Runtime.CompilerServices.CallSite[string]].GetGenericTypeDefinition()
+            $r.MakeGenericType($p).GetGenericArguments()[0].Equals($p)
+            $d=$t.GetGenericTypeDefinition()
+            $d.MakeGenericType([Action[int]]).GetGenericArguments()[0].Equals([Action[int]])
+            $d.MakeGenericType([string])
+        "#
+            )),
+            [
+                Ok(Value::Boolean(true)),
+                Ok(Value::Int32(2)),
+                Ok(Value::Boolean(true)),
+                Ok(Value::Boolean(true)),
+                Ok(Value::Boolean(true)),
+                Ok(Value::Boolean(true)),
+                Ok(Value::Boolean(true)),
+                Err("ArgumentException"),
+            ]
+        );
+    }
+}

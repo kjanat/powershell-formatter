@@ -257,6 +257,13 @@ pub trait Definition<const N: usize>: StaticType<State = Open> {
 }
 
 pub trait ReferenceType: StaticType {}
+/// A CLR delegate or its base class.
+///
+/// ```compile_fail,E0277
+/// use pwsh_runtime::static_types::{DelegateInvocationListEnumerator, String};
+/// DelegateInvocationListEnumerator::<String>::signature();
+/// ```
+pub trait DelegateType: ReferenceType {}
 pub trait ValueTypeMarker: StaticType {}
 pub trait NonNullableValue: ValueTypeMarker {}
 pub trait DefaultConstructor: StaticType {}

@@ -143,3 +143,44 @@ fn covariant_reflection_arrays_retain_their_original_write_constraint() {
     assert!(array.assignable_to("Object[][]"));
     assert!(!array.assignable_to("Reflection.MethodInfo[][]"));
 }
+
+#[test]
+fn signature_elements_require_closed_types_and_reject_foreign_handles_before_dispatch() {
+    use pwsh_runtime::SignatureElement;
+    use pwsh_runtime::static_types::Int32;
+    use pwsh_runtime::static_types::List;
+    use pwsh_runtime::static_types::ListDefinition;
+    use pwsh_runtime::static_types::Nullable;
+    use pwsh_runtime::static_types::Span;
+    assert!(matches!(
+        SignatureElement::new(List::<ListDefinition>::signature(), |_, _, _| true),
+        Err(Error::InvalidElementType)
+    ));
+    assert!(matches!(
+        SignatureElement::new(Span::<Int32>::signature(), |_, _, _| true),
+        Err(Error::InvalidElementType)
+    ));
+    let element = SignatureElement::new(Nullable::<Int32>::signature(), |_, value, _| {
+        matches!(value, Value::Int32(_))
+    })
+    .unwrap();
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let array = frame.signature_array(element, vec![Value::Null]).unwrap();
+    frame.replace(array, 0, Value::Int32(1)).unwrap();
+    assert_eq!(
+        frame.replace(array, 0, Value::Int64(2)),
+        Err(Error::InvalidElementType)
+    );
+    let element = SignatureElement::new(List::<Int32>::signature(), |_, _, _| {
+        panic!("called with a foreign handle")
+    })
+    .unwrap();
+    let mut other = Session::default();
+    let mut other_frame = other.frame();
+    let foreign = other_frame.array(vec![]).unwrap();
+    assert_eq!(
+        frame.signature_array(element, vec![Value::Object(foreign)]),
+        Err(Error::StaleHandle)
+    );
+}

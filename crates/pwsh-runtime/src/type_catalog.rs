@@ -41,6 +41,7 @@ pub struct ParameterInfo {
     pub name: &'static str,
     pub flags: GenericParameterAttributes,
     pub constraints: &'static [&'static str],
+    pub class_constraint: Option<TypeId>,
     pub(crate) guarantees: &'static [ParameterProof],
 }
 
@@ -56,6 +57,7 @@ struct TypeInfo {
     arguments: &'static [&'static str],
     interfaces: &'static [&'static str],
     has_default_constructor: bool,
+    is_delegate: bool,
     generic_methods: &'static [(i32, &'static [ParameterInfo])],
 }
 
@@ -156,6 +158,9 @@ impl TypeId {
     }
     pub const fn is_void(self) -> bool {
         self.0 == Self::VOID.0
+    }
+    pub(crate) const fn is_delegate(self) -> bool {
+        self.info().is_delegate
     }
     pub const fn has_default_constructor(self) -> bool {
         self.info().has_default_constructor

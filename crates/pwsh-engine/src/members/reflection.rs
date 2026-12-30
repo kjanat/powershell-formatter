@@ -268,6 +268,17 @@ pub(super) fn type_operand(v: &Value, span: Span) -> Option<TypeRef> {
         _ => v.try_into().ok(),
     }
 }
+// Interned closed types use a compact named Value. Array storage needs
+// the same assignability and element identity as a freshly bound signature.
+pub(super) fn array_element(v: &Value, span: Span) -> Option<Value> {
+    match type_operand(v, span)? {
+        TypeRef::Named(name) => match generics::closed_signature(&name) {
+            Some(TypeRef::Signature(sig)) => Some(Value::TypeSignature(sig)),
+            _ => Some(Value::from(TypeRef::Named(name))),
+        },
+        TypeRef::Signature(sig) => Some(Value::TypeSignature(sig)),
+    }
+}
 fn type_operands(frame: &Frame<'_>, v: &Value, span: Span) -> Option<Vec<TypeRef>> {
     match v {
         Value::Object(h) => match frame.inspect(*h).ok()? {
@@ -1003,7 +1014,10 @@ pub(super) fn invoke(
         (getter, []) if let Some(key) = Property::getter(getter) => {
             property(frame, receiver, key, span)?.ok_or_else(|| call.missing())?
         }
-        (Op::InvokeMember, _) => return invoke_member::invoke_member(frame, &call),
+        (Op::InvokeMember, _) => {
+            let owner = TypeRef::try_from(receiver).map_err(|_| call.missing())?;
+            return invoke_member::invoke_member(frame, &call, &owner);
+        }
         _ => return search::find(frame, &call, params, closed_owner(receiver)).map(Some),
     };
     Ok(Some(value))

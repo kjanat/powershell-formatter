@@ -1089,7 +1089,13 @@ pub(super) fn index(
     let indices = enumerable(frame, key, span)?;
     let object = match target {
         Value::Object(h) => Some(frame.inspect(*h).map_err(|_| unsupported())?),
-        Value::Null => return Err(unsupported()),
+        Value::Null | Value::AutomationNull => {
+            return Err(Error::Invocation {
+                span,
+                id: "NullArray",
+                message: "Cannot index into a null array.".into(),
+            });
+        }
         _ => None,
     };
     if let Value::Object(h) = target

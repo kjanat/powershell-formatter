@@ -33,6 +33,7 @@ use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
 use pwsh_runtime::Operation;
 use pwsh_runtime::Order;
+use pwsh_runtime::TypeRef;
 use pwsh_runtime::Value;
 use pwsh_runtime::ViewKind;
 
@@ -207,7 +208,20 @@ fn bound_method(frame: &Frame<'_>, member: &BoundMember) -> Option<&'static Memb
     catalog::lookup_operation(receiver_type(frame, &member.receiver)?, member.operation)
 }
 
-fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<String>, Error> {
+fn array_element_type(array: &pwsh_runtime::Array) -> TypeRef {
+    match array.element_signature() {
+        Some(element) => TypeRef::Signature(element.signature().clone()),
+        None => TypeRef::from(format!("System.{}", array.element_type())),
+    }
+}
+
+// PowerShell returns null for an unreadable OverloadDefinitions property.
+// Explicit getter and ToString calls surface the adapter error instead.
+fn signatures(
+    frame: &Frame<'_>,
+    m: &BoundMember,
+    span: Span,
+) -> Result<Option<Vec<String>>, Error> {
     let Member {
         signatures: definitions,
         ..
@@ -221,21 +235,37 @@ fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<Stri
             Operation::Get | Operation::Set | Operation::Address
         )
     {
-        let element = a.element_type();
-        let ty = types::type_text(&format!("System.{element}"));
         let indices = vec!["int "; a.dimensions().len()].join(", ");
-        let signature = match m.operation {
-            Operation::Get => format!("{ty} Get({indices})"),
-            Operation::Set => format!("void Set({indices}, {ty} )"),
-            _ => {
-                let (prefix, _) = definitions[0].split_once(" Address(").unwrap();
-                let assembly = prefix.strip_prefix("System.Object").unwrap();
-                format!("System.{element}{assembly} Address({indices})")
-            }
+        let element = array_element_type(a);
+        let signature = if m.operation == Operation::Address {
+            let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
+            let suffix = format!("&, {} Address({indices})", assembly.name());
+            render_method_type(frame, &element, "", &suffix, span)?
+        } else {
+            let ty = match element {
+                TypeRef::Signature(sig) => {
+                    let Some(text) = types::signature_text(frame, &sig, span)? else {
+                        return Ok(None);
+                    };
+                    text
+                }
+                TypeRef::Named(name) => types::argument_text(&name),
+            };
+            let (prefix, suffix) = if m.operation == Operation::Get {
+                (String::new(), format!(" Get({indices})"))
+            } else {
+                (format!("void Set({indices}, "), " )".to_owned())
+            };
+            let units = ty
+                .encode_utf16()
+                .count()
+                .saturating_add(prefix.len() + suffix.len());
+            crate::limits::materialized_string(frame, units, span)?;
+            format!("{prefix}{ty}{suffix}")
         };
-        return Ok(vec![signature]);
+        return Ok(Some(vec![signature]));
     }
-    Ok(definitions.iter().map(|s| (*s).to_owned()).collect())
+    Ok(Some(definitions.iter().map(|s| (*s).to_owned()).collect()))
 }
 
 fn string(s: impl Into<std::rc::Rc<str>>) -> Value {
@@ -536,7 +566,9 @@ fn adapted_property(
                         })));
                     }
                     Property::OverloadDefinitions => {
-                        let definitions = signatures(frame, m, span)?;
+                        let Some(definitions) = signatures(frame, m, span)? else {
+                            return Ok(Some(Value::Null));
+                        };
                         return Ok(Some(Value::Object(frame.string_collection(definitions))));
                     }
                     _ => {}
@@ -724,9 +756,9 @@ fn runtime_type(
 ) -> Result<pwsh_runtime::TypeRef, Error> {
     if let Value::Object(h) = value
         && let Ok(Object::Array(array)) = frame.inspect(*h)
-        && let Some(signature) = array.type_signature()
+        && let Some(ty) = array.runtime_type()
     {
-        return Ok(pwsh_runtime::TypeRef::Signature(signature));
+        return Ok(ty);
     }
     Ok(type_name(frame, value, span)?.into())
 }
@@ -801,6 +833,33 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
     })
 }
 
+// A closed argument can share a large graph. Count the complete output
+// before expanding the element, including the method and assembly names.
+fn render_method_type(
+    frame: &Frame<'_>,
+    element: &TypeRef,
+    prefix: &str,
+    suffix: &str,
+    span: Span,
+) -> Result<String, Error> {
+    let units = match element {
+        TypeRef::Signature(sig) => sig.full_name_units(),
+        TypeRef::Named(name) => name.encode_utf16().count(),
+    };
+    crate::limits::materialized_string(
+        frame,
+        units.saturating_add(prefix.len() + suffix.len()),
+        span,
+    )?;
+    let mut name = match element {
+        TypeRef::Signature(sig) => sig.full_name(),
+        TypeRef::Named(name) => name.to_string(),
+    };
+    name.insert_str(0, prefix);
+    name.push_str(suffix);
+    Ok(name)
+}
+
 fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String, Error> {
     // Rectangular arrays synthesize one argument per dimension.
     if let Value::Object(h) = m.receiver
@@ -810,29 +869,37 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
             Operation::Get | Operation::Set | Operation::Address
         )
     {
-        let mut args = vec!["[System.Int32@C]".to_owned(); a.dimensions().len()];
-        let element = format!("[System.{}@C]", a.element_type());
-        if m.operation == Operation::Address {
-            args.push(format!(
-                "[System.Management.Automation.PSReference`1[{element}]@P]"
-            ))
-        } else {
-            args.push(element);
-        }
-        if m.operation == Operation::Set {
-            args.push("[System.Management.Automation.VOID@P]".into())
-        }
-        if args.len() > 17 {
+        let rank = a.dimensions().len();
+        let arity = rank + 1 + usize::from(m.operation == Operation::Set);
+        if arity > 17 {
             return Ok(expand_type(
                 "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSNonBindableType@P]]@C]]@P]]",
             ));
         }
-        let full = format!(
-            "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{}[{}]@C]]@P]]",
-            args.len(),
-            args.join(",")
+        let mut prefix = format!(
+            "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{arity}[{}",
+            "[System.Int32@C],".repeat(rank)
         );
-        return Ok(expand_type(&full));
+        let mut suffix = String::new();
+        if m.operation == Operation::Address {
+            prefix.push_str("[System.Management.Automation.PSReference`1[");
+            suffix.push_str("]@P]");
+        }
+        prefix.push('[');
+        if m.operation == Operation::Set {
+            suffix.push_str(",[System.Management.Automation.VOID@P]");
+        }
+        suffix.push_str("]@C]]@P]]");
+        let element = array_element_type(a);
+        let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
+        let suffix = format!(", {}]{suffix}", assembly.name());
+        return render_method_type(
+            frame,
+            &element,
+            &expand_type(&prefix),
+            &expand_type(&suffix),
+            span,
+        );
     }
     let Member {
         full_type: full, ..

@@ -208,3 +208,88 @@ fn vector_and_clone_charge_storage_once_per_array_and_share_the_signature() {
         assert_eq!(session.heap_bytes(), before);
     }
 }
+
+#[test]
+fn interned_closed_vectors_use_the_same_array_store_checks() {
+    for element in ["[int[]](1,2)", "[string[]]('x','y')"] {
+        let scalar = if element.starts_with("[int") {
+            "int"
+        } else {
+            "string"
+        };
+        for family in ["IEnumerable", "IList", "IReadOnlyList"] {
+            let name = format!("Collections.Generic.{family}[{scalar}]");
+            assert_eq!(
+                records(&format!(
+                    r#"
+                $null=$l.Add({element})
+                $a=$l.ToArray([{name}])
+                $b=$l.ToArray('{name}')
+                $a[0].Length
+                $b[0].Length
+                $a.GetType().GetElementType().Equals([{name}])
+                $b.GetType().Equals($a.GetType())
+            "#
+                )),
+                [
+                    Ok(Value::Int32(2)),
+                    Ok(Value::Int32(2)),
+                    Ok(Value::Boolean(true)),
+                    Ok(Value::Boolean(true))
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn named_reference_arrays_keep_null_defaults_and_check_stores() {
+    assert_eq!(
+        records(
+            r#"
+        $null=$l.Add($null)
+        $a=$l.ToArray([uri])
+        $a.GetType().GetElementType().Equals([uri])
+        $a.Clear()
+        $a[0] -eq $null
+        $null=$l.Add('not a Uri object')
+        $l.ToArray([uri])
+    "#
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(true)),
+            Err("InvalidCastException")
+        ]
+    );
+}
+
+#[test]
+fn boxed_scalar_stores_check_the_closed_interface_or_nullable_type() {
+    for element in ["Nullable", "IComparable"] {
+        assert_eq!(
+            records(&format!(
+                r#"
+            $null=$l.Add(1)
+            $a=$l.ToArray([{element}[int]])
+            $a[0]
+            $a.SetValue(2,0)
+            $a[0]
+            $a.SetValue('wrong',0)
+            $a[0]
+            $a.Clear()
+            $a[0] -eq $null
+            $l.ToArray([{element}[long]])
+        "#
+            )),
+            [
+                Ok(Value::Int32(1)),
+                Ok(Value::Int32(2)),
+                Err("InvalidCastException"),
+                Ok(Value::Int32(2)),
+                Ok(Value::Boolean(true)),
+                Err("InvalidCastException"),
+            ]
+        );
+    }
+}

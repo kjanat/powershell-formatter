@@ -571,11 +571,24 @@ pub(crate) fn invoke_expression(
         }
         (Op::Equals, [other]) => Value::Boolean(auxiliary::equal(frame, &receiver, other)),
         (Op::GetHashCode, []) => Value::Int32(auxiliary::hash(frame, &receiver)),
-        (Op::ToString, [])
+        (Op::ToString | Op::ReadOverloadDefinitions, [])
             if let Value::Object(h) = receiver
                 && let Ok(Object::Member(m)) = frame.inspect(h) =>
         {
-            string(signatures(frame, m, span)?.join(", "))
+            let definitions = signatures(frame, m, span)?.ok_or_else(|| {
+                exception(
+                    "ExtendedTypeSystemException",
+                    format!(
+                        "Cannot format the signature of method '{}' because its element type contains a function pointer array.",
+                        m.operation.name()
+                    ),
+                )
+            })?;
+            if op == Op::ToString {
+                string(definitions.join(", "))
+            } else {
+                Value::Object(frame.string_collection(definitions))
+            }
         }
         (Op::ToString, [])
             if let Value::Object(h) = receiver
