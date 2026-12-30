@@ -787,3 +787,54 @@ fn signatures_keep_array_assignability_and_generic_identity() {
         ]
     );
 }
+
+#[test]
+fn shared_type_array_covariance_checks_rank_and_element_kind() {
+    let cases = [
+        (
+            "$t.MakeArrayType()",
+            [true, true, false, false, false, false, true],
+        ),
+        (
+            "$t.MakeArrayType(1)",
+            [false, true, false, false, false, false, false],
+        ),
+        (
+            "$t.MakeArrayType(2)",
+            [false, false, true, false, false, false, false],
+        ),
+        (
+            "$t.MakeArrayType().MakeArrayType()",
+            [true, true, false, true, true, false, true],
+        ),
+        ("$p.MakeArrayType()", [false; 7]),
+        (
+            "$p.MakeArrayType().MakeArrayType()",
+            [true, true, false, false, true, false, true],
+        ),
+    ];
+    let targets = [
+        "[object[]]",
+        "[object].MakeArrayType(1)",
+        "[object[,]]",
+        "[object[][]]",
+        "[array[]]",
+        "[string[]]",
+        "[Collections.Generic.IEnumerable[object]]",
+    ];
+    for (source, expected) in cases {
+        let mut script = format!(
+            "$t=[Collections.Generic.IAlternateEqualityComparer[string,string]]; $p=[int].MakeFunctionPointerType([type[]]@()); $a={source};"
+        );
+        for t in targets {
+            script.push_str(&format!(
+                "$b={t}; $b.IsAssignableFrom($a); $a.IsAssignableTo($b);"
+            ));
+        }
+        let outputs = expected
+            .into_iter()
+            .flat_map(|b| [boolean(b), boolean(b)])
+            .collect::<Vec<_>>();
+        assert_eq!(events(&script), outputs, "{source}");
+    }
+}

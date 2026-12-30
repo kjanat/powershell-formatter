@@ -143,6 +143,37 @@ pub(super) fn member_table(name: &str) -> Option<&'static Type> {
     }
 }
 
+const VECTOR_INTERFACES: [&str; 5] = [
+    "System.Collections.Generic.IList`1",
+    "System.Collections.Generic.ICollection`1",
+    "System.Collections.Generic.IEnumerable`1",
+    "System.Collections.Generic.IReadOnlyList`1",
+    "System.Collections.Generic.IReadOnlyCollection`1",
+];
+
+// CLR vectors satisfy a rank-one variable-bound array contract, but
+// variable-bound arrays cannot be used where a vector is required.
+pub(super) fn array_elements<'a, 'b>(
+    source: &'a str,
+    target: &'b str,
+) -> Option<(&'a str, &'b str)> {
+    if rank(source)? != rank(target)? || target.ends_with("[]") && !source.ends_with("[]") {
+        return None;
+    }
+    Some((element(source)?, element(target)?))
+}
+
+pub(super) fn vector_argument(target: &str) -> Option<&str> {
+    if !VECTOR_INTERFACES.contains(&generic(target)) {
+        return None;
+    }
+    let args = generics::type_arguments(target);
+    match args.as_slice() {
+        [arg] => Some(*arg),
+        _ => None,
+    }
+}
+
 pub(super) fn interfaces(name: &str) -> Cow<'static, str> {
     if let Some(t) = catalog::lookup(name) {
         return t.interfaces.into();
@@ -155,15 +186,9 @@ pub(super) fn interfaces(name: &str) -> Cow<'static, str> {
             .interfaces
             .to_owned();
         if name.ends_with("[]") && !inner.ends_with('*') {
-            for family in [
-                "IList",
-                "ICollection",
-                "IEnumerable",
-                "IReadOnlyList",
-                "IReadOnlyCollection",
-            ] {
+            for family in VECTOR_INTERFACES {
                 names.push_str(&encode(&format!(
-                    "|System.Collections.Generic.{family}`1[[{inner}, {}]]",
+                    "|{family}[[{inner}, {}]]",
                     assembly(inner)
                 )));
             }
@@ -234,15 +259,9 @@ fn direct_match(
         {
             return true;
         }
-        let (Some(a), Some(b)) = (element(candidate), element(target)) else {
+        let Some((a, b)) = array_elements(candidate, target) else {
             return false;
         };
-        if rank(candidate).is_none()
-            || rank(candidate) != rank(target)
-            || target.ends_with("[]") && !candidate.ends_with("[]")
-        {
-            return false;
-        }
         if a == b || same_array_storage(a, b) {
             return true;
         }

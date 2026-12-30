@@ -163,6 +163,39 @@ pub(super) fn shared(name: &str) -> Option<Value> {
     values.pop()
 }
 
+// Peel only the array shape. Expanding the underlying signature here
+// would duplicate shared generic arguments just to compare ranks.
+fn named_target(s: &pwsh_runtime::TypeSignature, mut target: &str) -> bool {
+    let mut suffix = s.suffix();
+    while rank(suffix).is_some() {
+        if target == "System.Array" || assignable("System.Array", target) {
+            return true;
+        }
+        if let Some((source_element, target_element)) = array_elements(suffix, target) {
+            (suffix, target) = (source_element, target_element);
+        } else if let Some(source_element) = suffix.strip_suffix("[]")
+            && let Some(target_element) = vector_argument(target)
+        {
+            (suffix, target) = (source_element, target_element);
+        } else {
+            return false;
+        }
+    }
+    suffix.is_empty()
+        && s.definition()
+            .is_some_and(|d| !value_type(d) && subtype(d, target))
+}
+
+fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
+    while source != target {
+        let Some(elements) = array_elements(source, target) else {
+            return false;
+        };
+        (source, target) = elements;
+    }
+    true
+}
+
 pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
     let mut pending = vec![(source, target)];
     while let Some((source, target)) = pending.pop() {
@@ -171,20 +204,14 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
         }
         match (source, target) {
             (Value::Type(a), Value::Type(b)) if assignable(&encode(a), &encode(b)) => {}
-            (Value::TypeSignature(s), Value::Type(t)) => {
-                if rank(s.suffix()).is_some()
-                    && (t.as_ref() == "System.Array" || assignable("System.Array", t))
-                {
-                    continue;
-                }
-                if s.suffix().is_empty() && s.definition().is_some_and(|d| subtype(d, t)) {
-                    continue;
-                }
-                return false;
-            }
+            (Value::TypeSignature(s), Value::Type(t)) if named_target(s, &encode(t)) => {}
             (Value::TypeSignature(a), Value::TypeSignature(b))
-                if a.definition() == b.definition() && a.suffix() == b.suffix() =>
+                if a.definition() == b.definition()
+                    && matching_modifiers(a.suffix(), b.suffix()) =>
             {
+                if a.with_suffix("") == b.with_suffix("") {
+                    continue;
+                }
                 let Some(def) = a.definition().and_then(catalog::lookup) else {
                     return false;
                 };
