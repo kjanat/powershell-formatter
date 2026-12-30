@@ -55,6 +55,9 @@ fn argument_text(
         data::preflight_decimal(frame, n, span, projected)?;
     }
     let text = match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => {
+            Some(crate::members::metadata_text(frame, m, span)?)
+        }
         Value::TypeSignature(s) => crate::members::types::signature_text(frame, s, span)?,
         _ => data::scalar_string(value),
     }

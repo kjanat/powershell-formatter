@@ -109,26 +109,11 @@ impl<'a> Substitution<'a> {
         if self.args.is_empty() {
             return Cow::Borrowed(text);
         }
-        // Explicit interface names such as IEnumerable<T>.GetEnumerator
-        // are metadata identifiers. Substitute only types in the signature.
-        let identifier = text
-            .find(member.name)
-            .map(|start| start..start + member.name.len());
         let mut result = String::new();
-        let mut offset = 0;
-        let mut depth = 0usize;
-        for (i, c) in text.char_indices() {
-            if c.is_alphanumeric() || c == '_' {
-                continue;
-            }
-            let token = &text[offset..i];
-            if !identifier
-                .as_ref()
-                .is_some_and(|range| range.contains(&offset))
+        signature_parts(member, |token, depth| {
+            if let Some(depth) = depth
                 && let Some(arg) = self.argument(token)
             {
-                // MethodInfo.ToString abbreviates primitive types except
-                // inside a constructed generic's argument list.
                 if depth == 0 && const_flag(&arg, Property::IsPrimitive) == Some(true) {
                     result.push_str(simple(&arg));
                 } else {
@@ -137,17 +122,43 @@ impl<'a> Substitution<'a> {
             } else {
                 result.push_str(token);
             }
-            match c {
-                '[' => depth += 1,
-                ']' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            result.push(c);
-            offset = i + c.len_utf8();
-        }
-        result.push_str(&text[offset..]);
+            Ok(())
+        })
+        .expect("writing to a String is infallible");
         Cow::Owned(result)
     }
+}
+
+// Explicit interface names such as IEnumerable<T>.GetEnumerator are
+// identifiers. Only type tokens participate in substitution.
+pub(super) fn signature_parts(
+    member: &catalog::Member,
+    mut emit: impl FnMut(&str, Option<usize>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let text = member.text;
+    let identifier = text
+        .find(member.name)
+        .map(|start| start..start + member.name.len());
+    let mut offset = 0;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            continue;
+        }
+        let token = &text[offset..i];
+        let substitute = !identifier
+            .as_ref()
+            .is_some_and(|range| range.contains(&offset));
+        emit(token, substitute.then_some(depth))?;
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        offset = i + c.len_utf8();
+        emit(&text[i..offset], None)?;
+    }
+    emit(&text[offset..], None)
 }
 
 pub(super) fn declared_on(m: &catalog::Member, owner: &str) -> bool {

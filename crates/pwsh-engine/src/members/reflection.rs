@@ -84,6 +84,7 @@ fn metadata(class: &str, text: &str, name: Option<&str>, owner: Option<&str>, to
         text: text.into(),
         name: name.map(Into::into),
         owner: owner.map(Into::into),
+        closed_owner: None,
         token,
     }))
 }
@@ -163,6 +164,46 @@ fn metadata_owner<'a>(
         return Ok(Cow::Owned(encode(&signature.full_name()).into_owned()));
     }
     Ok(Cow::Borrowed(name))
+}
+
+pub(crate) fn metadata_text(frame: &Frame<'_>, m: &Metadata, span: Span) -> Result<String, Error> {
+    let Some(sig) = &m.closed_owner else {
+        return Ok(m.text.to_string());
+    };
+    let Some(method) = reflected_member(m) else {
+        return Ok(m.text.to_string());
+    };
+    let Some(def) = sig.definition().and_then(catalog::lookup) else {
+        return Ok(m.text.to_string());
+    };
+    let mut result = String::new();
+    let mut units = 0usize;
+    substitution::signature_parts(method, |part, depth| {
+        let arg = depth
+            .and_then(|_| def.parameters.iter().position(|p| p.name == part))
+            .and_then(|i| sig.parameters().get(i));
+        if let Some(Value::TypeSignature(child)) = arg {
+            units = units.saturating_add(child.units());
+            crate::limits::materialized_string(frame, units, span)?;
+            use std::fmt::Write as _;
+            write!(&mut result, "{child}").unwrap();
+        } else {
+            let part = match arg {
+                Some(Value::Type(t))
+                    if depth == Some(0) && const_flag(t, Property::IsPrimitive) == Some(true) =>
+                {
+                    Cow::Borrowed(simple(t))
+                }
+                Some(Value::Type(t)) => Cow::Owned(display_type(t)),
+                _ => Cow::Borrowed(part),
+            };
+            units = units.saturating_add(part.encode_utf16().count());
+            result.push_str(&part);
+        }
+        Ok(())
+    })?;
+    crate::limits::materialized_string(frame, units, span)?;
+    Ok(result)
 }
 
 fn member_value(owner: &str, m: &catalog::Member) -> Value {
@@ -486,7 +527,7 @@ pub(super) fn invoke(
         }
         (Op::GetInterfaces, []) => {
             let items = parts(&interfaces(name))
-                .map(|i| generics::interface(receiver, i))
+                .map(|i| generics::inherited_type(receiver, i))
                 .collect();
             array(frame, "Type", items, span)?
         }
@@ -513,23 +554,39 @@ pub(super) fn invoke(
                     format!("Ambiguous match found for '{name}'."),
                 ));
             }
-            first.map_or(Value::Null, |i| generics::interface(receiver, i))
+            first.map_or(Value::Null, |i| generics::inherited_type(receiver, i))
         }
-        (Op::GetInterfaceMap, [_]) => {
-            let target = arg().ok_or_else(|| call.null("interfaceType"))?;
+        (Op::GetInterfaceMap, [requested]) => {
+            let target = match requested {
+                Value::TypeSignature(s) => s
+                    .definition()
+                    .filter(|_| s.suffix().is_empty())
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => arg().ok_or_else(|| call.null("interfaceType"))?,
+            };
             if !const_flag(&target, Property::IsInterface).unwrap_or(false) {
                 return Err(call.error("ArgumentException", "Type passed must be an interface."));
             }
-            if !parts(&interfaces(name)).any(|s| s == target) {
-                return Err(call.error("ArgumentException", "Interface not found."));
-            }
-            metadata(
-                "System.Reflection.InterfaceMapping",
-                "System.Reflection.InterfaceMapping",
-                Some(&target),
-                Some(name),
-                0,
-            )
+            let requested = match requested {
+                Value::TypeSignature(_) => requested.clone(),
+                _ => ty(&target),
+            };
+            let candidates = interfaces(name);
+            let template = parts(&candidates)
+                .find(|candidate| generics::inherited_type(receiver, candidate) == requested)
+                .ok_or_else(|| call.error("ArgumentException", "Interface not found."))?;
+            Value::Metadata(Rc::new(Metadata {
+                type_name: "System.Reflection.InterfaceMapping".into(),
+                text: "System.Reflection.InterfaceMapping".into(),
+                name: Some(template.into()),
+                owner: Some(name.into()),
+                closed_owner: match receiver {
+                    Value::TypeSignature(s) => Some(s.clone()),
+                    _ => None,
+                },
+                token: 0,
+            }))
         }
         (Op::FindInterfaces, [Value::Null, _]) => return Err(call.null("filter")),
         (Op::FindInterfaces, [v, _]) => {
@@ -604,6 +661,20 @@ pub(super) fn invoke(
                 _ => receiver == other,
             };
             Value::Boolean(matches)
+        }
+        (Op::IsSubclassOf, [other @ Value::TypeSignature(_)]) => {
+            let mut ty = receiver.clone();
+            let mut parent = base(name);
+            let mut found = false;
+            while !parent.is_empty() {
+                ty = generics::inherited_type(&ty, parent);
+                if ty == *other {
+                    found = true;
+                    break;
+                }
+                parent = base(parent);
+            }
+            Value::Boolean(found)
         }
         (Op::IsSubclassOf, [_]) => {
             Value::Boolean(subtype(name, &arg().ok_or_else(|| call.null("c"))?))

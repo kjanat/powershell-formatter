@@ -14,6 +14,7 @@
 ### pwsh-runtime
 
 - Add per-session `ExecutionLimits` for aggregate native heap bytes, collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.
+- **Breaking change** — Add `Metadata::closed_owner` to preserve shared generic arguments in interface maps. Use `closed_owner: None` for other metadata literals.
 - Measure native storage with `Session::heap_bytes()` and `Frame::heap_bytes()`, including retained results and shared type graphs.
 - Remove the 1,024-parameter inference cutoff and check managed generic type depth per path.
 - **Breaking change** — Add `Value::TypeSignature` to share nested reflection types and defer formatting until a string is requested.

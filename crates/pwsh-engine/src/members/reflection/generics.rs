@@ -167,6 +167,12 @@ pub(super) fn shared(name: &str) -> Option<Value> {
 // definition parameters or concrete types, e.g. TSelf,TSelf,System.Boolean.
 // Substitute the actual values directly so shared children stay shared.
 fn inherited(s: &pwsh_runtime::TypeSignature, template: &str) -> Option<Value> {
+    if s.suffix().is_empty()
+        && let Some(d) = catalog::lookup(s.definition()?)
+        && let Some(i) = d.parameters.iter().position(|p| p.name == template)
+    {
+        return s.parameters().get(i).cloned();
+    }
     let (family, params) = template.strip_suffix(']')?.split_once('[')?;
     if let Some(element) = s.suffix().strip_suffix("[]") {
         return signature(
@@ -189,7 +195,7 @@ fn inherited(s: &pwsh_runtime::TypeSignature, template: &str) -> Option<Value> {
     signature(family, args, "")
 }
 
-pub(super) fn interface(receiver: &Value, template: &str) -> Value {
+pub(super) fn inherited_type(receiver: &Value, template: &str) -> Value {
     if let Value::TypeSignature(s) = receiver
         && let Some(value) = inherited(s, template)
     {

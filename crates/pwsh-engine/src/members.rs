@@ -9,6 +9,7 @@ mod collections;
 pub(super) mod cursors;
 mod extra;
 mod reflection;
+pub(crate) use reflection::metadata_text;
 mod scalars;
 pub(super) mod serialization;
 mod strings;

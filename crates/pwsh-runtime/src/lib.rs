@@ -138,14 +138,17 @@ impl DateTime {
     }
 }
 
-/// A reflected CLR value. All links use type names and metadata tokens, never
-/// host pointers or session handles. These values are leaves for collection.
+/// A reflected CLR value. Its type names, signatures and metadata tokens
+/// are independent of session handles. These values are leaves for collection.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Metadata {
     pub type_name: Rc<str>,
     pub text: Rc<str>,
     pub name: Option<Rc<str>>,
     pub owner: Option<Rc<str>>,
+    /// Closed owner of a shared interface mapping or mapped method. The catalogue key in
+    /// `owner` identifies the definition for looking up method tokens.
+    pub closed_owner: Option<TypeSignature>,
     pub token: i32,
 }
 

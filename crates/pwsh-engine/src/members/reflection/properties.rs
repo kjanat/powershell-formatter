@@ -85,8 +85,30 @@ pub(in crate::members) fn property(
         }
         return Ok(Some(match key {
             Property::Name => m.name.clone().map_or(Value::Null, string),
-            Property::FullName => string(m.text.clone()),
+            Property::FullName => string(metadata_text(frame, m, span)?),
+            Property::ReflectedType if let Some(sig) = &m.closed_owner => {
+                Value::TypeSignature(sig.clone())
+            }
+            Property::DeclaringType
+                if let Some(sig) = &m.closed_owner
+                    && member.is_some_and(|x| declared_on(x, owner)) =>
+            {
+                Value::TypeSignature(sig.clone())
+            }
+            Property::ReturnType
+                if let Some(sig) = &m.closed_owner
+                    && let Some(method) = member =>
+            {
+                generics::inherited_type(&Value::TypeSignature(sig.clone()), method.result)
+            }
             Property::MetadataToken | Property::EnumValue => Value::Int32(m.token),
+            Property::TargetType if let Some(sig) = &m.closed_owner => {
+                Value::TypeSignature(sig.clone())
+            }
+            Property::InterfaceType if let Some(sig) = &m.closed_owner => generics::inherited_type(
+                &Value::TypeSignature(sig.clone()),
+                m.name.as_deref().unwrap_or(""),
+            ),
             Property::AttributeType | Property::ReflectedType | Property::TargetType => ty(owner),
             Property::InterfaceType => ty(m.name.as_deref().unwrap_or("")),
             Property::DeclaringType => ty(member.map_or("", |m| {
@@ -129,7 +151,8 @@ pub(in crate::members) fn property(
                 if m.type_name.ends_with(".InterfaceMapping") =>
             {
                 let interface = m.name.as_deref().unwrap_or("");
-                let Some(i) = catalog::lookup(interface) else {
+                let family = interface.split_once('[').map_or(interface, |(f, _)| f);
+                let Some(i) = catalog::lookup(interface).or_else(|| catalog::lookup(family)) else {
                     return Ok(None);
                 };
                 let Some(t) = t else { return Ok(None) };
@@ -137,16 +160,40 @@ pub(in crate::members) fn property(
                     return Ok(None);
                 };
                 let target = key == Property::TargetMethods;
+                let mapped = |name: &str, method: &catalog::Member, is_target: bool| {
+                    let Some(sig) = &m.closed_owner else {
+                        return member_value(name, method);
+                    };
+                    let value = Value::TypeSignature(sig.clone());
+                    let actual = if is_target {
+                        value
+                    } else {
+                        generics::inherited_type(&value, name)
+                    };
+                    let Value::TypeSignature(closed) = actual else {
+                        return member_value(name, method);
+                    };
+                    // Preserve the template until the method's display text
+                    // is explicitly requested. Name and token are independent.
+                    Value::Metadata(Rc::new(Metadata {
+                        type_name: method.class.into(),
+                        text: method.text.into(),
+                        name: Some(method.name.into()),
+                        owner: closed.definition().map(Into::into),
+                        closed_owner: Some(closed),
+                        token: method.token,
+                    }))
+                };
                 let methods = map[usize::from(target)]
                     .split(',')
                     .filter(|s| !s.is_empty())
                     .map(|token| {
                         let token = token.parse().unwrap();
                         if target && let Some(method) = t.member(token) {
-                            return member_value(owner, method);
+                            return mapped(owner, method, true);
                         }
                         i.member(token)
-                            .map_or(Value::Null, |m| member_value(interface, m))
+                            .map_or(Value::Null, |m| mapped(interface, m, false))
                     })
                     .collect();
                 array(frame, "Reflection.MethodInfo", methods, span)?

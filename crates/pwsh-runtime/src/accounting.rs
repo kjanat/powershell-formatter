@@ -143,6 +143,9 @@ impl HeapUsage {
                 if self.unique(m) {
                     self.unique(&m.type_name);
                     self.unique(&m.text);
+                    if let Some(owner) = &m.closed_owner {
+                        owner.account(self);
+                    }
                     for name in m.name.iter().chain(&m.owner) {
                         self.unique(name);
                     }

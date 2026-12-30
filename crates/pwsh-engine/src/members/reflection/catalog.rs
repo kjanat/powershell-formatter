@@ -124,7 +124,30 @@ impl Type {
         self.by_token(token).next()
     }
     pub fn mapping(&self, interface: &str) -> Option<[&'static str; 2]> {
-        indexed(self.mappings, interface)
+        if let Some(tokens) = indexed(self.mappings, interface) {
+            return Some(tokens);
+        }
+        // Reflection records interface maps only for closed constructions.
+        // CLR method tokens belong to the generic definition. Reuse its
+        // recorded tokens at the corresponding interface position, while
+        // keeping the actual closed owner for signature substitution.
+        if self.parameters.is_empty() || self.definition != self.name {
+            return None;
+        }
+        let position = super::parts(self.interfaces).position(|name| name == interface)?;
+        let family = interface.split('[').next()?;
+        let start = TYPES.partition_point(|t| t.name < self.name);
+        TYPES[start..]
+            .iter()
+            .take_while(|t| t.name.starts_with(self.name))
+            .filter(|t| t.definition == self.name)
+            .find_map(|t| {
+                let name = super::parts(t.interfaces).nth(position)?;
+                if name.split('[').next()? != family {
+                    return None;
+                }
+                indexed(t.mappings, name)
+            })
     }
 }
 pub(super) fn lookup(name: &str) -> Option<&'static Type> {

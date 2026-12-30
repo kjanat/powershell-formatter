@@ -391,6 +391,9 @@ fn convert_string(
     projected: Option<usize>,
 ) -> Result<Option<ClrString>, Error> {
     Ok(match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => Some(ClrString::from(
+            crate::members::metadata_text(frame, m, span)?,
+        )),
         Value::NullString => Some(ClrString::Null),
         Value::TypeSignature(s) if s.definition().is_none() && !s.suffix().ends_with(']') => {
             Some(ClrString::Null)
@@ -465,6 +468,11 @@ fn encode_argument<'a>(
     projected: Option<usize>,
 ) -> Result<Option<Utf16<'a>>, Error> {
     let h = match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => {
+            return Ok(Some(Utf16::encode(&crate::members::metadata_text(
+                frame, m, span,
+            )?)));
+        }
         Value::NullString => return Ok(None),
         Value::TypeSignature(s) => {
             return Ok(

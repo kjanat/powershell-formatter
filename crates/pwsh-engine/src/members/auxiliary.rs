@@ -116,7 +116,7 @@ pub(super) fn display(frame: &Frame<'_>, v: &Value, span: Span) -> Result<Value,
             crate::limits::materialized_string(frame, p.units(), span)?;
             p.to_string()
         }
-        Value::Metadata(info) => info.text.to_string(),
+        Value::Metadata(info) => super::metadata_text(frame, info, span)?,
         Value::Rune(c) => c.to_string(),
         Value::Culture(s) => s.to_string(),
         _ => display_type(&type_name(frame, v, span)?),

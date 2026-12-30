@@ -922,7 +922,11 @@ fn reflecting_interfaces_keeps_deep_argument_graphs_shared() {
         "$d=[Collections.Generic.IAlternateEqualityComparer[string,string]].GetGenericTypeDefinition(); $arg=[string]; {}
          $t=[Collections.Generic.List[string]].GetGenericTypeDefinition().MakeGenericType($arg);
          $i=$t.GetInterface('IEnumerable`1');
-         $i.GetGenericArguments()[0].Equals($arg); $i.IsAssignableFrom($t); $t.GetInterfaces()[2].Equals($i)",
+         $i.GetGenericArguments()[0].Equals($arg); $i.IsAssignableFrom($t); $t.GetInterfaces()[2].Equals($i);
+         $map=$t.GetInterfaceMap($i); $map.TargetType.Equals($t); $map.InterfaceType.Equals($i);
+         $map.TargetMethods[0].DeclaringType.Equals($t);
+         $map.InterfaceMethods[0].ReturnType.GetGenericArguments()[0].Equals($arg);
+         $map.InterfaceMethods[0].Name.Equals('GetEnumerator')",
         "$arg=$d.MakeGenericType($arg,$arg);".repeat(14)
     );
     let mut session = Session::default();
@@ -938,5 +942,40 @@ fn reflecting_interfaces_keeps_deep_argument_graphs_shared() {
     })
     .unwrap();
     assert_eq!(flow, Continue(()));
-    assert_eq!(results, [true; 3].map(Value::Boolean));
+    assert_eq!(results, [true; 8].map(Value::Boolean));
+}
+
+#[test]
+fn shared_interface_maps_keep_the_closed_owner_and_method_tokens() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $i=$t.GetInterface('IEnumerable`1')
+        $m=$t.GetInterfaceMap($i)
+        $m.GetType().Name
+        $m.TargetType.Equals($t)
+        $m.InterfaceType.Equals($i)
+        $m.TargetMethods[0].Name
+        $m.InterfaceMethods[0].Name
+        $m.TargetMethods[0].DeclaringType.Equals($t)
+        $m.InterfaceMethods[0].ToString()
+        $t.IsSubclassOf($i)
+        $t.IsSubclassOf($t)
+        "#
+        ),
+        [
+            text("InterfaceMapping"),
+            boolean(true),
+            boolean(true),
+            text("System.Collections.Generic.IEnumerable<T>.GetEnumerator"),
+            text("GetEnumerator"),
+            boolean(true),
+            text(
+                "System.Collections.Generic.IEnumerator`1[System.Collections.Generic.IAlternateEqualityComparer`2[System.String,System.String]] GetEnumerator()"
+            ),
+            boolean(false),
+            boolean(false),
+        ]
+    );
 }
