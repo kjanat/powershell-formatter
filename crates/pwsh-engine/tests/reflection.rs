@@ -838,3 +838,24 @@ fn shared_type_array_covariance_checks_rank_and_element_kind() {
         assert_eq!(events(&script), outputs, "{source}");
     }
 }
+
+#[test]
+fn vectors_implement_interfaces_closed_over_shared_elements() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $d=[Collections.Generic.IEnumerable[string]].GetGenericTypeDefinition()
+        $a=$t.MakeArrayType()
+        $b=$d.MakeGenericType($t)
+        $a.IsAssignableTo($b)
+        $b.IsAssignableFrom($a)
+        $t.MakeArrayType(1).IsAssignableTo($b)
+        $t.MakeArrayType(2).IsAssignableTo($b)
+        $a.IsAssignableTo($t.MakeArrayType(1))
+        $t.MakeArrayType(1).IsAssignableTo($a)
+    "#
+        ),
+        [true, true, false, false, true, false].map(boolean)
+    );
+}

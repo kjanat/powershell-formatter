@@ -143,7 +143,7 @@ pub(super) fn member_table(name: &str) -> Option<&'static Type> {
     }
 }
 
-const VECTOR_INTERFACES: [&str; 5] = [
+pub(super) const VECTOR_INTERFACES: [&str; 5] = [
     "System.Collections.Generic.IList`1",
     "System.Collections.Generic.ICollection`1",
     "System.Collections.Generic.IEnumerable`1",

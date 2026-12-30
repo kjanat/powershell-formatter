@@ -197,14 +197,26 @@ fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
 }
 
 pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
-    let mut pending = vec![(source, target)];
+    let mut pending = vec![(source.clone(), target.clone())];
     while let Some((source, target)) = pending.pop() {
         if source == target {
             continue;
         }
-        match (source, target) {
+        match (&source, &target) {
             (Value::Type(a), Value::Type(b)) if assignable(&encode(a), &encode(b)) => {}
             (Value::TypeSignature(s), Value::Type(t)) if named_target(s, &encode(t)) => {}
+            (Value::TypeSignature(a), Value::TypeSignature(b))
+                if b.suffix().is_empty()
+                    && b.definition()
+                        .is_some_and(|d| VECTOR_INTERFACES.contains(&d))
+                    && let [parameter] = b.parameters()
+                    && let Some(element) = a.suffix().strip_suffix("[]") =>
+            {
+                pending.push((
+                    Value::TypeSignature(a.with_suffix(element)),
+                    parameter.clone(),
+                ));
+            }
             (Value::TypeSignature(a), Value::TypeSignature(b))
                 if a.definition() == b.definition()
                     && matching_modifiers(a.suffix(), b.suffix()) =>
@@ -236,8 +248,8 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
                         return false;
                     }
                     match p.flags.intersection(Attributes::VARIANCE_MASK) {
-                        Attributes::COVARIANT => pending.push((left, right)),
-                        Attributes::CONTRAVARIANT => pending.push((right, left)),
+                        Attributes::COVARIANT => pending.push((left.clone(), right.clone())),
+                        Attributes::CONTRAVARIANT => pending.push((right.clone(), left.clone())),
                         _ => return false,
                     }
                 }
