@@ -6,7 +6,7 @@ Reference versions are PowerShell 7.7.1 and PSScriptAnalyzer 1.25.0. Only exact 
 
 | Area | Evidence |
 | --- | --- |
-| [Syntax](compatibility/syntax.md) | 63 AST classes · 58 seen in valid scripts · 56 in recovery · 72/77 exact fixture matches |
+| [Syntax](compatibility/syntax.md) | 63 AST classes · 58 seen in valid scripts · 56 in recovery · 73/79 exact fixture matches |
 | [Operators and punctuation](compatibility/operators.md) | 77 scanner kinds · 99 examples · 98 parsed · 99 stable after formatting · 33 produced output |
 | [Operand combinations](compatibility/operands.md) | 8022/8022 PowerShell matches · 6206 with output · 60 without output · 1756 errors |
 | [Formatting](compatibility/formatting.md) | 27 options · 89/90 PSScriptAnalyzer matches stable on a second pass |
