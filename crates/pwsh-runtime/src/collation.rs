@@ -19,6 +19,24 @@ enum Backend {
     Portable(Box<CollatorBorrowed<'static>>),
 }
 
+// ICU width tailoring covers a subset of the Unicode width variants.
+// Use exactly the same pairs for folding and for retaining distinctions.
+fn width_base(unit: u16) -> u16 {
+    use std::sync::LazyLock;
+    static WIDTH: LazyLock<[u16; 256]> = LazyLock::new(|| {
+        let mut table = std::array::from_fn(|i| 0xff00 | i as u16);
+        for (normal, variant) in pwsh_icu::width_pairs() {
+            table[(variant - 0xff00) as usize] = normal;
+        }
+        table
+    });
+    if unit >= 0xff00 {
+        WIDTH[(unit - 0xff00) as usize]
+    } else {
+        unit
+    }
+}
+
 impl Collator {
     pub fn new(name: &str, ignore_case: bool) -> Option<Self> {
         Self::with_options(
@@ -89,22 +107,14 @@ impl Collator {
     // before both comparison and key generation, leaving ligatures alone.
     fn portable_units<'a>(&self, text: &'a [u16]) -> std::borrow::Cow<'a, [u16]> {
         use std::borrow::Cow;
-        use std::sync::LazyLock;
-        static WIDTH: LazyLock<[u16; 256]> = LazyLock::new(|| {
-            let mut table = std::array::from_fn(|i| 0xff00 | i as u16);
-            for (normal, variant) in pwsh_icu::width_pairs() {
-                table[(variant - 0xff00) as usize] = normal;
-            }
-            table
-        });
         let width = self.1.contains(CompareOptions::IGNORE_WIDTH);
         let kana = self.1.contains(CompareOptions::IGNORE_KANA_TYPE);
         let mut output = Cow::Borrowed(text);
         if width || kana {
             for (i, &original) in text.iter().enumerate() {
                 let mut unit = original;
-                if width && unit >= 0xff00 {
-                    unit = WIDTH[(unit - 0xff00) as usize];
+                if width {
+                    unit = width_base(unit);
                 }
                 if kana && matches!(unit, 0x30a1..=0x30f6 | 0x30fd..=0x30fe) {
                     unit -= 0x60;
@@ -155,9 +165,14 @@ impl Collator {
                         {
                             return None;
                         }
-                        Ok('\u{3000}' | '\u{ff01}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}') => 1,
-                        Ok('\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}') => 2,
-                        Ok('\u{30a1}'..='\u{30fa}' | '\u{30fd}'..='\u{30ff}') => 3,
+                        Ok('\u{ff00}'..='\u{ffff}') if width_base(text[i]) != text[i] => {
+                            if (0xff61..=0xffdc).contains(&text[i]) {
+                                2
+                            } else {
+                                1
+                            }
+                        }
+                        Ok('\u{30a1}'..='\u{30f6}' | '\u{30fd}'..='\u{30fe}') => 3,
                         _ => return None,
                     };
                     let flags = collator.1;
@@ -166,15 +181,6 @@ impl Collator {
                     {
                         return None;
                     }
-                    let kind = match kind {
-                        2 if flags.contains(CompareOptions::IGNORE_WIDTH)
-                            && matches!(code, Ok('\u{ff66}'..='\u{ff9d}')) =>
-                        {
-                            3
-                        }
-                        1 | 2 if flags.contains(CompareOptions::IGNORE_WIDTH) => return None,
-                        _ => kind,
-                    };
                     if kind == 3 && flags.contains(CompareOptions::IGNORE_KANA_TYPE) {
                         return None;
                     }
@@ -218,6 +224,24 @@ impl Collator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignore_case_only_retains_width_distinctions_in_the_tailoring() {
+        let flags = CompareOptions::IGNORE_CASE;
+        for c in [
+            Collator::portable("en-US", flags, Strength::Secondary).unwrap(),
+            Collator::with_options("en-US", flags).unwrap(),
+        ] {
+            for (a, b) in [('＼', '\\'), ('　', ' '), ('ｰ', 'ー')] {
+                let (a, b) = ([a as u16], [b as u16]);
+                assert_eq!(c.compare_utf16(&a, &b), Ordering::Equal, "{a:?} {b:?}");
+                assert_eq!(c.sort_key(&a), c.sort_key(&b));
+            }
+            for (a, b) in pwsh_icu::width_pairs() {
+                assert_ne!(c.compare_utf16(&[a], &[b]), Ordering::Equal, "{a:x} {b:x}");
+            }
+        }
+    }
 
     #[test]
     fn portable_comparison_and_index_keys_use_the_same_width_and_kana_rules() {
