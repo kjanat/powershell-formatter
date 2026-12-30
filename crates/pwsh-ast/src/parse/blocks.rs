@@ -323,7 +323,7 @@ impl Parser<'_> {
             self.newlines();
             self.input.set_mode(Mode::ExprOperator);
             if let Node::VariableExpression { variable_path, .. } = self.tree.node(name)
-                && !names.insert(variable_path.to_lowercase())
+                && !names.insert(self.ordinal_key(variable_path))
             {
                 self.semantic_error("DuplicateFormalParameter", self.span(name));
             }
@@ -369,6 +369,7 @@ impl Parser<'_> {
         let node = if self.take(K::LParen).is_some() {
             let mut positional_arguments = vec![];
             let mut named_arguments = vec![];
+            let mut seen = std::collections::HashSet::new();
             loop {
                 self.input.set_mode(Mode::ExprOperand);
                 self.newlines();
@@ -393,8 +394,12 @@ impl Parser<'_> {
                         self.newlines();
                         self.expression(false)
                     };
+                    let span = t.span.join(&self.span(argument));
+                    if !seen.insert(self.ordinal_key(t.text(self.source))) {
+                        self.semantic_error("DuplicateNamedArgument", span);
+                    }
                     named_arguments.push(self.add(
-                        t.span.join(&self.span(argument)),
+                        span,
                         Node::NamedAttributeArgument {
                             argument_name: t.text(self.source).into(),
                             argument,

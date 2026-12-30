@@ -63,6 +63,20 @@ impl Parser<'_> {
             }
             _ => {}
         }
+        self.try_pipeline(rhs)
+    }
+
+    pub(super) fn pipeline(&mut self) -> NodeId {
+        let at = self.input.position();
+        self.try_pipeline(false).unwrap_or_else(|| {
+            let span = self.missing("ExpectedValueExpression", at);
+            self.error_statement(span, None, None)
+        })
+    }
+
+    // Keywords in a pipeline position name commands. Only an assignment's
+    // right side can re-enter full statement grammar from here.
+    pub(super) fn try_pipeline(&mut self, rhs: bool) -> Option<NodeId> {
         let mark = self.checkpoint();
         let mut first = self.stage_expression();
         if let Some(left) = first

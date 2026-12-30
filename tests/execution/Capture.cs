@@ -10,6 +10,7 @@ using System.Management.Automation.Runspaces;
 
 public sealed class Capture : PSHost
 {
+    private int used;
     private int? exitCode;
     public override void SetShouldExit(int code) => exitCode = code;
     public override CultureInfo CurrentCulture => CultureInfo.CurrentCulture;
@@ -42,6 +43,9 @@ public sealed class Capture : PSHost
                          lengths, lowerBounds, items };
         }
         if (value is IDictionary map) {
+            if (map.GetType() != typeof(Hashtable) &&
+                map.GetType() != typeof(System.Collections.Specialized.OrderedDictionary))
+                throw new NotSupportedException("Unsupported dictionary: " + type);
             var keys = new List<string>();
             foreach (string key in map.Keys) keys.Add(key);
             if (value is Hashtable) keys.Sort(StringComparer.Ordinal);
@@ -70,6 +74,8 @@ public sealed class Capture : PSHost
 
     public object Run(string source, string[] input)
     {
+        if (System.Threading.Interlocked.Exchange(ref used, 1) != 0)
+            throw new InvalidOperationException("Capture is single-use");
         using var session = RunspaceFactory.CreateRunspace(this);
         session.Open();
         using var shell = PowerShell.Create();
@@ -81,8 +87,11 @@ public sealed class Capture : PSHost
         Observe(shell.Streams.Debug, x => new { stream = "debug", message = x.Message });
         Observe(shell.Streams.Verbose, x => new { stream = "verbose", message = x.Message });
         Observe(shell.Streams.Information, x => new { stream = "information", value = Typed(x.MessageData) });
-        Observe(shell.Streams.Error, x => new { stream = "error", id = x.FullyQualifiedErrorId });
-        Observe(shell.Streams.Progress, x => new { stream = "progress", activity = x.Activity, status = x.StatusDescription, percent = x.PercentComplete });
+        Observe(shell.Streams.Error, x => new { stream = "error", id = x.FullyQualifiedErrorId, message = x.Exception.Message });
+        Observe(shell.Streams.Progress, x => new { stream = "progress", activity = x.Activity,
+            activityId = x.ActivityId, parentId = x.ParentActivityId, kind = x.RecordType.ToString(),
+            currentOperation = x.CurrentOperation, secondsRemaining = x.SecondsRemaining,
+            status = x.StatusDescription, percent = x.PercentComplete });
 
         object termination;
         try {
@@ -92,6 +101,6 @@ public sealed class Capture : PSHost
             termination = new { kind = "throw", status = 1, id = error.ErrorRecord.FullyQualifiedErrorId };
         }
         if (captureError != null) throw captureError;
-        return new { records, termination };
+        return new { records = records.ToArray(), termination };
     }
 }

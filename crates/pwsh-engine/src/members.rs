@@ -1,0 +1,839 @@
+//! Native adapted members. Reading a method creates a first-class value.
+//! Direct calls perform method lookup even if a dictionary key shadows it.
+mod auxiliary;
+mod binding;
+mod buffers;
+mod calendar;
+mod catalog;
+mod collections;
+pub(super) mod cursors;
+mod extra;
+mod reflection;
+mod scalars;
+pub(super) mod serialization;
+mod strings;
+pub(super) mod types;
+use pwsh_runtime::CursorKind;
+use pwsh_runtime::EnumValue;
+
+mod invoke;
+pub(super) use invoke::invoke;
+pub(super) use invoke::invoke_expression;
+
+use super::Error;
+use super::identifier;
+use catalog::Property;
+use pwsh_ast::Span;
+use pwsh_runtime::BoundMember;
+use pwsh_runtime::DictionaryView;
+use pwsh_runtime::Frame;
+use pwsh_runtime::Handle;
+use pwsh_runtime::MemberKind;
+use pwsh_runtime::Object;
+use pwsh_runtime::Operation;
+use pwsh_runtime::Order;
+use pwsh_runtime::Value;
+use pwsh_runtime::ViewKind;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Receiver {
+    Secondary,
+    CharCursor,
+    RuneCursor,
+    ArrayCursor,
+    HashCursor,
+    OrderedCursor,
+    ListCursor,
+    RangeCursor,
+    StringCursor,
+    Reference,
+    Serialization,
+    FieldCursor,
+    Field,
+    TypeCode,
+    DateTime,
+    Rune,
+    Culture,
+    Comparison,
+    Options,
+    Normalization,
+    Comparer,
+    Context,
+    Converter,
+    NullString,
+    Entry,
+    Entries,
+    Type,
+    StringCollection,
+    String,
+    Boolean,
+    Int32,
+    Byte,
+    SByte,
+    Int16,
+    UInt16,
+    UInt32,
+    Int64,
+    UInt64,
+    Single,
+    Double,
+    Decimal,
+
+    Char,
+    MemberType,
+    Hashtable,
+    Ordered,
+    Array,
+    View,
+    OrderedView,
+    Method,
+    Property,
+}
+
+fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
+    Some(match value {
+        Value::Enum(EnumValue::TypeCode(_)) => Receiver::TypeCode,
+        Value::DateTime(_) => Receiver::DateTime,
+        Value::DateOnly(_)
+        | Value::TimeOnly(_)
+        | Value::TimeSpan(_)
+        | Value::CultureComponent(_) => Receiver::Secondary,
+        Value::Rune(_) => Receiver::Rune,
+        Value::Culture(_) => Receiver::Culture,
+        Value::Comparer(_) => Receiver::Comparer,
+        Value::StreamingContext(_) => Receiver::Context,
+        Value::NullString => Receiver::NullString,
+        Value::Enum(EnumValue::StringSplitOptions(_)) => Receiver::Options,
+        Value::Enum(
+            EnumValue::NormalizationForm(_) | EnumValue::UninitializedNormalizationForm,
+        ) => Receiver::Normalization,
+        Value::Enum(EnumValue::PSMemberTypes(_)) => Receiver::MemberType,
+        Value::Enum(_) => Receiver::Comparison,
+        Value::String(_) | Value::Utf16(_) => Receiver::String,
+        Value::Type(_) => Receiver::Type,
+        Value::Metadata(_) => Receiver::Secondary,
+        Value::Boolean(_) => Receiver::Boolean,
+        Value::Int32(_) => Receiver::Int32,
+        Value::Byte(_) => Receiver::Byte,
+        Value::SByte(_) => Receiver::SByte,
+        Value::Int16(_) => Receiver::Int16,
+        Value::UInt16(_) => Receiver::UInt16,
+        Value::UInt32(_) => Receiver::UInt32,
+        Value::Int64(_) => Receiver::Int64,
+        Value::UInt64(_) => Receiver::UInt64,
+        Value::Single(_) => Receiver::Single,
+        Value::Double(_) => Receiver::Double,
+        Value::Decimal(_) => Receiver::Decimal,
+
+        Value::Char(_) => Receiver::Char,
+        Value::Object(h) => match frame.inspect(*h).ok()? {
+            Object::Dictionary(d) => match d.order() {
+                Order::Ordered => Receiver::Ordered,
+                Order::Unordered => Receiver::Hashtable,
+            },
+            Object::Array(a) if a.sequence().is_some() => Receiver::Secondary,
+            Object::Array(_) => Receiver::Array,
+            Object::List(_) => Receiver::Entries,
+            Object::Reference(_) => Receiver::Reference,
+            Object::Managed(_) => return None,
+            Object::FormatterConverter => Receiver::Converter,
+            Object::FieldCursor(_) => Receiver::FieldCursor,
+            Object::Field(_) => Receiver::Field,
+            Object::Context(_) => Receiver::Context,
+            Object::SerializationInfo(_) => Receiver::Serialization,
+            Object::Enumerator(e) => match e.kind {
+                CursorKind::Array => Receiver::ArrayCursor,
+                CursorKind::Chars => Receiver::CharCursor,
+                CursorKind::Runes => Receiver::RuneCursor,
+                CursorKind::Hashtable => Receiver::HashCursor,
+                CursorKind::Ordered => Receiver::OrderedCursor,
+                CursorKind::List => Receiver::ListCursor,
+                CursorKind::ListRange => Receiver::RangeCursor,
+                CursorKind::Strings => Receiver::StringCursor,
+            },
+            Object::Entry(_) => Receiver::Entry,
+            Object::View(v) if v.kind == ViewKind::Entries => Receiver::Entries,
+            Object::StringCollection(_) => Receiver::StringCollection,
+            Object::Member(m) => match m.operation.kind() {
+                MemberKind::Method => Receiver::Method,
+                MemberKind::ParameterizedProperty => Receiver::Property,
+            },
+            Object::View(v) => match frame.inspect(v.dictionary).ok()? {
+                Object::Dictionary(d) if d.order() == Order::Ordered => Receiver::OrderedView,
+                _ => Receiver::View,
+            },
+        },
+        _ => return None,
+    })
+}
+
+/// Static adapter metadata shared by all receivers of a given type.
+/// Only a captured member needs to clone and retain the receiver.
+struct Member {
+    operation: catalog::Operation,
+    overloads: &'static [binding::Overload],
+    signatures: &'static [&'static str],
+    full_type: &'static str,
+}
+
+// Catalog names are bounded and ASCII. Fold user input with the same
+// ordinal mapping as identifiers, without allocating a String per call.
+fn lookup_method(frame: &Frame<'_>, receiver: &Value, name: &str) -> Option<&'static Member> {
+    let mut buffer = [0; catalog::MAX_NAME];
+    let mut len = 0;
+    for c in name.chars().map(pwsh_runtime::ordinal_uppercase) {
+        if !c.is_ascii() {
+            return None;
+        }
+        *buffer.get_mut(len)? = c as u8;
+        len += 1;
+    }
+    catalog::lookup(
+        receiver_type(frame, receiver)?,
+        std::str::from_utf8(&buffer[..len]).ok()?,
+    )
+}
+
+fn resolve(frame: &Frame<'_>, receiver: &Value, key: &str) -> Option<BoundMember> {
+    let method = catalog::lookup(receiver_type(frame, receiver)?, key)?;
+    Some(BoundMember {
+        receiver: receiver.clone(),
+        operation: method.operation,
+    })
+}
+
+fn bound_method(frame: &Frame<'_>, member: &BoundMember) -> Option<&'static Member> {
+    catalog::lookup_operation(receiver_type(frame, &member.receiver)?, member.operation)
+}
+
+fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<String>, Error> {
+    let Member {
+        signatures: definitions,
+        ..
+    } = bound_method(frame, m).ok_or(Error::Unsupported(span))?;
+    // CLR arrays synthesize Get, Set and Address for the element type and
+    // rank. Other methods are inherited unchanged from Array and IList.
+    if let Value::Object(h) = m.receiver
+        && let Ok(Object::Array(a)) = frame.inspect(h)
+        && matches!(
+            m.operation,
+            Operation::Get | Operation::Set | Operation::Address
+        )
+    {
+        let element = a.element_type();
+        let ty = types::type_text(&format!("System.{element}"));
+        let indices = vec!["int "; a.dimensions().len()].join(", ");
+        let signature = match m.operation {
+            Operation::Get => format!("{ty} Get({indices})"),
+            Operation::Set => format!("void Set({indices}, {ty} )"),
+            _ => {
+                let (prefix, _) = definitions[0].split_once(" Address(").unwrap();
+                let assembly = prefix.strip_prefix("System.Object").unwrap();
+                format!("System.{element}{assembly} Address({indices})")
+            }
+        };
+        return Ok(vec![signature]);
+    }
+    Ok(definitions.iter().map(|s| (*s).to_owned()).collect())
+}
+
+fn string(s: impl Into<std::rc::Rc<str>>) -> Value {
+    Value::String(s.into())
+}
+
+fn size(count: usize, span: Span) -> Result<Value, Error> {
+    i32::try_from(count)
+        .map(Value::Int32)
+        .map_err(|_| Error::Unsupported(span))
+}
+
+pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec<Value> {
+    if view.kind == ViewKind::Entries {
+        let h = frame
+            .view(view.dictionary, view.kind)
+            .expect("live dictionary");
+        return frame.list_items(h).expect("entries view");
+    }
+    let Ok(Object::Dictionary(map)) = frame.inspect(view.dictionary) else {
+        unreachable!("views trace their dictionary")
+    };
+    map.entries()
+        .map(|(key, value)| match view.kind {
+            ViewKind::Entries => unreachable!(),
+            ViewKind::Keys => key.clone(),
+            ViewKind::Values => value.clone(),
+        })
+        .collect()
+}
+
+fn dictionary_property(
+    frame: &mut Frame<'_>,
+    h: Handle,
+    key: Property,
+    span: Span,
+) -> Result<Option<Value>, Error> {
+    let Ok(Object::Dictionary(d)) = frame.inspect(h) else {
+        return Err(Error::ExpectedDictionary(span));
+    };
+    Ok(Some(match key {
+        Property::Count => size(d.entries().count(), span)?,
+        Property::IsReadOnly | Property::IsFixedSize => Value::Boolean(frame.is_read_only(h)),
+        Property::IsSynchronized => Value::Boolean(false),
+        Property::SyncRoot => Value::Object(h),
+        Property::Keys | Property::Values if d.invalid_ordered_capacity().is_some() => Value::Null,
+        Property::Keys | Property::Values => {
+            let kind = if key == Property::Keys {
+                ViewKind::Keys
+            } else {
+                ViewKind::Values
+            };
+            Value::Object(
+                frame
+                    .view(h, kind)
+                    .map_err(|_| Error::ExpectedDictionary(span))?,
+            )
+        }
+        _ => return Ok(None),
+    }))
+}
+
+// None means no member. A present member whose value is null participates
+// in member-access enumeration and shadows methods in the usual way.
+fn property(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    key: &str,
+    folded: &str,
+    span: Span,
+) -> Result<Option<Value>, Error> {
+    let unsupported = || Error::Unsupported(span);
+    if let Value::Object(h) = receiver {
+        match frame.inspect(*h).map_err(|_| unsupported())? {
+            Object::Managed(_) => {
+                return frame
+                    .managed_member(receiver.clone(), key)
+                    .map(Some)
+                    .map_err(|e| managed_error(span, e));
+            }
+            Object::Dictionary(map) if let Some(value) = map.get(key) => {
+                return Ok(Some(value.clone()));
+            }
+            _ => {}
+        }
+    }
+    let id = Property::from_key(folded);
+    if let Value::Type(name) = receiver
+        && let Some(declared) = frame.managed_type_name(name)
+    {
+        match id {
+            Property::FullName => return Ok(frame.managed_full_name(name).map(string)),
+            Property::Name => {
+                let head = declared.split('[').next().unwrap();
+                return Ok(Some(string(head.rsplit(['.', '+']).next().unwrap())));
+            }
+            _ => {}
+        }
+    }
+    if id != Property::Other
+        && let Some(value) = adapted_property(frame, receiver, id, span)?
+    {
+        return Ok(Some(value));
+    }
+    if let Some(mut method) = resolve(frame, receiver, folded) {
+        method.receiver = frame
+            .copy_entry(method.receiver)
+            .map_err(|_| unsupported())?;
+        return Ok(Some(Value::Object(
+            frame.bind(method).map_err(|_| unsupported())?,
+        )));
+    }
+    Ok(None)
+}
+
+fn adapted_property(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    folded: Property,
+    span: Span,
+) -> Result<Option<Value>, Error> {
+    let unsupported = || Error::Unsupported(span);
+    if let Some(value) = calendar::property(frame, receiver, folded, span)? {
+        return Ok(Some(value));
+    }
+    if let Value::StreamingContext(bits) = receiver {
+        match folded {
+            Property::State => return Ok(Some(Value::from(*bits))),
+            Property::Context => return Ok(Some(Value::Null)),
+            _ => {}
+        }
+    }
+    if let Some(value) = auxiliary::property(receiver, folded) {
+        return Ok(Some(value));
+    }
+    if matches!(receiver, Value::Type(_) | Value::Metadata(_))
+        && let Some(value) = reflection::property(frame, receiver, folded, span)?
+    {
+        return Ok(Some(value));
+    }
+    if let Value::Object(h) = receiver {
+        match frame.inspect(*h).map_err(|_| unsupported())? {
+            Object::Managed(_) => return Ok(None),
+            Object::FormatterConverter => {}
+            Object::Dictionary(_) => {
+                if let Some(value) = dictionary_property(frame, *h, folded, span)? {
+                    return Ok(Some(value));
+                }
+            }
+            Object::Reference(_) if folded == Property::Value => {
+                return Ok(Some(
+                    frame
+                        .reference_value(*h)
+                        .map_err(|_| unsupported())?
+                        .clone(),
+                ));
+            }
+            Object::SerializationInfo(_)
+            | Object::FieldCursor(_)
+            | Object::Field(_)
+            | Object::Context(_) => {
+                if let Some(value) = serialization::property(frame, *h, folded, span)? {
+                    return Ok(Some(value));
+                }
+            }
+            Object::Enumerator(e) => {
+                if let Some(v) = cursors::property(frame, &e.clone(), folded) {
+                    return Ok(Some(v));
+                }
+            }
+            Object::List(_)
+            | Object::View(DictionaryView {
+                kind: ViewKind::Entries,
+                ..
+            }) => match folded {
+                Property::Capacity => {
+                    return size(
+                        frame
+                            .list_root(*h)
+                            .and_then(|root| frame.list_capacity(root))
+                            .map_err(|_| unsupported())?,
+                        span,
+                    )
+                    .map(Some);
+                }
+                Property::Count => {
+                    return match frame.list_count(*h) {
+                        Ok(n) => size(n, span).map(Some),
+                        Err(_) => Ok(Some(Value::Null)),
+                    };
+                }
+                Property::IsReadOnly | Property::IsFixedSize | Property::IsSynchronized => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                Property::SyncRoot => {
+                    return Ok(Some(Value::Object(
+                        frame.list_root(*h).map_err(|_| unsupported())?,
+                    )));
+                }
+                _ => {}
+            },
+            Object::Reference(_) => {}
+            Object::StringCollection(items) => match folded {
+                Property::SyncRoot => return Ok(Some(receiver.clone())),
+                Property::Count => return size(items.len(), span).map(Some),
+                Property::IsFixedSize | Property::IsReadOnly | Property::IsSynchronized => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                _ => {}
+            },
+            Object::Array(a) if let Some(kind) = a.sequence() => {
+                if kind == pwsh_runtime::MetadataSequence::CustomAttributes {
+                    match folded {
+                        Property::Count => return size(a.len(), span).map(Some),
+                        Property::IsReadOnly => return Ok(Some(Value::Boolean(true))),
+                        _ => {}
+                    }
+                }
+            }
+            Object::Array(a) => match folded {
+                Property::Length | Property::Count => return size(a.len(), span).map(Some),
+                Property::LongLength => return Ok(Some(Value::Int64(a.len() as i64))),
+                Property::Rank => return size(a.dimensions().len(), span).map(Some),
+                Property::IsFixedSize => return Ok(Some(Value::Boolean(true))),
+                Property::IsReadOnly | Property::IsSynchronized => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                Property::SyncRoot => return Ok(Some(receiver.clone())),
+                _ => {}
+            },
+            Object::Entry(entry) => match folded {
+                Property::Key => return Ok(Some(entry.0.clone())),
+                Property::Value => return Ok(Some(entry.1.clone())),
+                _ => {}
+            },
+            Object::View(v) => match folded {
+                Property::SyncRoot if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
+                {
+                    return Ok(Some(Value::Object(
+                        frame
+                            .view(v.dictionary, ViewKind::Entries)
+                            .map_err(|_| unsupported())?,
+                    )));
+                }
+                Property::IsFixedSize | Property::IsReadOnly if v.kind == ViewKind::Entries => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                Property::IsFixedSize | Property::IsReadOnly if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
+                {
+                    return Ok(Some(Value::Boolean(true)));
+                }
+                Property::Count | Property::IsSynchronized | Property::SyncRoot => {
+                    return dictionary_property(frame, v.dictionary, folded, span);
+                }
+                _ => {}
+            },
+            Object::Member(m) => {
+                let parameterized = m.operation.kind() == MemberKind::ParameterizedProperty;
+                match folded {
+                    Property::Name => return Ok(Some(string(m.operation.name()))),
+                    Property::Value => return Ok(Some(receiver.clone())),
+                    Property::MemberType => return Ok(Some(Value::from(m.operation.kind()))),
+                    Property::IsInstance => return Ok(Some(Value::Boolean(true))),
+                    Property::IsGettable if parameterized => return Ok(Some(Value::Boolean(true))),
+                    Property::IsSettable if parameterized => {
+                        return Ok(Some(Value::Boolean(m.operation == Operation::Item)));
+                    }
+                    Property::TypeNameOfValue => {
+                        return Ok(Some(string(match m.operation {
+                            Operation::Chars => "System.Char",
+                            Operation::Item => "System.Object",
+                            _ => "System.Management.Automation.PSMethod",
+                        })));
+                    }
+                    Property::OverloadDefinitions => {
+                        let definitions = signatures(frame, m, span)?;
+                        return Ok(Some(Value::Object(frame.string_collection(definitions))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(match (receiver, folded) {
+        (Value::Null | Value::AutomationNull, Property::Length | Property::Count) => {
+            Some(Value::Int32(0))
+        }
+        (Value::Utf16(text), Property::Length) => Some(size(text.len(), span)?),
+        (Value::Decimal(d), Property::Scale) => Some(Value::Byte(d.scale())),
+        (Value::String(text), Property::Length) => Some(size(text.encode_utf16().count(), span)?),
+        (Value::Object(h), _)
+            if matches!(
+                frame.inspect(*h),
+                Ok(Object::List(_)
+                    | Object::View(_)
+                    | Object::Array(_)
+                    | Object::StringCollection(_))
+            ) =>
+        {
+            None
+        }
+        (_, Property::Count | Property::Length) => Some(Value::Int32(1)),
+        _ => None,
+    })
+}
+
+pub(super) fn read(
+    frame: &mut Frame<'_>,
+    receiver: Value,
+    key: &str,
+    span: Span,
+) -> Result<Value, Error> {
+    let folded = identifier(key);
+    if matches!(
+        folded.as_str(),
+        "PSOBJECT" | "PSBASE" | "PSADAPTED" | "PSEXTENDED" | "PSTYPENAMES"
+    ) {
+        return Err(Error::Unsupported(span));
+    }
+    if let Some(found) = property(frame, &receiver, key, &folded, span)? {
+        return Ok(found);
+    }
+    // Enumerate missing members on collections. Track the active path so
+    // repeated aliases contribute independently and cycles cannot recurse.
+    let mut work = vec![(receiver, false)];
+    let mut path = Vec::new();
+    let mut results = Vec::new();
+    while let Some((value, leaving)) = work.pop() {
+        if leaving {
+            path.pop();
+            continue;
+        }
+        if !path.is_empty()
+            && let Some(found) = property(frame, &value, key, &folded, span)?
+        {
+            results.extend(crate::expressions::enumerable(frame, found, span)?);
+            continue;
+        }
+        let Value::Object(h) = value else { continue };
+        if path.contains(&h) {
+            return Err(Error::Unsupported(span));
+        }
+        let items = match frame.inspect(h) {
+            Ok(Object::Array(a)) => a.to_vec(),
+            Ok(Object::StringCollection(items)) => items.iter().cloned().map(Value::from).collect(),
+            Ok(Object::View(_) | Object::List(_)) => {
+                crate::expressions::enumerable(frame, value.clone(), span)?
+            }
+            _ => continue,
+        };
+        path.push(h);
+        work.push((value, true));
+        work.extend(items.into_iter().rev().map(|v| (v, false)));
+    }
+    Ok(match results.len() {
+        0 => Value::Null,
+        1 => results.pop().unwrap(),
+        _ => Value::Object(frame.array(results).map_err(|_| Error::Unsupported(span))?),
+    })
+}
+
+// Diagnostics must be valid Rust strings. Only replace unpaired UTF-16
+// units when rendering the message, never in the stored or compared key.
+pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> String {
+    match key {
+        Value::Utf16(units) => return String::from_utf16_lossy(units),
+        Value::Type(name) => return display_type(name),
+        _ => {}
+    }
+    crate::data::scalar_string(key)
+        .or_else(|| type_name(frame, key, span).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
+    Ok(match value {
+        Value::Object(h) => match frame.inspect(*h).map_err(|_| Error::Unsupported(span))? {
+            Object::StringCollection(_) => format!(
+                "System.Collections.ObjectModel.Collection`1[[System.String{}]]",
+                catalog::CORE
+            ),
+            Object::Array(a) if let Some(kind)=a.sequence()=>reflection::sequence_type(kind),
+            Object::Array(a) => format!(
+                "System.{}[{}]",
+                a.element_type(),
+                ",".repeat(a.dimensions().len() - 1)
+            ),
+            Object::Dictionary(d) => match d.order() {
+                Order::Ordered => "System.Collections.Specialized.OrderedDictionary".to_owned(),
+                Order::Unordered => "System.Collections.Hashtable".to_owned(),
+            },
+            Object::List(l) if l.is_range() => "System.Collections.ArrayList+Range".into(),
+            Object::List(_) => "System.Collections.ArrayList".into(),
+            Object::Reference(r) => r
+                .type_name
+                .as_deref()
+                .unwrap_or("System.Management.Automation.PSReference")
+                .into(),
+            Object::Managed(m)=>m.type_name(),
+            Object::FormatterConverter=>"System.Runtime.Serialization.FormatterConverter".into(),
+            Object::FieldCursor(_) => "System.Runtime.Serialization.SerializationInfoEnumerator".into(),
+            Object::Field(_) => "System.Runtime.Serialization.SerializationEntry".into(),
+            Object::Context(_) => "System.Runtime.Serialization.StreamingContext".into(),
+            Object::SerializationInfo(_) => "System.Runtime.Serialization.SerializationInfo".into(),
+            Object::Enumerator(e) => cursors::type_name(e.kind),
+            Object::Entry(_) => "System.Collections.DictionaryEntry".into(),
+            Object::View(v) if v.kind == ViewKind::Entries => "System.Collections.ArrayList".into(),
+            Object::View(v) if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) => {
+                "System.Collections.Specialized.OrderedDictionary+OrderedDictionaryKeyValueCollection"
+                    .to_owned()
+            }
+            Object::View(v) => match v.kind {
+                ViewKind::Entries => unreachable!(),
+                ViewKind::Keys => "System.Collections.Hashtable+KeyCollection".to_owned(),
+                ViewKind::Values => "System.Collections.Hashtable+ValueCollection".to_owned(),
+            },
+            Object::Member(m) => match m.operation.kind() {
+                MemberKind::Method => method_type(frame, m, span)?,
+                MemberKind::ParameterizedProperty => {
+                    "System.Management.Automation.PSParameterizedProperty".to_owned()
+                }
+            },
+        },
+        Value::NullString=>"System.Management.Automation.Language.NullString".into(),
+        Value::DateTime(_) => "System.DateTime".into(),
+        Value::DateOnly(_) => "System.DateOnly".into(),
+        Value::TimeOnly(_) => "System.TimeOnly".into(),
+        Value::TimeSpan(_) => "System.TimeSpan".into(),
+        Value::CultureComponent(c) => format!("System.Globalization.{}",c.type_name),
+        Value::Rune(_) => "System.Text.Rune".into(),
+        Value::Culture(_) => "System.Globalization.CultureInfo".into(),
+        Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
+        Value::Comparer(name) => types::comparer_type(name).into(),
+        Value::Enum(v) => v.type_name().to_owned(),
+        Value::Type(_) => "System.RuntimeType".to_owned(),
+        Value::Metadata(info) => info.type_name.to_string(),
+        _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
+    })
+}
+
+fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String, Error> {
+    // Rectangular arrays synthesize one argument per dimension.
+    if let Value::Object(h) = m.receiver
+        && let Ok(Object::Array(a)) = frame.inspect(h)
+        && matches!(
+            m.operation,
+            Operation::Get | Operation::Set | Operation::Address
+        )
+    {
+        let mut args = vec!["[System.Int32@C]".to_owned(); a.dimensions().len()];
+        let element = format!("[System.{}@C]", a.element_type());
+        if m.operation == Operation::Address {
+            args.push(format!(
+                "[System.Management.Automation.PSReference`1[{element}]@P]"
+            ))
+        } else {
+            args.push(element);
+        }
+        if m.operation == Operation::Set {
+            args.push("[System.Management.Automation.VOID@P]".into())
+        }
+        if args.len() > 17 {
+            return Ok(expand_type(
+                "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSNonBindableType@P]]@C]]@P]]",
+            ));
+        }
+        let full = format!(
+            "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{}[{}]@C]]@P]]",
+            args.len(),
+            args.join(",")
+        );
+        return Ok(expand_type(&full));
+    }
+    let Member {
+        full_type: full, ..
+    } = bound_method(frame, m).ok_or(Error::Unsupported(span))?;
+    Ok(expand_type(full))
+}
+
+fn expand_type(encoded: &str) -> String {
+    encoded
+        .replace("@C", catalog::CORE)
+        .replace("@P", catalog::AUTOMATION)
+}
+
+fn display_type(full: &str) -> String {
+    let full = full.strip_prefix("unmanaged ").unwrap_or(full);
+    reflection::generic_display(full).unwrap_or_else(|| full.to_owned())
+}
+
+#[cfg(test)]
+mod coverage;
+
+pub(super) fn reference_type(
+    frame: &Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<std::rc::Rc<str>, Error> {
+    let ty = if matches!(value, Value::Null | Value::AutomationNull) {
+        "System.Management.Automation.LanguagePrimitives+Null".to_owned()
+    } else {
+        type_name(frame, value, span)?
+    };
+    let assembly = if ty.starts_with("System.Management.Automation.") {
+        catalog::AUTOMATION
+    } else if ty.starts_with("System.Collections.Specialized.") {
+        catalog::SPECIALIZED
+    } else {
+        catalog::CORE
+    };
+    Ok(format!("System.Management.Automation.PSReference`1[[{ty}{assembly}]]").into())
+}
+
+// GetInt32 and ToInt32 share a target, while ToType and Parse supply
+// a dynamic target. Keep the conversion code until the data conversion API.
+trait ConversionOperation: Sized {
+    fn conversion_target(self) -> Option<pwsh_runtime::enums::TypeCode>;
+    fn conversion_to(ty: &str) -> Option<Self>;
+}
+
+macro_rules! conversions {
+    ($($type:ident => $get:ident, $to:ident;)+) => {
+        impl ConversionOperation for Operation {
+            fn conversion_target(self)->Option<pwsh_runtime::enums::TypeCode>{
+                match self {
+                    $(Self::$get | Self::$to => Some(pwsh_runtime::enums::TypeCode::$type),)+
+                    _=>None,
+                }
+            }
+            fn conversion_to(ty:&str)->Option<Self>{
+                match ty {
+                    $(stringify!($type) => Some(Self::$to),)+
+                    _=>None,
+                }
+            }
+        }
+    };
+}
+conversions! {
+    Boolean => GetBoolean, ToBoolean;
+    Byte => GetByte, ToByte;
+    Char => GetChar, ToChar;
+    DateTime => GetDateTime, ToDateTime;
+    Decimal => GetDecimal, ToDecimal;
+    Double => GetDouble, ToDouble;
+    Int16 => GetInt16, ToInt16;
+    Int32 => GetInt32, ToInt32;
+    Int64 => GetInt64, ToInt64;
+    SByte => GetSByte, ToSByte;
+    Single => GetSingle, ToSingle;
+    String => GetString, ToString;
+    UInt16 => GetUInt16, ToUInt16;
+    UInt32 => GetUInt32, ToUInt32;
+    UInt64 => GetUInt64, ToUInt64;
+}
+
+pub(crate) fn managed_error(span: Span, err: pwsh_runtime::ManagedError) -> Error {
+    use pwsh_runtime::ManagedError;
+    let id = match &err {
+        ManagedError::Conversion(_) => "MethodArgumentConversionInvalidCastArgument",
+        ManagedError::NoOverload(_) => "MethodCountCouldNotFindBest",
+        ManagedError::Ambiguous(_) => "MethodCountCouldNotFindBest",
+        ManagedError::UnknownType(_) => "TypeNotFound",
+        _ => "MethodInvocationException",
+    };
+    Error::Invocation {
+        span,
+        id,
+        message: err.to_string(),
+    }
+}
+
+pub(super) fn managed_call(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    name: &str,
+    types: &[&str],
+    args: &[Value],
+    span: Span,
+    syntax: Option<(&pwsh_ast::Ast, &[pwsh_ast::NodeId])>,
+) -> Result<pwsh_runtime::Output, Error> {
+    use pwsh_ast::Node;
+    let mut casts = smallvec::SmallVec::<[Option<&str>; 6]>::new();
+    if let Some((ast, ids)) = syntax {
+        casts.extend(ids.iter().map(|id| match &ast[*id] {
+            Node::ConvertExpression {
+                type_constraint, ..
+            } if let Node::TypeConstraint { type_name } = &ast[*type_constraint] => {
+                Some(type_name.full_name.as_str())
+            }
+            _ => None,
+        }))
+    }
+    frame
+        .invoke_managed_with(receiver, name, types, args, &casts, &|frame, value, ty| {
+            if value.scalar_type() == Some(ty) || matches!(value, Value::NullString) {
+                return Some(value.clone());
+            }
+            crate::data::convert(frame, ty, value.clone(), span).ok()
+        })
+        .map_err(|e| managed_error(span, e))
+}

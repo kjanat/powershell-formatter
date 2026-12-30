@@ -19,7 +19,33 @@ const ROOT: &str = concat!(
 pub(super) fn pair(case: &str) -> Option<(Value, Value)> {
     let name = case.strip_prefix("fixture-")?;
     let file = Path::new(ROOT).join(format!("{name}.json"));
-    Some(compare_source(&file))
+    let (mut reference, actual) = compare_source(&file);
+    if let Some(changes) = differences().get(name) {
+        // Verify the exact upstream values before applying narrowly scoped
+        // expectations. Never credit a deliberate difference as parity.
+        for change in changes.as_array().unwrap() {
+            let path = change["path"].as_str().unwrap();
+            let field = reference
+                .pointer_mut(path)
+                .expect("existing projection field");
+            assert_eq!(*field, change["upstream"], "{case} {path} changed upstream");
+            assert_ne!(*field, change["native"]);
+            *field = change["native"].clone();
+        }
+        super::coverage::projection::compare(case, &reference, &actual).unwrap();
+        return None;
+    }
+    Some((reference, actual))
+}
+
+fn differences() -> &'static Value {
+    static DATA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_slice(
+            &fs::read(Path::new(ROOT).parent().unwrap().join("differences.json")).unwrap(),
+        )
+        .unwrap()
+    });
+    &DATA
 }
 
 fn compare_source(file: &Path) -> (Value, Value) {
@@ -621,6 +647,10 @@ fn node(tree: &Projection<'_>, id: NodeId) -> Value {
 
 #[test]
 fn expression_fixtures_match_powershell() {
+    for (name, changes) in differences().as_object().unwrap() {
+        assert!(Path::new(ROOT).join(format!("{name}.json")).is_file());
+        assert!(!changes.as_array().unwrap().is_empty());
+    }
     let mut failures = vec![];
     for path in fs::read_dir(ROOT).unwrap() {
         let path = path.unwrap().path();

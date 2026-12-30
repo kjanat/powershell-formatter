@@ -1,0 +1,74 @@
+{
+	"recovery-elevation": [
+		{
+			"path": "/ast/fields/ScriptRequirements/RequiredPSVersion",
+			"upstream": null,
+			"native": "7.0"
+		},
+		{
+			"path": "/errors",
+			"upstream": [
+				{
+					"id": "ParameterCannotHaveArgument",
+					"extent": {
+						"start": 10,
+						"end": 29,
+						"startLine": 1,
+						"startColumn": 11,
+						"endLine": 1,
+						"endColumn": 30
+					},
+					"incompleteInput": false
+				},
+				{
+					"id": "ScriptRequiresInvalidFormat",
+					"extent": {
+						"start": 39,
+						"end": 40,
+						"startLine": 1,
+						"startColumn": 40,
+						"endLine": 1,
+						"endColumn": 41
+					},
+					"incompleteInput": false
+				}
+			],
+			"native": []
+		}
+	],
+	"recovery-substitution-offset": [
+		{
+			"path": "/errors/1/incompleteInput",
+			"upstream": true,
+			"native": false
+		}
+	],
+	"interpolation-recovery": [
+		{
+			"path": "/errors/0/incompleteInput",
+			"upstream": true,
+			"native": false
+		}
+	],
+	"recovery-clean-block": [
+		{
+			"path": "/errors/0/extent",
+			"upstream": {
+				"start": 0,
+				"end": 0,
+				"startLine": 0,
+				"startColumn": 0,
+				"endLine": 0,
+				"endColumn": 0
+			},
+			"native": {
+				"start": 22,
+				"end": 30,
+				"startLine": 1,
+				"startColumn": 23,
+				"endLine": 1,
+				"endColumn": 31
+			}
+		}
+	]
+}

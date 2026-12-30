@@ -180,15 +180,27 @@ impl Parser<'_> {
 
     fn property(&mut self, header: MemberHeader, name: String) -> NodeId {
         self.input.set_mode(Mode::ExprOperator);
-        let initial_value = if self.operator() == Some(Op::Equals) {
-            self.input.advance();
+        let has_equals = self.operator() == Some(Op::Equals);
+        let initial_value = if has_equals {
+            let equals = self.input.advance().unwrap();
             self.newlines();
-            Some(self.expression(true))
+            self.input.set_mode(Mode::ExprOperand);
+            if header.flags.contains(MemberAttributes::LITERAL)
+                && !self.can_start_operand()
+                && self.kind() != Some(K::Comma)
+            {
+                self.missing("ExpectedValueExpression", equals.span.end);
+                None
+            } else {
+                Some(self.expression(true))
+            }
         } else {
             None
         };
         // A semicolon belongs to the property extent. A newline does not.
-        if self.take(K::Semicolon).is_none() && !matches!(self.kind(), Some(K::RCurly | K::Newline))
+        if self.take(K::Semicolon).is_none()
+            && (!has_equals || initial_value.is_some())
+            && !matches!(self.kind(), Some(K::RCurly | K::Newline))
         {
             self.missing("MissingPropertyTerminator", self.input.position());
         }
@@ -237,6 +249,28 @@ impl Parser<'_> {
         } = self.tree.node(body)
         {
             self.semantic_error("ParamBlockNotAllowedInMethod", self.span(*param));
+        }
+        if let Node::ScriptBlock {
+            dynamic_param_block,
+            begin_block,
+            process_block,
+            end_block,
+            clean_block,
+            ..
+        } = self.tree.node(body)
+            && let Some(id) = [
+                *dynamic_param_block,
+                *begin_block,
+                *process_block,
+                *end_block,
+                *clean_block,
+            ]
+            .into_iter()
+            .flatten()
+            .next()
+            && matches!(self.tree.node(id), Node::NamedBlock { unnamed: false, .. })
+        {
+            self.semantic_error("NamedBlockNotAllowedInMethod", self.span(id));
         }
         if let Some(ty) = header.ty {
             if is_constructor {

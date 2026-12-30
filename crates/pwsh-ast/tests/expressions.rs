@@ -108,3 +108,20 @@ fn missing_operand_in_parentheses_preserves_the_next_statement() {
     assert_eq!(ast.text(statements[1]), "$y = 3");
     assert_eq!(ast[statements[1]].kind(), NodeKind::AssignmentStatement);
 }
+
+#[test]
+fn only_an_unqualified_ordered_cast_requires_a_hashtable() {
+    for source in [
+        "[ordered,Example]1",
+        "[ordered[]]1",
+        "[ordered[T]]1",
+        "[Ordered]@{}",
+    ] {
+        valid(source);
+    }
+    let source = "[ordered]1";
+    let errors = parse(source).errors;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].id, "OrderedAttributeOnlyOnHashLiteralNode");
+    assert_eq!(errors[0].span.text(source), source);
+}

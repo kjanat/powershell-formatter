@@ -82,6 +82,29 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, min: u8, allow_comma: bool, after: Option<usize>) -> NodeId {
+        let mut left = self.binary_operand(allow_comma, after);
+        while let Some(power) = self.operator().and_then(precedence).filter(|&p| p >= min) {
+            let token = self.input.advance().unwrap();
+            self.newlines();
+            let right = self.binary(power + 1, allow_comma, Some(token.span.end));
+            left = self.binary_node(left, token, right);
+        }
+        left
+    }
+
+    fn binary_node(&mut self, left: NodeId, token: Token, right: NodeId) -> NodeId {
+        self.add(
+            self.span(left).join(&self.span(right)),
+            Node::BinaryExpression {
+                left,
+                right,
+                operator: self.syntax(token),
+                error_position: token.span,
+            },
+        )
+    }
+
+    fn binary_operand(&mut self, allow_comma: bool, after: Option<usize>) -> NodeId {
         self.input.set_mode(Mode::ExprOperand);
         // Preserve the next operator or statement. Even across newlines
         // the insertion belongs immediately after the preceding operator.
@@ -101,78 +124,21 @@ impl Parser<'_> {
             }
             left = self.add(self.range(&elements), Node::ArrayLiteral { elements });
         }
-        while let Some(power) = self.operator().and_then(precedence).filter(|&p| p >= min) {
-            let token = self.input.advance().unwrap();
-            self.newlines();
-            let right = self.binary(power + 1, allow_comma, Some(token.span.end));
-            left = self.add(
-                self.span(left).join(&self.span(right)),
-                Node::BinaryExpression {
-                    left,
-                    right,
-                    operator: self.syntax(token),
-                    error_position: token.span,
-                },
-            );
-        }
         left
     }
 
     pub(super) fn unary(&mut self) -> NodeId {
         let mut prefixes = Vec::new();
-        let mut child = loop {
+        let child = loop {
             self.input.set_mode(Mode::ExprOperand);
             let Some(token) = self.input.peek() else {
                 break self.hole("ExpectedValueExpression", self.input.position());
             };
             if token.kind == K::LBracket {
-                // Attribute arguments distinguish [A()] from a cast or type.
-                self.input.checkpoint();
-                self.input.advance();
-                self.newlines();
-                let attribute = self.type_name(true).is_some() && self.kind() == Some(K::LParen);
-                self.input.rewind();
-                if attribute {
-                    let id = self.nested(|p| p.attribute().expect("looked ahead at attribute"));
-                    let span = self.span(id);
-                    if !self.can_start_operand() {
-                        self.errors.push(super::ParseError {
-                            phase: super::DiagnosticPhase::Syntax,
-                            id: "UnexpectedAttribute",
-                            span,
-                            incomplete_input: span.end == self.input.end_offset(),
-                            synthetic_eof: false,
-                        });
-                        break self.add(
-                            span,
-                            Node::ErrorExpression {
-                                nested_ast: Some(vec![id]),
-                            },
-                        );
-                    }
-                    prefixes.push(Prefix::Attribute(id));
-                    continue;
+                if let Some(id) = self.bracket_operand(&mut prefixes) {
+                    break id;
                 }
-                let (span, type_name) = self.bracket_type();
-                // An adjacent dot belongs to the type, even in [int].2.
-                // With whitespace, [int] .2 converts a decimal instead.
-                self.input.set_mode(Mode::ExprOperator);
-                let member =
-                    self.operator() == Some(Op::Dot) && self.input.leading_trivia().is_empty();
-                let plus = self.operator() == Some(Op::Plus);
-                if !plus && !member {
-                    self.input.set_mode(Mode::ExprOperand);
-                }
-                if member || !self.can_start_operand() {
-                    let id = self.add(span, Node::TypeExpression { type_name });
-                    break self.postfix(id);
-                }
-                prefixes.push(Prefix::Cast(
-                    self.add(span, Node::TypeConstraint { type_name }),
-                ));
-                if plus {
-                    prefixes.push(Prefix::Operator(self.input.advance().unwrap()));
-                }
+                continue;
             } else if token.kind == K::Comma {
                 self.input.advance();
                 prefixes.push(Prefix::Comma(token.span));
@@ -185,6 +151,66 @@ impl Parser<'_> {
             }
             self.newlines();
         };
+        self.apply_prefixes(prefixes, child)
+    }
+
+    // A type can complete the operand or prefix a following expression.
+    fn bracket_operand(&mut self, prefixes: &mut Vec<Prefix>) -> Option<NodeId> {
+        // Attribute arguments distinguish [A()] from a cast or type.
+        self.input.checkpoint();
+        self.input.advance();
+        self.newlines();
+        let errors = self.errors.len();
+        let attribute = self.type_name(true).is_some() && self.kind() == Some(K::LParen);
+        self.errors.truncate(errors);
+        self.input.rewind();
+        if attribute {
+            let id = self.nested(|p| p.attribute().expect("looked ahead at attribute"));
+            let span = self.span(id);
+            if !self.can_start_operand() {
+                self.errors.push(super::ParseError {
+                    phase: super::DiagnosticPhase::Syntax,
+                    id: "UnexpectedAttribute",
+                    span,
+                    incomplete_input: span.end == self.input.end_offset(),
+                    synthetic_eof: false,
+                });
+                return Some(self.add(
+                    span,
+                    Node::ErrorExpression {
+                        nested_ast: Some(vec![id]),
+                    },
+                ));
+            }
+            prefixes.push(Prefix::Attribute(id));
+            return None;
+        }
+        let (span, type_name) = self.bracket_type();
+        // An adjacent dot belongs to the type, even in [int].2.
+        // With whitespace, [int] .2 converts a decimal instead.
+        self.input.set_mode(Mode::ExprOperator);
+        let member = self.operator() == Some(Op::Dot) && self.input.leading_trivia().is_empty();
+        let plus = self.operator() == Some(Op::Plus);
+        if !plus && !member {
+            self.input.set_mode(Mode::ExprOperand);
+        }
+        if member || !self.can_start_operand() {
+            let id = self.add(span, Node::TypeExpression { type_name });
+            return Some(self.postfix(id));
+        }
+        prefixes.push(Prefix::Cast(
+            self.add(span, Node::TypeConstraint { type_name }),
+        ));
+        if plus {
+            prefixes.push(Prefix::Operator(self.input.advance().unwrap()));
+        }
+        self.newlines();
+        None
+    }
+
+    // Keep temporary nodes out of the stack frame retained while parsing
+    // nested operands, particularly strings containing subexpressions.
+    fn apply_prefixes(&mut self, prefixes: Vec<Prefix>, mut child: NodeId) -> NodeId {
         for p in prefixes.into_iter().rev() {
             let (span, node) = match p {
                 Prefix::Attribute(attribute) => (
@@ -217,7 +243,17 @@ impl Parser<'_> {
                     )
                 }
             };
-            child = self.add(span.join(&self.span(child)), node);
+            let extent = span.join(&self.span(child));
+            if let Node::ConvertExpression {
+                type_constraint, ..
+            } = &node
+                && let Node::TypeConstraint { type_name } = self.tree.node(*type_constraint)
+                && type_name.full_name.eq_ignore_ascii_case("ordered")
+                && !matches!(self.tree.node(child), Node::Hashtable { .. })
+            {
+                self.semantic_error("OrderedAttributeOnlyOnHashLiteralNode", extent);
+            }
+            child = self.add(extent, node);
         }
         self.input.set_mode(Mode::ExprOperator);
         child
@@ -314,31 +350,14 @@ impl Parser<'_> {
                                 },
                             )
                         } else {
-                            p.statement(false)
+                            p.pipeline()
                         };
                     p.newlines_before(K::RParen);
                     let end = p.close(K::RParen, "MissingEndParenthesisInExpression");
                     p.add(t.span.join(&end), Node::ParenExpression { pipeline })
                 });
             }
-            K::DollarParen | K::AtParen => {
-                return self.nested(|p| {
-                    let (extent, traps, statements) = p.statements(Some(K::RParen));
-                    let sub_expression = p.add(extent, Node::StatementBlock { statements, traps });
-                    let end = if let Some(close) = p.take(K::RParen) {
-                        close.span
-                    } else {
-                        p.expected_token("MissingEndParenthesisInSubexpression");
-                        Span::new(t.span.start, t.span.end.max(extent.end))
-                    };
-                    let node = if t.kind == K::AtParen {
-                        Node::ArrayExpression { sub_expression }
-                    } else {
-                        Node::SubExpression { sub_expression }
-                    };
-                    p.add(t.span.join(&end), node)
-                });
-            }
+            K::DollarParen | K::AtParen => return self.subexpression(t),
             K::AtCurly => return self.nested(|p| p.hashtable(t.span)),
             K::LCurly => {
                 return self.nested(|p| {
@@ -355,6 +374,25 @@ impl Parser<'_> {
             }
         };
         self.add(t.span, node)
+    }
+
+    pub(super) fn subexpression(&mut self, t: Token) -> NodeId {
+        self.nested(|p| {
+            let (extent, traps, statements) = p.statements(Some(K::RParen));
+            let sub_expression = p.add(extent, Node::StatementBlock { statements, traps });
+            let end = if let Some(close) = p.take(K::RParen) {
+                close.span
+            } else {
+                p.expected_token("MissingEndParenthesisInSubexpression");
+                Span::new(t.span.start, t.span.end.max(extent.end))
+            };
+            let node = if t.kind == K::AtParen {
+                Node::ArrayExpression { sub_expression }
+            } else {
+                Node::SubExpression { sub_expression }
+            };
+            p.add(t.span.join(&end), node)
+        })
     }
 
     pub(super) fn bareword(&mut self, t: Token) -> NodeId {

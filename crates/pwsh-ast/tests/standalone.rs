@@ -221,3 +221,39 @@ fn suffixes_cannot_compound_the_depth_budget() {
         .unwrap();
     assert_eq!(tree.text(cmd), "Get-Item");
 }
+
+#[test]
+fn repeated_type_arguments_recover_the_preceding_type() {
+    for (name, extra) in [
+        ("A[B,C]", "D"),
+        ("A[]", "D"),
+        ("A[B][]", "D"),
+        ("A[B]", "D[E]"),
+        ("A[B]", "D[]"),
+        ("A[B]", "D[E,F[]]"),
+    ] {
+        let source = format!("[{name}[{extra}]]; Get-Item");
+        let result = parse(&source);
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].id, "UnexpectedToken");
+        assert_eq!(result.errors[0].span.text(&source), "D");
+        let tree = result.ast;
+        let id = tree
+            .find(tree.root(), Nested::Enter, |node| {
+                matches!(node, pwsh_ast::Node::TypeExpression { .. })
+            })
+            .unwrap();
+        let pwsh_ast::Node::TypeExpression { type_name } = &tree[id] else {
+            unreachable!()
+        };
+        assert_eq!(type_name.name, name);
+        assert_eq!(type_name.extent.text(&source), name);
+        assert_eq!(tree.text(id), format!("[{name}[{extra}]]"));
+        let cmd = tree
+            .find(tree.root(), Nested::Enter, |node| {
+                matches!(node, pwsh_ast::Node::Command { .. })
+            })
+            .unwrap();
+        assert_eq!(tree.text(cmd), "Get-Item");
+    }
+}

@@ -82,7 +82,7 @@ for the upstream oddities discovered along the way, and
 divergences (all safety- or idempotence-motivated).
 
 More: [architecture](docs/architecture.md) ·
-[configuration](docs/configuration.md) · [oracles](docs/oracles.md) ·
+[configuration](docs/configuration.md) · [oracles](docs/oracles.md) · [PowerShell quirks](docs/powershell-quirks.md) ·
 [releasing](docs/releasing.md)
 
 ## Performance
@@ -135,8 +135,9 @@ versions recorded next to the fixtures); normal `cargo nextest run` does not.
 
 Formatting is syntax transformation, not evaluation: no code execution, no
 network, no module imports, no filesystem access beyond the files the CLI is
-told to read. `#![forbid(unsafe_code)]` across the workspace. Command
-casing data is injected as JSON — never obtained from a live shell. See
+told to read. The formatter and its Rust crates forbid unsafe code. The
+separate execution engine uses host globalization APIs through a [private binding](docs/architecture.md#safety).
+Command casing data is injected as JSON — never obtained from a live shell. See
 [SECURITY.md](SECURITY.md).
 
 ## License

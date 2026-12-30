@@ -46,12 +46,68 @@
 			"source": "Write-Progress -Activity Copy -Status Working -PercentComplete 50",
 			"input": []
 		},
+		"progress-order": {
+			"source": "Write-Progress -Id 4 -Activity Copy -Status Working -PercentComplete 50 -CurrentOperation files -SecondsRemaining 3; 1; Write-Progress -Id 5 -ParentId 4 -Activity Child -Status Working -PercentComplete 75; Write-Warning hello; Write-Progress -Id 5 -ParentId 4 -Activity Child -Completed; 2; Write-Progress -Id 4 -Activity Copy -Completed",
+			"input": []
+		},
 		"throw": {
 			"source": "1; throw 'stop'; 2",
 			"input": []
 		},
 		"exit": {
 			"source": "1; exit 7; 2",
+			"input": []
+		},
+		"object-alias": {
+			"source": "$a = @{}\n$b = $a\n$b.answer = 42\n$a.answer\n$a.self = $a\n$a = $b = $null",
+			"input": []
+		},
+		"parameter-mutation": {
+			"source": "function Set-Answer($item, $number) { $item.answer = $number }\n$a = @{}\nSet-Answer $a 73\n$a.Answer",
+			"input": []
+		},
+		"warning": {
+			"source": "Write-Warning 'same'",
+			"input": []
+		},
+		"verbose": {
+			"source": "Write-Verbose 'detail' -Verbose",
+			"input": []
+		},
+		"debug": {
+			"source": "Write-Debug 'trace' -Debug",
+			"input": []
+		},
+		"information": {
+			"source": "Write-Information 'notice' -InformationAction Continue",
+			"input": []
+		},
+		"error": {
+			"source": "Write-Error 'recoverable' -ErrorId FixtureError -ErrorAction Continue",
+			"input": []
+		},
+		"dictionary-members": {
+			"source": "$a=@{}; $a.Count; $a.item=1; $a.cOuNt; $a.Count=9; $a.count; $a.IsReadOnly; $a.IsFixedSize; $a.IsSynchronized",
+			"input": []
+		},
+		"unicode-names": {
+			"source": "$ä = 42; $Ä; function Ä($Ö) { $ö }; ä 73",
+			"input": []
+		},
+		"readonly-parameter": {
+			"source": "function F($true) { $true }; F $false; 7",
+			"input": []
+		},
+		"chained-rebinding": {
+			"source": "$a = @{}; $b = $a; $a.link = $a = @{}; $a.answer = 42; $b.link.answer; $a.Count; $b.Count",
+			"input": []
+		},
+		"dictionary-case": {
+			"source": "$a = @{}; $a.I = 1; $a.ı = 2; $a.S = 3; $a.ſ = 4; $a.Count; $a.I; $a.ı; $a.S; $a.ſ",
+			"input": []
+		},
+		"assignment-errors": {
+			"source": "$TrUe = 1; 42; $a = 3; $a.test = 7; $a.test; $a.Count; $null.x = 2; $null.Count; 9",
 			"input": []
 		}
 	}

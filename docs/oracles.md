@@ -5,12 +5,82 @@ this repository ships. Both are **development/CI oracles**: pinned versions
 generate deterministic fixtures that ordinary `cargo nextest run` consumes without
 PowerShell installed.
 
+## Upgrading PowerShell
+
+[mise.toml](../mise.toml) reads the [PowerShell version](../tests/powershell-oracle/fixtures/VERSION)
+tracked by Renovate. Change that one pin for a PowerShell upgrade. The official
+Linux x64 release includes its own .NET runtime. Each generator checks the
+loaded runtime against the version in that release's `pwsh.runtimeconfig.json`.
+A .NET patch shipped with PowerShell therefore follows the shell upgrade.
+
+Use Linux x64 with Python 3.11+, curl, dpkg-deb, Node.js and Rust.
+Review the AST inventory as described below and the [execution manifest
+and runner](../tests/execution/README.md) first. The last command
+**executes the reviewed examples**.
+
+```sh
+mise install powershell node
+cargo fetch --locked
+mise exec -- make refresh-powershell
+```
+
+Review the diff and run `make rust-test`. The refresh rebuilds runtime tables,
+managed test images, parser fixtures (including Linux recovery), tokens, the parser-only
+corpus oracle and the separate execution recording. A changed API or behavior may require a Rust change
+or an explicit compatibility decision. PSScriptAnalyzer has its own pin.
+
+### Reproducing runtime data
+
+Run `mise exec -- make runtime-oracles` to rebuild only the runtime data.
+CI runs the same target and rejects a dirty checkout. Neither runs the
+execution examples. The [launcher](../tests/powershell-oracle/environment.py)
+caches Debian packages by SHA-256, verifies their checksums and package
+versions, then extracts them in a temporary directory. It sets .NET's ICU
+search path and version, the culture, time zone and zone database for the
+generator processes. No system installation is needed. The generators verify
+the loaded ICU libraries before writing anything.
+
+The [provenance manifest](../tests/powershell-oracle/runtime-provenance.json)
+records the observed environment and hashes of generator inputs and outputs.
+The [generator](../tests/powershell-oracle/generate-runtime.ps1) stages casing,
+culture and calendar tables, member signatures, conversion ranks, reflection
+data and managed images before publishing changes. `make check-runtime-oracles`
+checks the manifest and tests rejection of stale inputs, outputs and pins.
+For a byte comparison without writing the checkout, use
+`mise exec -- python3 tests/powershell-oracle/environment.py pwsh -NoProfile -File tests/powershell-oracle/generate-runtime.ps1 -Reproduce`.
+
+To change ICU or tzdata, update its package version, Debian Snapshot URL and
+SHA-256 together in `mise.toml`. Review that diff separately from the shell
+upgrade when possible. An unavailable ICU build fails generation.
+
+### Host behavior
+
+`make check-icu` runs the same [fixed probes](../tests/powershell-oracle/icu-probes.ps1)
+in separate processes with each ICU build in `mise.toml`. It first compares
+PowerShell output to the [baseline](../tests/powershell-oracle/icu-baseline.json)
+and [comparison](../tests/powershell-oracle/icu-comparison.json) recordings.
+The Rust tests check the loaded ICU version and execute the recorded
+expressions. They exercise the literal and constructor comparers, keys
+inserted before index promotion, updates, deletion and Canadian English
+short dates. Run `make refresh-icu` to update just these recordings.
+The full PowerShell refresh includes both. The comparison profile cannot
+publish the baseline runtime tables or execution recording.
+
+The [host probes](../tests/powershell-oracle/check-host.ps1) run separately on
+Linux, macOS and Windows with the system's globalization and zone data.
+PowerShell and Rust run the same [fixed script](../tests/powershell-oracle/host-cases.ps1)
+and compare their output records directly. This covers both culture names,
+the historical Brussels offset, summer and winter offsets, short dates,
+key replacement, indexed removal and Turkish comparison. Both engines
+also check the upper calendar bound. Windows repeats the comparison in a
+fresh process using NLS. Host results never rewrite the baseline. See [examples of version-dependent behavior](powershell-quirks.md#host-variation-in-name-matching).
+
 ## Execution oracle
 
 The [execution runner](../tests/execution/README.md) **executes** only the
 reviewed programs in its own manifest. It records typed output, stream order
 and termination for the CLR-free engine. Run it manually after reviewing the
-code. Ordinary Rust tests read the checked-in recording.
+code. Ordinary Rust tests compare native results with the checked-in recording.
 
 ## tests/powershell-oracle — the tokenizer oracle
 

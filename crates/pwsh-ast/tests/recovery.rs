@@ -104,3 +104,47 @@ fn recovery_preserves_the_next_statement() {
         assert_eq!(tree.text(id), "$ok = 42");
     }
 }
+
+#[test]
+fn switch_reports_unclosed_blocks_independently_of_duplicate_defaults() {
+    let source = "switch (1) { default {} default {}";
+    let errors = parse(source).errors;
+    assert_eq!(
+        errors
+            .iter()
+            .map(|e| (e.id, e.span, e.incomplete_input))
+            .collect::<Vec<_>>(),
+        [
+            ("MultipleSwitchDefaultClauses", Span::new(24, 31), false),
+            ("MissingEndCurlyBrace", Span::new(11, 12), true),
+        ]
+    );
+
+    for (source, ids) in [
+        (
+            "switch (1) { default {} default {",
+            &[
+                "MissingEndCurlyBrace",
+                "MultipleSwitchDefaultClauses",
+                "MissingEndCurlyBrace",
+            ][..],
+        ),
+        (
+            "switch () { default {}",
+            &["PipelineValueRequired", "MissingEndCurlyBrace"],
+        ),
+        (
+            "switch (1) { default {} default",
+            &["MissingSwitchStatementClause"],
+        ),
+        ("switch (1) {", &["MissingSwitchConditionExpression"]),
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(
+            errors.iter().map(|e| e.id).collect::<Vec<_>>(),
+            ids,
+            "{source}"
+        );
+        assert!(errors.last().unwrap().incomplete_input);
+    }
+}

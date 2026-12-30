@@ -200,19 +200,30 @@ fn fit_decimal(digits: &str, scale: i64) -> Option<(u128, usize)> {
     None
 }
 
+/// Parse signed base-ten text with an optional exponent using the decimal
+/// literal rounding rules. The input has no suffix or unit multiplier.
+pub fn parse_decimal(text: &str) -> Option<Constant> {
+    let magnitude = text.strip_prefix(['+', '-']).unwrap_or(text);
+    decimal(magnitude, text.starts_with('-'), 1)
+}
+
 fn decimal(number: &str, negative: bool, multiplier: u64) -> Option<Constant> {
-    let (mantissa, exponent) = match number.split_once('e') {
+    let (mantissa, exponent) = match number.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => {
             // An exponent larger than a source string can only overflow or
             // round to zero. Saturate it without constructing a power of ten.
-            let exp = exponent
-                .parse::<i32>()
-                .or_else(|error| match error.kind() {
-                    std::num::IntErrorKind::PosOverflow => Ok(i32::MAX),
-                    std::num::IntErrorKind::NegOverflow => Ok(i32::MIN),
-                    _ => Err(error),
-                })
-                .ok()?;
+            // Integer parsing can overflow before seeing an invalid suffix.
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let exp = exponent.parse::<i32>().unwrap_or_else(|_| {
+                if exponent.starts_with('-') {
+                    i32::MIN
+                } else {
+                    i32::MAX
+                }
+            });
             (mantissa, exp)
         }
         None => (number, 0),
@@ -243,6 +254,18 @@ fn decimal(number: &str, negative: bool, multiplier: u64) -> Option<Constant> {
 #[cfg(test)]
 mod tests {
     use super::parse;
+    use super::parse_decimal;
+
+    #[test]
+    fn decimal_exponents_must_be_complete_even_when_they_overflow() {
+        for text in ["1e-9999999999x", "0e+9999999999x", "1e-", "1e++3", "1e2.0"] {
+            assert!(parse_decimal(text).is_none(), "{text}");
+        }
+        assert_eq!(
+            parse_decimal("1E-9999999999").unwrap().value,
+            "0.0000000000000000000000000000"
+        );
+    }
 
     #[test]
     fn numeric_values_match_powershell() {

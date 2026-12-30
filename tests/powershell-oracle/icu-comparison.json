@@ -1,0 +1,73 @@
+{
+  "environment": {
+    "powershell": "7.7.1",
+    "dotnet": "11.0.1",
+    "runtime": "linux-x64",
+    "icu": "76.1",
+    "icuPackage": "76.1-4",
+    "icuSha256": "c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc",
+    "culture": "en-US",
+    "timeZone": "Etc/UTC",
+    "tzdata": "2026b",
+    "tzdataPackage": "2026b-0+deb12u1",
+    "tzdataSha256": "0edb49f4dffe0d5608069f7e4ba4d69544d3b9e86fc314dd8b75e9958d8e5e98"
+  },
+  "cases": {
+    "literal": {
+      "source": "$map = @{}\n\t\t$map[[string][char]0x1c89] = 1\n\t\t$map[[string][char]0x1c8a] = 2\n\t\t$map.Count\n\t\t$map[[string][char]0x1c89]\n\t\t$map[[string][char]0x1c8a]",
+      "output": [
+        1,
+        2,
+        2
+      ]
+    },
+    "indexed": {
+      "source": "$a = [string][char]0x1c89\n\t\t$b = [string][char]0x1c8a\n\t\t$map = @{}\n\t\t$map[$a] = 1\n\t\t$map[1] = 1; $map[2] = 2; $map[3] = 3; $map[4] = 4\n\t\t$map[5] = 5; $map[6] = 6; $map[7] = 7; $map[8] = 8\n\t\t$map[$b] = 2\n\t\t$map.Count\n\t\t$map[$a]\n\t\t$map[$b]\n\t\t$map.Remove($b)\n\t\t$map.ContainsKey($a)",
+      "output": [
+        9,
+        2,
+        2,
+        false
+      ]
+    },
+    "ordered": {
+      "source": "$a = [string][char]0x1c89\n\t\t$b = [string][char]0x1c8a\n\t\t$map = [ordered]@{}\n\t\t$map[$a] = 1\n\t\t$map[$b] = 2\n\t\t$map.Count\n\t\t$map[$a]\n\t\t$map[$b]",
+      "output": [
+        1,
+        2,
+        2
+      ]
+    },
+    "constructor": {
+      "source": "$a = [string][char]0x1c89\n\t\t$b = [string][char]0x1c8a\n\t\t$map = [hashtable]::new()\n\t\t$map[$a] = 1\n\t\t$map[$b] = 2\n\t\t$map.Count\n\t\t$map[$a]\n\t\t$map[$b]",
+      "output": [
+        2,
+        1,
+        2
+      ]
+    },
+    "date": {
+      "source": "$culture = [cultureinfo]'en-CA'\n\t\t$culture.DateTimeFormat.ShortDatePattern\n\t\t$culture.DateTimeFormat.DateSeparator\n\t\t$date = [datetime]::new(2026, 3, 4)\n\t\t$date.ToString('d', $culture)\n\t\t$date.ToString('yyyy/MM/dd', $culture)\n\t\t$date.GetDateTimeFormats([char]'d', $culture)",
+      "output": [
+        "yyyy-MM-dd",
+        "-",
+        "2026-03-04",
+        "2026-03-04",
+        "2026-03-04",
+        "Mar 4, 2026"
+      ]
+    },
+    "alternates": {
+      "source": "$date = [datetime]::new(2026, 3, 4)\n\t\t$date.GetDateTimeFormats([char]'d', [cultureinfo]'en-NZ')\n\t\t$date.GetDateTimeFormats([char]'d', [cultureinfo]'en-IN')",
+      "output": [
+        "04/03/2026",
+        "4 Mar 2026",
+        "4/03/2026",
+        "04/03/2026",
+        "4 Mar 2026",
+        "4/3/2026",
+        "04/03/26"
+      ]
+    }
+  }
+}

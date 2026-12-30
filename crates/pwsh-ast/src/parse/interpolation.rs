@@ -200,6 +200,8 @@ impl Parser<'_> {
         if !scan.complete {
             self.incomplete("IncompleteDollarSubexpressionReference", span);
         }
+        // The nested cursor knows whether a missing operand is at EOF.
+        // Remapping a diagnostic into its enclosing string must preserve that.
         if scan.skips.is_empty() {
             let child = self
                 .input
@@ -208,12 +210,18 @@ impl Parser<'_> {
             let outer = std::mem::replace(&mut self.input, child);
             let id = self.parse_substitution(span.end, scan.complete);
             self.input = outer;
-            return id;
+            id
+        } else {
+            self.decoded_substitution(span, &scan)
         }
+    }
+
+    fn decoded_substitution(&mut self, span: Span, scan: &Subexpression) -> NodeId {
         // Escaped and doubled double quotes lose a character before nested
         // scanning. Parse that spelling, then restore every source location.
         let mark = self.tree.checkpoint();
         let mut nested = Parser::new(&scan.decoded);
+        nested.uppercase = self.uppercase;
         nested.depth = self.depth;
         nested.context = self.context;
         nested.in_workflow = self.in_workflow;
@@ -233,7 +241,10 @@ impl Parser<'_> {
 
     fn parse_substitution(&mut self, end: usize, complete: bool) -> NodeId {
         let mark = self.errors.len();
-        let id = self.primary(false);
+        let open = self
+            .take(K::DollarParen)
+            .expect("substitution starts with $(");
+        let id = self.subexpression(open);
         let mut scan = vec![];
         scan_errors(&mut scan, self.input.diagnostics().to_vec(), end);
         self.errors.splice(mark..mark, scan);
@@ -242,9 +253,6 @@ impl Parser<'_> {
                 e.span = Span::new(end, end);
                 e.incomplete_input = true;
                 e.synthetic_eof = true;
-            }
-            if e.id == "ExpectedValueExpression" {
-                e.incomplete_input = true;
             }
         }
         id
