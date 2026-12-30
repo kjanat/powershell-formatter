@@ -10,10 +10,73 @@ pub(super) fn unary(
     value: Value,
     span: Span,
 ) -> Result<Value, Error> {
+    if let Value::Decimal(mut decimal) = value {
+        match op {
+            Unary::Minus => decimal.negative = !decimal.negative,
+            Unary::Plus => {}
+            Unary::Not => return Ok(Value::Boolean(decimal.magnitude() == 0)),
+        }
+        return Ok(Value::Decimal(decimal));
+    }
+    // The unsigned cases use the same promotion as 0 - value, including
+    // Double for an unsigned underflow. See the operator-types recording.
     match op {
         Unary::Not => Ok(Value::Boolean(!value.boolean(frame, span)?)),
         Unary::Plus => arithmetic(Binary::Add, &Value::Int32(0), &value, span),
         Unary::Minus => arithmetic(Binary::Subtract, &Value::Int32(0), &value, span),
+    }
+}
+
+// PowerShell binds the count to Int32 before repeating even an empty string.
+// Keep the UTF-16 code units intact, including unpaired surrogates.
+pub(super) fn repeat(text: &Value, times: &Value, span: Span) -> Result<Value, Error> {
+    let count: i32 = times.integer_as().ok_or_else(|| {
+        let (id, detail) = match times {
+            Value::String(s) if data::numeric_string(s).is_none() => (
+                "InvalidCastFromStringToInteger",
+                format!("The input string '{s}' was not in a correct format."),
+            ),
+            _ => (
+                "InvalidCastIConvertible",
+                "Value was either too large or too small for an Int32.".into(),
+            ),
+        };
+        let Some(value) = data::scalar_string(times) else {
+            return Error::Unsupported(span);
+        };
+        Error::Invocation {
+            span,
+            id,
+            message: format!(
+                r#"Cannot convert value "{value}" to type "System.Int32". Error: "{detail}""#
+            ),
+        }
+    })?;
+    let count = usize::try_from(count).map_err(|_| Error::Invocation {
+        span,
+        id: "System.ArgumentOutOfRangeException",
+        message: format!(
+            "times ('{count}') must be a non-negative value. (Parameter 'times')\nActual value was {count}."
+        ),
+    })?;
+    let len = match text {
+        Value::String(s) => s.encode_utf16().count(),
+        Value::Utf16(units) => units.len(),
+        _ => return Err(Error::Unsupported(span)),
+    };
+    if count == 0 || len == 0 {
+        return Ok(Value::String("".into()));
+    }
+    if count == 1 {
+        return Ok(text.clone());
+    }
+    if len.saturating_mul(count) > data::MAX_ARRAY_ITEMS {
+        return Err(Error::Unsupported(span));
+    }
+    match text {
+        Value::String(s) => Ok(Value::String(s.repeat(count).into())),
+        Value::Utf16(units) => Ok(Value::from_utf16(&units.repeat(count))),
+        _ => unreachable!(),
     }
 }
 

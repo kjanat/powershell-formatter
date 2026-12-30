@@ -5,7 +5,7 @@
     "Worker.cs": "16367680aaa90733",
     "Publish.ps1": "1b1c40e60578349f",
     "Capture.cs": "7398e7c69266c5d0",
-    "manifest.json": "96b344bb2c57340d",
+    "manifest.json": "35a3027bc99f4c8a",
     "environment": {
       "powershell": "7.7.1",
       "dotnet": "11.0.1",
@@ -161,6 +161,67 @@
             "value": {
               "type": "Int32",
               "value": "9"
+            }
+          }
+        ],
+        "termination": {
+          "kind": "completed",
+          "status": 0
+        }
+      }
+    },
+    "operator-types": {
+      "source": "'2' * 3; 2 * '3'; 'ab' * 2; $u = 9007199254740993ul; -$u; -([decimal]$u); $u = 1u; -$u; $u = 0u; -$u",
+      "input": [],
+      "result": {
+        "records": [
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "222"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Int32",
+              "value": "6"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "String",
+              "value": "abab"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "-9007199254740992"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Decimal",
+              "value": "-9007199254740993"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "Double",
+              "value": "-1"
+            }
+          },
+          {
+            "stream": "success",
+            "value": {
+              "type": "UInt32",
+              "value": "0"
             }
           }
         ],

@@ -86,6 +86,9 @@ fn binary(
     r: Value,
     span: Span,
 ) -> Result<Value, Error> {
+    if op == Binary::Multiply && matches!(l, Value::String(_) | Value::Utf16(_)) {
+        return operators::repeat(&l, &r, span);
+    }
     if op == Binary::Add && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
         if matches!(r, Value::Object(_)) {
             refresh_separator(scopes, frame, span)?;

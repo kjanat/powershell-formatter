@@ -341,3 +341,36 @@ fn interrupted_assignments_flush_to_the_caller_only_on_control_transfer() {
     );
     assert!(matches!(result, Err(Error::Throw { .. })));
 }
+
+#[test]
+fn repetition_preserves_text_and_checks_the_count_before_allocation() {
+    assert_eq!(
+        scalars("'2' * 3; 2 * '3'; '雪🌍' * 2.5; '' * 2147483647; 'x' * 0; 'x' * '2'"),
+        [
+            Value::String("222".into()),
+            Value::Int32(6),
+            Value::String("雪🌍雪🌍".into()),
+            Value::String("".into()),
+            Value::String("".into()),
+            Value::String("xx".into()),
+        ]
+    );
+    assert_eq!(
+        scalars("([string][char]0xd800) * 2"),
+        [Value::from_utf16(&[0xd800, 0xd800])]
+    );
+    for (script, id) in [
+        ("'' * -1", "System.ArgumentOutOfRangeException"),
+        ("'x' * 'bad'", "InvalidCastFromStringToInteger"),
+        ("'x' * 2147483648L", "InvalidCastIConvertible"),
+    ] {
+        let err = pwsh_engine::run(&mut Session::default(), script, |_| panic!()).unwrap_err();
+        assert!(
+            matches!(err, Error::Invocation { id: actual, span, .. } if id == actual && span.text(script) == script)
+        );
+    }
+    assert!(matches!(
+        pwsh_engine::run(&mut Session::default(), "'x' * 2147483647", |_| panic!()),
+        Err(Error::Unsupported(_))
+    ));
+}

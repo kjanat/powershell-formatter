@@ -280,3 +280,24 @@ The difference from today's +14:00 includes both a day and seconds.
 When .NET projects a sub-minute difference to hours and minutes it drops
 the whole day too. Whole-minute differences retain the day. The Rust
 host follows this conversion for compatibility with local dates.
+
+## Unsigned negation can lose precision
+
+The [operator-types case](../tests/execution/manifest.json) exercises the result
+type as well as the value. Run this example with `pwsh -NoProfile`.
+
+```powershell
+$u = 9007199254740993ul
+(-$u).GetType().FullName
+(-$u).ToString('R')
+$exact = - ([decimal]$u)
+$exact
+```
+
+PowerShell returns `System.Double` and `-9007199254740992`. Negating a
+nonzero unsigned integer underflows its original type, just as subtracting
+it from zero does. The promoted double cannot represent every integer above
+2⁵³. Negating unsigned zero keeps its unsigned type.
+
+The engine follows this numeric promotion rule. Casting the operand to
+`Decimal` before negation preserves the exact value `-9007199254740993`.

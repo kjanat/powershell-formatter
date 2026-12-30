@@ -14,6 +14,10 @@
 			"source": "8 / 2; 5 / 2; -7 % 3; 7L * 6; 2147483647 + 1; 1 -le 2; 3 -gt 2; 'A' -eq 'a'; 'A' -ceq 'a'; 1 / 0; 9",
 			"input": []
 		},
+		"operator-types": {
+			"source": "'2' * 3; 2 * '3'; 'ab' * 2; $u = 9007199254740993ul; -$u; -([decimal]$u); $u = 1u; -$u; $u = 0u; -$u",
+			"input": []
+		},
 		"function-output": {
 			"source": "function F { 1; return 2,3; 4 }\nF | ForEach-Object { $_ * 2 }",
 			"input": []
