@@ -18,6 +18,7 @@ use pwsh_runtime::Decimal;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
 use pwsh_runtime::Order;
+use pwsh_runtime::TypeModifiers;
 use pwsh_runtime::Value;
 use pwsh_runtime::split_array_type;
 
@@ -29,6 +30,15 @@ pub(super) fn capacity_error(n: i32) -> String {
     format!(
         "capacity ('{n}') must be a non-negative value. (Parameter 'capacity')\nActual value was {n}."
     )
+}
+
+// Script array names allow vectors and rectangular arrays. A rank-one
+// non-vector ([*]), pointer or byref requires reflection.
+pub(super) fn array_suffix(suffix: &str) -> Option<TypeModifiers> {
+    if !suffix.bytes().all(|b| matches!(b, b'[' | b']' | b',')) {
+        return None;
+    }
+    suffix.parse().ok()
 }
 
 pub(super) fn type_name(name: &str) -> Option<String> {
@@ -60,7 +70,7 @@ pub(super) fn type_name(name: &str) -> Option<String> {
     {
         return None;
     }
-    let canonical = format!("{base}{suffix}");
+    let canonical = format!("{base}{}", array_suffix(suffix)?.as_str());
     Value::default_for(&canonical)?;
     Some(canonical)
 }
@@ -395,7 +405,9 @@ fn convert_string(
             crate::members::metadata_text(frame, m, span)?,
         )),
         Value::NullString => Some(ClrString::Null),
-        Value::TypeSignature(s) if s.definition().is_none() && !s.suffix().ends_with(']') => {
+        Value::TypeSignature(s)
+            if s.definition().is_none() && s.modifiers().array_rank().is_none() =>
+        {
             Some(ClrString::Null)
         }
         Value::TypeSignature(s) => {

@@ -51,25 +51,43 @@ function Join-Types([type[]] $types) {
 	if (!$types) { return "" }
 	($types | ForEach-Object { if ($_.FullName) { $_.FullName } else { $_.ToString() } }) -join '|'
 }
-function Add-TypeMetadata([type] $t) {
-	if (!$t -or !$names.Add($t.FullName)) { return }
+$referenced = [Collections.Generic.HashSet[type]]::new()
+$methodParameters = [Collections.Generic.List[string]]::new()
+function Write-TypeIdentity([type] $t, [string] $kind) {
 	$bits = [uint64]0
 	foreach ($flag in $flags) {
 		$bits = ($bits -shl 1) -bor [uint64]$t.$flag
 	}
 	$definition = if ($t.IsGenericType) { $t.GetGenericTypeDefinition().FullName }
 	$identity = @(
-		'T', $t.FullName, $t.BaseType.FullName, $t.Assembly.FullName, $t.Module.Name,
+		$kind, $t.FullName, $t.BaseType.FullName, $t.Assembly.FullName, $t.Module.Name,
 		$t.GUID.ToString(), $t.MetadataToken, [int]$t.Attributes, $t.Attributes.ToString(),
 		$bits, $t.DeclaringType.FullName, (Join-Types $t.GetInterfaces()), $definition,
 		(Join-Types $t.GetGenericArguments()), $t.StructLayoutAttribute.Value,
 		$t.StructLayoutAttribute.CharSet, $t.StructLayoutAttribute.Pack, $t.StructLayoutAttribute.Size
 	)
+	if ($kind -eq 'D') {
+		$identity += [int]($null -ne $t.GetConstructor([type]::EmptyTypes))
+	}
 	$lines.Add($identity -join "`t")
+}
+function Write-TypeParameters([type] $t) {
+	if ($t.IsGenericTypeDefinition) {
+		foreach ($param in $t.GetGenericArguments()) {
+			$lines.Add(@('P', $param.Name, $param.MetadataToken, [int]$param.GenericParameterAttributes,
+					$param.GenericParameterAttributes.ToString(), (Join-Types $param.GetGenericParameterConstraints())) -join "`t")
+		}
+	}
+}
+function Add-TypeMetadata([type] $t) {
+	if (!$t -or !$names.Add($t.FullName)) { return }
+	Write-TypeIdentity $t 'T'
+	[void]$referenced.Add($t)
 	if ($t.IsEnum) {
 		$lines.Add("E`t" + $t.GetEnumUnderlyingType().FullName + "`t" + ($t.GetEnumNames() -join '|') + "`t" + ($t.GetEnumValuesAsUnderlyingType() -join '|'))
 	}
 	foreach ($a in $t.GetCustomAttributesData()) {
+		[void]$referenced.Add($a.AttributeType)
 		$lines.Add(@('A', $a.AttributeType.FullName, $a.ToString()) -join "`t")
 	}
 	# CustomAttributeData includes pseudo-attributes that the object-returning
@@ -80,12 +98,7 @@ function Add-TypeMetadata([type] $t) {
 		}
 		$lines.Add(@('B', [int]$inherit, ($attributes -join '|')) -join "`t")
 	}
-	if ($t.IsGenericTypeDefinition) {
-		foreach ($param in $t.GetGenericArguments()) {
-			$lines.Add(@('P', $param.Name, $param.MetadataToken, [int]$param.GenericParameterAttributes,
-					$param.GenericParameterAttributes.ToString(), (Join-Types $param.GetGenericParameterConstraints())) -join "`t")
-		}
-	}
+	Write-TypeParameters $t
 	if (!$t.IsInterface -and !$t.ContainsGenericParameters) {
 		foreach ($interface in $t.GetInterfaces()) {
 			$map = $t.GetInterfaceMap($interface)
@@ -121,6 +134,10 @@ function Add-TypeMetadata([type] $t) {
 		elseif ($m -is [type]) {
 			$result = $m
 		}
+		[void]$referenced.Add($m.GetType())
+		[void]$referenced.Add($m.DeclaringType)
+		[void]$referenced.Add($result)
+		foreach ($param in $parameters) { [void]$referenced.Add($param.ParameterType) }
 		$mask = if ($accessor.IsPublic -or $m.IsNestedPublic) { 16 } else { 32 }
 		$mask += if ($accessor.IsStatic) { 8 } else { 4 }
 		if ($m -in $defaults) { $mask += 64 }
@@ -143,6 +160,13 @@ function Add-TypeMetadata([type] $t) {
 		if (!$ids.ContainsKey($row)) {
 			$ids.Add($row, $ids.Count)
 			$lines.Add($row)
+			if ($generic) {
+				foreach ($param in $m.GetGenericArguments()) {
+					[void]$referenced.Add($param)
+					$methodParameters.Add(@('G', $ids[$row], $param.Name, [int]$param.GenericParameterAttributes,
+							(Join-Types $param.GetGenericParameterConstraints())) -join "`t")
+				}
+			}
 		}
 		$indices.Add($ids[$row])
 	}
@@ -208,6 +232,45 @@ Write-MetadataBatch
 # contravariant IComparer<T> and IEqualityComparer<T> interfaces.
 Add-TypeMetadata ([Collections.Generic.Comparer[object]].GetGenericTypeDefinition())
 Add-TypeMetadata ([Collections.Generic.EqualityComparer[object]].GetGenericTypeDefinition())
+# BigInteger is a native scalar accelerator and lives in System.Runtime.Numerics.
+Add-TypeMetadata ([bigint])
+Write-MetadataBatch
+# Member operands and results can mention types outside the adapter roots.
+# Give their named types and definitions identities and constraints, without
+# importing any additional callable members or following their member graphs.
+$queue = [Collections.Generic.Queue[type]]::new($referenced)
+$seen = [Collections.Generic.HashSet[type]]::new()
+$extra = [Collections.Generic.SortedDictionary[string, type]]::new([StringComparer]::Ordinal)
+while ($queue.Count) {
+	$t = $queue.Dequeue()
+	if (!$t -or !$seen.Add($t)) { continue }
+	if ($t.HasElementType) {
+		$queue.Enqueue($t.GetElementType())
+		continue
+	}
+	if ($t.IsGenericParameter) {
+		foreach ($c in $t.GetGenericParameterConstraints()) { $queue.Enqueue($c) }
+		continue
+	}
+	if ($t.IsGenericType) {
+		$queue.Enqueue($t.GetGenericTypeDefinition())
+		foreach ($arg in $t.GetGenericArguments()) { $queue.Enqueue($arg) }
+	}
+	if (!$t.FullName) { continue }
+	$queue.Enqueue($t.BaseType)
+	$queue.Enqueue($t.DeclaringType)
+	foreach ($interface in $t.GetInterfaces()) { $queue.Enqueue($interface) }
+	if (!$names.Contains($t.FullName)) { $extra.Add($t.AssemblyQualifiedName, $t) }
+}
+foreach ($t in $extra.Values) {
+	Write-TypeIdentity $t 'D'
+	Write-TypeParameters $t
+	$lines.Add("R`t")
+}
+Write-MetadataBatch
+# Attach generic parameter metadata to the interned member rows. Inherited
+# methods reuse their original definition, including names and constraints.
+$lines.AddRange($methodParameters)
 Write-MetadataBatch
 $text = ($output -join "`n") + "`n"
 $path = Join-Path $PSScriptRoot 'src/members/reflection/types.tsv'

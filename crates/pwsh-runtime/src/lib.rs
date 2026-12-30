@@ -52,6 +52,10 @@ pub fn invariant_lowercase(c: char) -> char {
 }
 
 mod float;
+pub use type_binding::static_types;
+mod type_binding;
+pub mod type_catalog;
+mod type_modifiers;
 mod type_signature;
 // Share identifier semantics without linking the syntax tree into the runtime.
 #[path = "../../pwsh-ast/src/ordinal.rs"]
@@ -67,7 +71,22 @@ pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
 pub use float::powershell_single;
-pub use type_signature::GenericArgument;
+pub use type_binding::CallingConvention;
+pub use type_binding::GenericArgument;
+pub use type_binding::GenericBinding;
+pub use type_binding::ParameterType;
+pub use type_binding::ReturnType;
+pub use type_binding::SignatureError;
+pub use type_catalog::AssemblyId;
+pub use type_catalog::DefinitionId;
+pub use type_catalog::ParameterInfo;
+pub use type_catalog::TypeFlags;
+pub use type_catalog::TypeId;
+pub use type_modifiers::ArrayRank;
+pub use type_modifiers::InvalidTypeModifiers;
+pub use type_modifiers::ModifierBuilder;
+pub use type_modifiers::TypeModifier;
+pub use type_modifiers::TypeModifiers;
 pub use type_signature::NamedType;
 pub use type_signature::TypeRef;
 pub use type_signature::TypeSignature;

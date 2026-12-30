@@ -8,6 +8,8 @@ use crate::data::Argument as _;
 use pwsh_runtime::EnumValue;
 use pwsh_runtime::Order;
 use pwsh_runtime::StringComparer;
+use pwsh_runtime::TypeModifiers;
+use pwsh_runtime::TypeRef;
 use pwsh_runtime::enums::EnumKind;
 use pwsh_runtime::enums::NativeEnum;
 use pwsh_runtime::enums::StreamingContextStates;
@@ -156,17 +158,44 @@ pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
             .chain(suffix.chars())
             .filter(|c| !c.is_whitespace())
             .collect();
-        let mut rest = suffix.as_str();
-        while let Some((inner, _)) = pwsh_runtime::split_array_type(rest) {
-            rest = inner;
-        }
-        if rest.is_empty()
-            && let Value::Type(element) = simple_literal(base.trim_end(), span)?
-        {
-            return Ok(Value::Type(format!("{element}{suffix}").into()));
+        if let Some(modifiers) = data::array_suffix(&suffix) {
+            let element = TypeRef::try_from(simple_literal(base.trim_end(), span)?)
+                .map_err(|_| Error::Unsupported(span))?;
+            return array_literal(element, modifiers, span).map(Value::from);
         }
     }
     simple_literal(name, span)
+}
+
+// Both simple and generic type literals pass through the same CLR
+// modifier checks, including invalid elements nested in a jagged array.
+pub(super) fn array_literal(
+    element: TypeRef,
+    modifiers: TypeModifiers,
+    span: Span,
+) -> Result<TypeRef, Error> {
+    let Some(&first) = modifiers.as_slice().first() else {
+        return Ok(element);
+    };
+    element.with_modifiers(modifiers).map_err(|error| {
+        if error != pwsh_runtime::SignatureError::InvalidModifier {
+            return Error::Unsupported(span);
+        }
+        let name = match &element {
+            TypeRef::Named(n) => display_type(n),
+            TypeRef::Signature(s) => s.to_string(),
+        };
+        let reason = if name == "System.Void" { "System.Void" } else { "ByRef-like" };
+        let Ok(owner)=element.assembly() else {return Error::Unsupported(span)};
+        let assembly=owner.name();
+        Error::Invocation {
+            span,
+            id: "System.TypeLoadException",
+            message: format!(
+                "Could not create array type '{name}{first}' from assembly '{assembly}' because the element type is {reason}."
+            ),
+        }
+    })
 }
 
 fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
@@ -197,7 +226,7 @@ fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
         "text.rune" => "Text.Rune".into(),
         _ => match data::type_name(name) {
             Some(ty) => ty,
-            None => return reflection::literal(name).ok_or(Error::Unsupported(span)),
+            None => return reflection::literal(name, span),
         },
     };
     Ok(Value::Type(format!("System.{ty}").into()))
@@ -624,7 +653,7 @@ pub(crate) fn signature_text(
 ) -> Result<Option<String>, Error> {
     use pwsh_runtime::TypeSignature;
     if root.definition().is_none() {
-        return if root.suffix().ends_with(']') {
+        return if root.modifiers().array_rank().is_some() {
             Ok(None)
         } else {
             Ok(Some(String::new()))

@@ -209,9 +209,9 @@ fn signature_graphs_are_charged_by_unique_node_without_expansion() {
     let mut prior = 0;
     for i in 1..=64 {
         v = TypeRef::Signature(TypeSignature::function_pointer(
-            v.clone(),
-            vec![v.clone(), v],
-            false,
+            v.clone().try_into().unwrap(),
+            vec![v.clone().try_into().unwrap(), v.try_into().unwrap()],
+            pwsh_runtime::CallingConvention::Managed,
         ));
         let mut usage = HeapUsage::default();
         let value = Value::from(v.clone());

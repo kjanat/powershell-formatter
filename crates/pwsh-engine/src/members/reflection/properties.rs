@@ -62,13 +62,20 @@ pub(in crate::members) fn property(
             && let Some(inner) = element(owner)
         {
             let constructor = m.name.as_deref() == Some(".ctor");
-            let element_type = |suffix: &str| {
-                if let Some(sig) = &m.closed_owner
-                    && let Some(base) = element(sig.suffix())
-                {
-                    return Value::TypeSignature(sig.with_suffix(&format!("{base}{suffix}")));
+            let element_type = |address: bool| {
+                if let Some(sig) = &m.closed_owner {
+                    let base = sig.element_type()?;
+                    return Some(Value::TypeSignature(if address {
+                        base.with_modifier(TypeModifier::ByRef)?
+                    } else {
+                        base
+                    }));
                 }
-                ty(&format!("{inner}{suffix}"))
+                Some(if address {
+                    ty(&format!("{inner}&"))
+                } else {
+                    ty(inner)
+                })
             };
             let value = match key {
                 Property::DeclaringType => Some(
@@ -77,9 +84,9 @@ pub(in crate::members) fn property(
                         .map_or_else(|| ty(owner), Value::TypeSignature),
                 ),
                 Property::ReturnType => Some(match m.name.as_deref() {
-                    Some("Get") => element_type(""),
+                    Some("Get") => element_type(false).unwrap_or(Value::Null),
                     Some("Set") => ty("System.Void"),
-                    Some("Address") => element_type("&"),
+                    Some("Address") => element_type(true).unwrap_or(Value::Null),
                     _ => Value::Null,
                 }),
                 Property::IsConstructor => Some(Value::Boolean(constructor)),
@@ -200,11 +207,16 @@ pub(in crate::members) fn property(
             _ => return Ok(None),
         }));
     }
+    if let Value::TypeSignature(signature) = receiver
+        && let Some(flag) = modifier_flag(signature.modifiers().last(), key)
+    {
+        return Ok(Some(Value::Boolean(flag)));
+    }
     let name = match receiver {
         Value::Type(name) => encode(name),
         Value::TypeSignature(signature) if let Some(def) = signature.definition() => {
             let suffix = signature.suffix();
-            let constructed = suffix.is_empty();
+            let constructed = signature.modifiers().is_empty();
             let answer = match key {
                 Property::FullName | Property::AssemblyQualifiedName if signature.open() => {
                     Some(Value::Null)
@@ -212,7 +224,7 @@ pub(in crate::members) fn property(
                 Property::FullName | Property::AssemblyQualifiedName => {
                     let qualified = key == Property::AssemblyQualifiedName;
                     let extra = if qualified {
-                        assembly(def).len() + 2
+                        signature.assembly().name().len() + 2
                     } else {
                         0
                     };
@@ -224,7 +236,7 @@ pub(in crate::members) fn property(
                     let mut text = signature.full_name();
                     if qualified {
                         text.push_str(", ");
-                        text.push_str(assembly(def));
+                        text.push_str(signature.assembly().name());
                     }
                     Some(string(text))
                 }
@@ -268,36 +280,14 @@ pub(in crate::members) fn property(
                 Property::ContainsGenericParameters => Some(pointer.open()),
                 // PowerShell suppresses the failed interface enumeration on
                 // property access. Calling the getter explicitly still throws.
-                Property::ImplementedInterfaces if suffix == "[]" => {
+                Property::ImplementedInterfaces
+                    if pointer.modifiers().as_slice() == [TypeModifier::Vector] =>
+                {
                     return Ok(Some(Value::Null));
                 }
-                Property::Assembly | Property::Module => {
-                    let defining = pointer
-                        .return_type()
-                        .ok_or(Error::Unsupported(span))?
-                        .defining_name();
-                    return Ok(Some(if key == Property::Assembly {
-                        metadata(
-                            "System.Reflection.RuntimeAssembly",
-                            assembly(defining),
-                            None,
-                            None,
-                            0,
-                        )
-                    } else {
-                        let module = module(defining);
-                        metadata(
-                            "System.Reflection.RuntimeModule",
-                            module,
-                            Some(module),
-                            None,
-                            0,
-                        )
-                    }));
-                }
-                Property::IsFunctionPointer => Some(suffix.is_empty()),
+                Property::IsFunctionPointer => Some(pointer.modifiers().is_empty()),
                 Property::IsUnmanagedFunctionPointer => {
-                    Some(suffix.is_empty() && pointer.unmanaged())
+                    Some(pointer.modifiers().is_empty() && pointer.unmanaged())
                 }
                 Property::IsTypeDefinition => Some(false),
                 _ => None,
@@ -316,7 +306,16 @@ pub(in crate::members) fn property(
     }
     if let Some(p) = method_parameter(name) {
         let value = match key {
-            Property::Name => Some(string(p.name)),
+            Property::Name => Some(string(p.parameter.name)),
+            Property::GenericParameterAttributes => Some(Value::from(p.parameter.flags)),
+            Property::BaseType => Some(ty(p
+                .parameter
+                .constraints
+                .iter()
+                .rev()
+                .filter_map(|name| pwsh_runtime::TypeId::lookup(name))
+                .find(|ty| !ty.is_interface())
+                .map_or("System.Object", pwsh_runtime::TypeId::name))),
             Property::FullName | Property::AssemblyQualifiedName => Some(Value::Null),
             Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
             Property::DeclaringType | Property::ReflectedType => Some(ty(p.member.declaring)),
@@ -360,7 +359,7 @@ pub(in crate::members) fn property(
     }
     let function = name.ends_with(')');
     let compound = element(name).is_some() || function;
-    let assembly = assembly(name);
+    let assembly = || owner_assembly(closed_owner(receiver), name).ok_or(Error::Unsupported(span));
     Ok(Some(match key {
         Property::Name if function => string(""),
         Property::Name => string(simple_name(name)),
@@ -377,12 +376,18 @@ pub(in crate::members) fn property(
         Property::Namespace => generic(name)
             .rsplit_once('.')
             .map_or(Value::Null, |(ns, _)| string(ns)),
-        Property::AssemblyQualifiedName => string(format!("{}, {assembly}", expand_type(name))),
-        Property::Assembly => {
-            metadata("System.Reflection.RuntimeAssembly", assembly, None, None, 0)
+        Property::AssemblyQualifiedName => {
+            string(format!("{}, {}", expand_type(name), assembly()?.name()))
         }
+        Property::Assembly => metadata(
+            "System.Reflection.RuntimeAssembly",
+            assembly()?.name(),
+            None,
+            None,
+            0,
+        ),
         Property::Module => {
-            let module = module(name);
+            let module = assembly()?.module();
             metadata(
                 "System.Reflection.RuntimeModule",
                 module,

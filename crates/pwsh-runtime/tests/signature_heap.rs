@@ -1,9 +1,14 @@
 //! Signatures share immutable storage across type graphs, metadata and host roots.
+use pwsh_runtime::ArrayRank;
+use pwsh_runtime::CallingConvention;
+use pwsh_runtime::DefinitionId;
 use pwsh_runtime::GenericArgument;
 use pwsh_runtime::HeapUsage;
 use pwsh_runtime::Metadata;
 use pwsh_runtime::NamedType;
+use pwsh_runtime::ParameterType;
 use pwsh_runtime::Session;
+use pwsh_runtime::TypeModifier;
 use pwsh_runtime::TypeRef;
 use pwsh_runtime::TypeSignature;
 use pwsh_runtime::Value;
@@ -28,61 +33,60 @@ fn parameter_buffers_charge_spare_capacity_at_their_actual_element_size() {
         assert_eq!(bytes(&padded), bytes(&compact) + extra * size_of::<T>());
     }
     let ty = TypeRef::Named("System.Int32".into());
-    check(ty.clone(), |params| {
-        TypeSignature::function_pointer(ty.clone(), params, false)
+    check(ParameterType::try_from(ty.clone()).unwrap(), |params| {
+        TypeSignature::function_pointer(
+            ty.clone().try_into().unwrap(),
+            params,
+            CallingConvention::Managed,
+        )
     });
-    check(
-        GenericArgument {
-            ty,
-            assembly: "Core",
-        },
-        |args| TypeSignature::generic("List".into(), args),
-    );
+    check(GenericArgument::try_from(ty).unwrap(), |args| {
+        TypeSignature::generic(DefinitionId::LIST, args).unwrap()
+    });
 }
 
 #[test]
 fn open_parameters_share_identity_display_and_parameter_storage() {
-    let identity: Rc<str> = "!0:List".into();
-    let display: Rc<str> = "T".into();
-    let parameter =
-        || TypeRef::Named(NamedType::from(identity.clone()).with_parameters(display.clone()));
+    let identity: Rc<str> = "!0:System.Collections.Generic.List`1".into();
+
+    let parameter = || TypeRef::Named(NamedType::from(identity.clone()));
     let result = parameter();
     let pointer = |arg| {
         Value::TypeSignature(TypeSignature::function_pointer(
-            result.clone(),
-            vec![arg],
-            false,
+            result.clone().try_into().unwrap(),
+            vec![ParameterType::try_from(arg).unwrap()],
+            CallingConvention::Managed,
         ))
     };
     let shared = pointer(result.clone());
     let independent = pointer(parameter());
     assert_eq!(shared, independent);
-    // A second parameter descriptor still shares both of its strings.
+    // A second parameter descriptor still shares its identity.
     assert!(bytes(&independent) > bytes(&shared));
     let mut usage = HeapUsage::default();
     usage.value(&shared);
     let initial = usage.bytes();
     usage.value(&Value::Type(identity.clone()));
-    usage.value(&Value::Type(display.clone()));
+
     assert_eq!(usage.bytes(), initial);
 }
 
 #[test]
 fn retained_metadata_and_wrapped_types_share_the_same_graph() {
-    let definition: Rc<str> = "Pair".into();
-    let mut owner =
-        TypeSignature::function_pointer(TypeRef::Named("System.Int32".into()), Vec::new(), false)
-            .with_suffix("[]");
-    // Account for the shared definition once, before measuring each node.
-    let mut previous =
-        bytes(&Value::TypeSignature(owner.clone())) + bytes(&Value::Type(definition.clone()));
+    let definition: Rc<str> = DefinitionId::IALTERNATE_EQUALITY_COMPARER.name().into();
+    let mut owner = TypeSignature::function_pointer(
+        TypeRef::from("System.Int32").try_into().unwrap(),
+        Vec::new(),
+        CallingConvention::Managed,
+    )
+    .with_modifier(TypeModifier::Vector)
+    .unwrap();
+    let mut previous = bytes(&Value::TypeSignature(owner.clone()));
     let mut layer = None;
     for _ in 0..12 {
-        let child = GenericArgument {
-            ty: TypeRef::Signature(owner),
-            assembly: "Core",
-        };
-        owner = TypeSignature::generic(definition.clone(), vec![child; 2]);
+        let child = GenericArgument::try_from(TypeRef::Signature(owner)).unwrap();
+        owner = TypeSignature::generic(DefinitionId::IALTERNATE_EQUALITY_COMPARER, vec![child; 2])
+            .unwrap();
         let current = bytes(&Value::TypeSignature(owner.clone()));
         // Every layer adds one node and two edges to the same previous node.
         let growth = current - previous;
@@ -92,9 +96,13 @@ fn retained_metadata_and_wrapped_types_share_the_same_graph() {
         previous = current;
     }
     let base = Value::TypeSignature(owner.clone());
-    let wrapped = owner.with_suffix("[]");
+    let wrapped = owner.with_modifier(TypeModifier::Vector).unwrap();
     let array = Value::TypeSignature(wrapped.clone());
-    let matrix = Value::TypeSignature(owner.with_suffix("[,,]"));
+    let matrix = Value::TypeSignature(
+        owner
+            .with_modifier(TypeModifier::Array(ArrayRank::new(3).unwrap()))
+            .unwrap(),
+    );
     assert!(bytes(&array) > bytes(&base));
     assert_eq!(bytes(&matrix), bytes(&array) + 2);
 

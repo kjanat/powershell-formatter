@@ -258,11 +258,11 @@ impl Call<'_> {
                         "Cannot create arrays of open type.",
                     ));
                 }
-                if element.suffix().ends_with('&') {
+                if !element.can_be_array_element() {
                     return Err(self.fail("NotSupportedException", "Type is not supported."));
                 }
-                if element.suffix().ends_with('*')
-                    || (element.definition().is_none() && element.suffix().is_empty())
+                if element.modifiers().last() == Some(pwsh_runtime::TypeModifier::Pointer)
+                    || (element.definition().is_none() && element.modifiers().is_empty())
                 {
                     return Err(self.fail(
                         "ArrayTypeMismatchException",

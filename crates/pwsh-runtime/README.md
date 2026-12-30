@@ -47,18 +47,28 @@ larger temporary buffers on the current thread.
 
 ### Type signatures
 
-A `TypeRef` is a named type or a shared `TypeSignature`. The Rust constructors
-accept only type references. Each `GenericArgument` pairs its type with its
-assembly. Function pointers carry a return type and a calling convention.
-Neither kind of signature can own a session handle.
+A `TypeRef` is a named type or a shared `TypeSignature`. The generated
+`static_types` module checks known CLR types, arity, argument positions and
+generic constraints at compile time. Repeated children share storage within
+one construction. A function's calling convention is part of its identity.
 
-Use `TypeRef::try_from(value)` to extract a type from a dynamic `Value`.
-Conversion rejects ordinary strings, numbers, nulls and objects. The engine
-resolves PowerShell type names and checks CLR constraints such as arity and
-the use of `System.Void` in a parameter list. For open named types the engine
-uses `NamedType::with_parameters` to preserve the canonical identity alongside
-the displayed parameter names. The signature derives its open state from
-its children.
+```rust
+use pwsh_runtime::static_types::{FunctionPointer, Int32, List, Unmanaged, Void};
+type Callback = FunctionPointer<Void, (List<Int32>,), 1, Unmanaged>;
+let callback = Callback::signature();
+assert!(callback.unmanaged());
+assert_eq!(callback.to_string(), "System.Void(System.Collections.Generic.List`1[System.Int32])");
+```
+
+For script or host input, extract a type with `TypeRef::try_from(value)`.
+Convert it to a `ReturnType`, `ParameterType` or `GenericArgument` for the
+intended position. These conversions resolve names and derive the assembly
+from pinned metadata. `GenericBinding::new` checks the whole argument list
+against a `DefinitionId`, including constraints that refer to other slots.
+`TypeSignature::generic` combines binding and construction. Open parameters
+retain their declaring metadata even when they display the same name.
+Use `TypeModifiers::builder()` for a typed modifier chain or parse CLR text
+at the input boundary. A by-reference modifier ends the chain.
 
 `SerializationInfo::object_type` and `SerializationField::declared` retain
 `TypeRef` directly. For a vector with a constructed element type, use
@@ -67,11 +77,12 @@ to obtain the array type. The short name from `Array::element_type()` alone
 cannot distinguish generic arguments or function pointer calling conventions.
 
 ```rust
-use pwsh_runtime::{TypeRef, TypeSignature, Value};
+use pwsh_runtime::{CallingConvention, ParameterType, ReturnType, TypeId, TypeRef, TypeSignature, Value};
 
-let result = TypeRef::Named("System.Void".into());
+let result = ReturnType::try_from(TypeRef::from(TypeId::VOID)).unwrap();
 let parameter = TypeRef::try_from(Value::Type("System.Int32".into())).unwrap();
-let signature = TypeSignature::function_pointer(result, vec![parameter], false);
+let parameter = ParameterType::try_from(parameter).unwrap();
+let signature = TypeSignature::function_pointer(result, vec![parameter], CallingConvention::Managed);
 assert_eq!(signature.to_string(), "System.Void(System.Int32)");
 assert_eq!(signature.parameters().len(), 1);
 assert!(TypeRef::try_from(Value::Null).is_err());

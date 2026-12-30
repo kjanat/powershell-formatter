@@ -78,7 +78,9 @@ impl<'a> Substitution<'a> {
         let args = generics::arguments(params)
             .map(|arg| self.resolve_member(arg, method))
             .collect::<Vec<_>>();
-        let mut name = generics::constructed(family, &args);
+        let Some(mut name) = generics::constructed(family, &args) else {
+            return Cow::Borrowed(template);
+        };
         name.push_str(suffix);
         Cow::Owned(name)
     }
@@ -114,26 +116,21 @@ impl<'a> Substitution<'a> {
         member: &catalog::Member,
         closed: Option<&TypeSignature>,
     ) -> Option<TypeRef> {
-        let Some(sig) = closed.filter(|s| s.suffix().is_empty()) else {
+        let Some(sig) = closed.filter(|s| s.modifiers().is_empty()) else {
             return type_ref(&self.resolve_member(template, Some(member)));
         };
         let base = root(template);
         let suffix = &template[base.len()..];
+        let modifiers = suffix.parse::<TypeModifiers>().ok()?;
         if Some(base) == sig.definition() {
-            return Some(TypeRef::Signature(sig.with_suffix(suffix)));
+            return Some(TypeRef::Signature(sig.with_modifiers(modifiers)?));
         }
         if let Some(def) = self.definition
             && let Some(i) = def.parameters.iter().position(|p| p.name == base)
             && !method_parameters(member).any(|p| p == base)
         {
             let arg = sig.parameter(i)?;
-            return Some(match arg {
-                _ if suffix.is_empty() => arg.clone(),
-                TypeRef::Named(n) => TypeRef::Named(format!("{}{suffix}", n.as_ref()).into()),
-                TypeRef::Signature(s) => {
-                    TypeRef::Signature(s.with_suffix(&format!("{}{suffix}", s.suffix())))
-                }
-            });
+            return arg.with_modifiers(modifiers).ok();
         }
         if !base.contains("[[")
             && let Some((family, params)) = base.strip_suffix(']').and_then(|b| b.split_once('['))
@@ -141,16 +138,7 @@ impl<'a> Substitution<'a> {
             let args = generics::arguments(params)
                 .map(|p| self.member_type(p, member, closed))
                 .collect::<Option<Vec<_>>>()?;
-            if args.iter().any(|a| matches!(a, TypeRef::Signature(_))) {
-                return Some(generics::signature(family, args, suffix));
-            }
-            let names = args
-                .iter()
-                .map(|a| encode(a.defining_name()))
-                .collect::<Vec<_>>();
-            let mut name = generics::constructed(family, &names);
-            name.push_str(suffix);
-            return type_ref(&name);
+            return generics::signature(family, args, modifiers);
         }
         type_ref(&self.resolve_member(template, Some(member)))
     }

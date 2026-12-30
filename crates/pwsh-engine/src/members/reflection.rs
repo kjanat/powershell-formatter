@@ -6,9 +6,13 @@ use super::*;
 use crate::data;
 use crate::data::Argument as _;
 use crate::members::catalog::Operation as Op;
+use pwsh_runtime::ArrayRank;
+use pwsh_runtime::AssemblyId;
 use pwsh_runtime::Metadata;
 use pwsh_runtime::MetadataSequence;
 use pwsh_runtime::Output;
+use pwsh_runtime::TypeModifier;
+use pwsh_runtime::TypeModifiers;
 use pwsh_runtime::TypeRef;
 use pwsh_runtime::TypeSignature;
 use std::borrow::Cow;
@@ -24,7 +28,6 @@ mod invoke_member;
 mod search;
 mod shape;
 mod substitution;
-pub(super) use shape::assembly;
 pub(super) use shape::assignable;
 pub(super) use shape::parameter_name;
 use shape::*;
@@ -89,7 +92,7 @@ fn interface_array(
     name: &str,
     span: Span,
 ) -> Result<Value, Error> {
-    let items = parts(&interfaces(name))
+    let items = parts(&interfaces(name, closed_owner(receiver)))
         .map(|i| generics::inherited_type(receiver, i))
         .collect();
     array(frame, "Type", items, span)
@@ -119,29 +122,30 @@ fn array(
 fn types_array(frame: &mut Frame<'_>, names: &str, span: Span) -> Result<Value, Error> {
     array(frame, "Type", parts(names).map(ty).collect(), span)
 }
-pub(super) fn literal(name: &str) -> Option<Value> {
+pub(super) fn literal(name: &str, span: Span) -> Result<Value, Error> {
+    let unsupported = || Error::Unsupported(span);
     if name.eq_ignore_ascii_case("ref") {
-        return Some(ty("System.Management.Automation.PSReference"));
+        return Ok(ty("System.Management.Automation.PSReference"));
     }
     if name.contains('[') {
-        return generics::literal(name);
+        return generics::literal(name, span);
     }
     let found = if let Some((full, assembly)) = name.split_once(',') {
-        let found = catalog::find(full.trim_end())?;
+        let found = catalog::find(full.trim_end()).ok_or_else(unsupported)?;
         let assembly = assembly.trim();
-        let short = found.assembly.split(',').next()?;
+        let short = found.assembly.split(',').next().ok_or_else(unsupported)?;
         if !found.name.eq_ignore_ascii_case(full.trim_end())
             || !(short.eq_ignore_ascii_case(assembly)
                 || found.assembly.eq_ignore_ascii_case(assembly)
                 || short == "System.Private.CoreLib" && assembly.eq_ignore_ascii_case("mscorlib"))
         {
-            return None;
+            return Err(unsupported());
         }
         found
     } else {
-        catalog::find(name)?
+        catalog::find(name).ok_or_else(unsupported)?
     };
-    Some(ty(found.name))
+    Ok(ty(found.name))
 }
 pub(super) fn static_value(name: &str, key: &str) -> Option<Value> {
     if name.eq_ignore_ascii_case("Type") || name.eq_ignore_ascii_case("System.Type") {
@@ -179,16 +183,15 @@ pub(crate) fn metadata_text(frame: &Frame<'_>, m: &Metadata, span: Span) -> Resu
     };
     if m.token == search::ARRAY_TOKEN
         && let Some((before, after)) = m.text.split_once("{element}")
-        && let Some(inner) = element(sig.suffix())
+        && let Some(ty) = sig.element_type()
     {
-        let ty = sig.with_suffix(inner);
         let units = ty.units().saturating_add(before.len() + after.len());
         crate::limits::materialized_string(frame, units, span)?;
         return Ok(format!("{before}{ty}{after}"));
     }
     // A wrapper inherits its own members. The element's type arguments
     // do not bind generic parameters declared by System.Array.
-    if !sig.suffix().is_empty() {
+    if !sig.modifiers().is_empty() {
         return Ok(m.text.to_string());
     }
     let Some(method) = reflected_member(m) else {
@@ -259,18 +262,6 @@ fn number(v: &Value) -> Option<i32> {
         _ => v.integer_as::<i32>(),
     }
 }
-// Resolve names with the same metadata used for PowerShell reflection.
-// Keep parameter identity intact even when two parameters display as T.
-fn signature_child(ty: TypeRef) -> TypeRef {
-    match ty {
-        TypeRef::Named(name) if !name.open() && contains_parameters(&name) => {
-            let display = display_type(&name);
-            TypeRef::Named(name.with_parameters(display.into()))
-        }
-        other => other,
-    }
-}
-
 pub(super) fn type_operand(v: &Value, span: Span) -> Option<TypeRef> {
     match v {
         Value::String(s) => types::literal(s, span).ok()?.try_into().ok(),
@@ -309,21 +300,23 @@ fn arguments(frame: &Frame<'_>, v: &Value) -> Vec<Value> {
 // pointers and byrefs all have the nil TypeDef token within their module.
 #[derive(PartialEq, Eq)]
 enum Definition<'a> {
-    Named(&'a str),
+    Named(&'a str, AssemblyId),
     Compound(&'static str),
 }
 
-fn metadata_definition(ty: &TypeRef) -> Definition<'_> {
-    match ty {
-        TypeRef::Named(name) if element(name).is_none() => Definition::Named(generic(name)),
+fn metadata_definition(ty: &TypeRef) -> Option<Definition<'_>> {
+    Some(match ty {
+        TypeRef::Named(name) if element(name).is_none() => {
+            Definition::Named(generic(name), ty.assembly().ok()?)
+        }
         TypeRef::Signature(sig)
-            if sig.suffix().is_empty()
+            if sig.modifiers().is_empty()
                 && let Some(name) = sig.definition() =>
         {
-            Definition::Named(name)
+            Definition::Named(name, sig.assembly())
         }
-        _ => Definition::Compound(module(ty.defining_name())),
-    }
+        _ => Definition::Compound(ty.assembly().ok()?.module()),
+    })
 }
 
 struct Call<'a> {
@@ -365,7 +358,10 @@ impl Call<'_> {
             (Some(_), _) | (_, Value::Null | Value::AutomationNull) => &[][..],
             _ => array.unwrap_or_else(|| std::slice::from_ref(params)),
         };
-        crate::limits::materialized_items::<TypeRef>(frame, values.len(), self.span)?;
+        use pwsh_runtime::CallingConvention;
+        use pwsh_runtime::ParameterType;
+        use pwsh_runtime::ReturnType;
+        crate::limits::materialized_items::<ParameterType>(frame, values.len(), self.span)?;
         let mut parameters = Vec::with_capacity(values.len());
         let mut invalid = length.filter(|&n| n != 0).map(|_| self.null(PARAM));
         // PowerShell converts the complete Type[] before CLR validation.
@@ -378,41 +374,40 @@ impl Call<'_> {
             let converted = types::convert_type(frame, value.clone(), self.span)
                 .map_err(|err| self.parameter_conversion(frame, params, array.is_some(), err))?;
             let ty = TypeRef::try_from(converted).map_err(|_| self.null(PARAM))?;
-            if let TypeRef::Named(name) = &ty
-                && (name.as_ref() == "System.Void"
-                    || const_flag(name, Property::IsGenericTypeDefinition) == Some(true))
-            {
-                invalid.get_or_insert_with(|| {
-                    let display = display_type(name);
-                    self.error(
-                        "ArgumentException",
-                        format!(
-                            "'{display}' cannot be used as a parameter type for a function pointer. (Parameter '{PARAM}')"
-                        ),
-                    )
-                });
+            match ParameterType::try_from(ty.clone()) {
+                Ok(p) => parameters.push(p),
+                Err(_) => {
+                    invalid.get_or_insert_with(|| {
+                        let display = display_type(ty.defining_name());
+                        self.error(
+                            "ArgumentException",
+                            format!("'{display}' cannot be used as a parameter type for a function pointer. (Parameter '{PARAM}')"),
+                        )
+                    });
+                }
             }
-            parameters.push(signature_child(ty));
         }
-        if let TypeRef::Named(name) = &result
-            && const_flag(name, Property::IsGenericTypeDefinition) == Some(true)
-        {
-            return Err(self.error(
+        let result = ReturnType::try_from(result.clone()).map_err(|_| {
+            self.error(
                 "InvalidOperationException",
                 format!(
                     "'{}' cannot be used as the return type of a function pointer.",
-                    display_type(name)
+                    display_type(result.defining_name())
                 ),
-            ));
-        }
+            )
+        })?;
         if let Some(err) = invalid {
             return Err(err);
         }
         Ok(Value::TypeSignature(
             pwsh_runtime::TypeSignature::function_pointer(
-                signature_child(result),
+                result,
                 parameters,
-                unmanaged,
+                if unmanaged {
+                    CallingConvention::Unmanaged
+                } else {
+                    CallingConvention::Managed
+                },
             ),
         ))
     }
@@ -632,57 +627,56 @@ pub(super) fn invoke(
     };
     let value = match (method, args) {
         (Op::AsType | Op::GetTypeInfo | Op::Clone, []) => receiver.clone(),
-        (Op::GetElementType, []) => element(name).map_or(Value::Null, |base| match receiver {
-            Value::TypeSignature(p) => {
-                Value::TypeSignature(p.with_suffix(&base[p.definition().map_or(0, str::len)..]))
-            }
-            _ => ty(base),
-        }),
-        (Op::GetArrayRank, []) => Value::Int32(
-            rank(name).ok_or_else(|| call.error("ArgumentException", "Must be an array type."))?
-                as i32,
-        ),
+        (Op::GetElementType, []) => match receiver {
+            Value::TypeSignature(p) => p.element_type().map_or(Value::Null, Value::TypeSignature),
+            _ => element(name).map_or(Value::Null, ty),
+        },
+        (Op::GetArrayRank, []) => {
+            let rank = match receiver {
+                Value::TypeSignature(p) => p.modifiers().array_rank().map(ArrayRank::get),
+                _ => rank(name),
+            };
+            Value::Int32(
+                rank.ok_or_else(|| call.error("ArgumentException", "Must be an array type."))?
+                    as i32,
+            )
+        }
         (Op::MakeArrayType | Op::MakePointerType | Op::MakeByRefType, _) => {
-            if name.ends_with('&') {
-                return Err(call.error(
+            let target = TypeRef::try_from(receiver).map_err(|_| call.missing())?;
+            let assembly = target.assembly().map_err(|_| call.missing())?;
+            let invalid = |_| {
+                call.error(
                     "TypeLoadException",
                     format!(
                         "Could not load type '{name}' from assembly '{}'.",
-                        assembly(name)
+                        assembly.name()
                     ),
-                ));
-            }
-            let suffix = match method {
-                Op::MakeByRefType => "&".into(),
-                Op::MakePointerType => "*".into(),
-                _ if args.is_empty() => "[]".into(),
-                _ => match number(&args[0]).ok_or_else(|| call.missing())? {
-                    1 => "[*]".into(),
-                    n @ 2..=32 => format!("[{}]", ",".repeat(n as usize - 1)),
-                    n if n > 32 => {
-                        return Err(call.error(
-                            "TypeLoadException",
-                            format!(
-                                "'{name}' from assembly '{}' has too many dimensions.",
-                                assembly(name)
-                            ),
-                        ));
-                    }
-                    _ => {
+                )
+            };
+            let modifier = match method {
+                Op::MakeByRefType => TypeModifier::ByRef,
+                Op::MakePointerType => TypeModifier::Pointer,
+                _ if args.is_empty() => TypeModifier::Vector,
+                _ => {
+                    let n = number(&args[0]).ok_or_else(|| call.missing())?;
+                    if n < 1 {
                         return Err(call.error(
                             "IndexOutOfRangeException",
                             "Index was outside the bounds of the array.",
                         ));
                     }
-                },
+                    TypeModifier::Array(ArrayRank::new(n as usize).ok_or_else(|| {
+                        call.error(
+                            "TypeLoadException",
+                            format!(
+                                "'{name}' from assembly '{}' has too many dimensions.",
+                                assembly.name()
+                            ),
+                        )
+                    })?)
+                }
             };
-            let wrapped = format!("{name}{suffix}");
-            match receiver {
-                Value::TypeSignature(p) => Value::TypeSignature(
-                    p.with_suffix(&wrapped[p.definition().map_or(0, str::len)..]),
-                ),
-                _ => ty(&wrapped),
-            }
+            target.with_modifier(modifier).map_err(invalid)?.into()
         }
         (Op::MakeFunctionPointerType, [params, ..]) => {
             let unmanaged = boolean(frame, 1);
@@ -697,7 +691,7 @@ pub(super) fn invoke(
             let Value::TypeSignature(pointer) = receiver else {
                 return Err(call.invalid("IsFunctionPointer"));
             };
-            if pointer.definition().is_some() || !pointer.suffix().is_empty() {
+            if pointer.definition().is_some() || !pointer.modifiers().is_empty() {
                 return Err(call.invalid("IsFunctionPointer"));
             }
             match m {
@@ -722,9 +716,9 @@ pub(super) fn invoke(
         (Op::GetInterfaces | Op::GetInterface | Op::ReadImplementedInterfaces, _)
             if let Value::TypeSignature(p) = receiver
                 && p.definition().is_none()
-                && p.suffix() == "[]" =>
+                && p.modifiers().as_slice() == [TypeModifier::Vector] =>
         {
-            let element = p.with_suffix("");
+            let element = p.without_modifiers();
             crate::limits::materialized_string(frame, element.units(), span)?;
             return Err(call.error(
                 "ArgumentException",
@@ -734,7 +728,7 @@ pub(super) fn invoke(
         (Op::GetInterfaces, []) => interface_array(frame, receiver, name, span)?,
         (Op::GetInterface, [Value::String(request), ..]) => {
             let ignore = boolean(frame, 1);
-            let list = interfaces(name);
+            let list = interfaces(name, closed_owner(receiver));
             let mut candidates = parts(&list).filter(|s| {
                 let family = s.split_once('[').map_or(*s, |(family, _)| family);
                 let actual = if request.contains('.') {
@@ -761,7 +755,7 @@ pub(super) fn invoke(
             let target = match requested {
                 Value::TypeSignature(s) => s
                     .definition()
-                    .filter(|_| s.suffix().is_empty())
+                    .filter(|_| s.modifiers().is_empty())
                     .unwrap_or_default()
                     .to_owned(),
                 _ => arg().ok_or_else(|| call.null("interfaceType"))?,
@@ -773,10 +767,18 @@ pub(super) fn invoke(
                 Value::TypeSignature(_) => requested.clone(),
                 _ => ty(&target),
             };
-            let candidates = interfaces(name);
+            let candidates = interfaces(name, closed_owner(receiver));
             let template = parts(&candidates)
                 .find(|candidate| generics::inherited_type(receiver, candidate) == requested)
                 .ok_or_else(|| call.error("ArgumentException", "Interface not found."))?;
+            // CLR checks that the requested interface exists before
+            // rejecting generic interface maps on vectors.
+            if rank(name).is_some() && template.contains('[') {
+                return Err(call.error(
+                    "ArgumentException",
+                    "Interface maps for generic interfaces on arrays cannot be retrieved.",
+                ));
+            }
             Value::Metadata(Rc::new(Metadata {
                 type_name: "System.Reflection.InterfaceMapping".into(),
                 text: "System.Reflection.InterfaceMapping".into(),
@@ -799,7 +801,7 @@ pub(super) fn invoke(
         (Op::GetGenericArguments, [])
             if let Value::TypeSignature(p) = receiver
                 && p.definition().is_some()
-                && p.suffix().is_empty() =>
+                && p.modifiers().is_empty() =>
         {
             crate::limits::typed_array(frame, "Type", 1, p.parameters().len(), span)?;
             array(
@@ -837,6 +839,21 @@ pub(super) fn invoke(
             &call,
             t.filter(|_| !matches!(receiver, Value::TypeSignature(_))),
         )?,
+        (Op::GetGenericParameterConstraints, []) if let Some(p) = method_parameter(name) => {
+            let subst = Substitution::new(p.member.declaring);
+            let constraints = p
+                .parameter
+                .constraints
+                .iter()
+                .map(|template| {
+                    subst
+                        .member_type(template, p.member, None)
+                        .map(Value::from)
+                        .ok_or(Error::Unsupported(span))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            array(frame, "Type", constraints, span)?
+        }
         (Op::GetGenericParameterConstraints, []) if let Some(p) = parameter(name) => {
             types_array(frame, p.parameter.constraints, span)?
         }
@@ -905,7 +922,10 @@ pub(super) fn invoke(
             let lhs = TypeRef::try_from(receiver).map_err(|_| call.missing())?;
             Value::Boolean(
                 type_operand(v, span)
-                    .is_some_and(|rhs| metadata_definition(&lhs) == metadata_definition(&rhs)),
+                    .and_then(|rhs| {
+                        metadata_definition(&rhs).map(|d| Some(d) == metadata_definition(&lhs))
+                    })
+                    .unwrap_or(false),
             )
         }
         (Op::GetMemberWithSameMetadataDefinitionAs, [v]) => {
@@ -915,15 +935,17 @@ pub(super) fn invoke(
             if let Value::Metadata(m) = v
                 && m.token == search::ARRAY_TOKEN
                 && let (Some(source), Some(method)) = (m.owner.as_deref(), m.name.as_deref())
-                && module(source) == module(name)
+                && let Some(owner) = owner_assembly(m.closed_owner.as_ref(), source)
+                && Some(owner) == owner_assembly(closed_owner(receiver), name)
                 && let Some(found) = search::array_member(name, closed_owner(receiver), method)
             {
                 found
             } else if let Value::Metadata(m) = v
                 && let Some(source) = reflected_member(m)
+                && let Some(origin) = module(source.declaring)
                 && let Some(found) = member_table(name).and_then(|t| {
                     t.by_token(source.token)
-                        .find(|candidate| module(candidate.declaring) == module(source.declaring))
+                        .find(|candidate| module(candidate.declaring) == Some(origin))
                 })
             {
                 bound_member_value(name, closed_owner(receiver), found)

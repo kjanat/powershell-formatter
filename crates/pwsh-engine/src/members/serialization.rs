@@ -98,11 +98,15 @@ pub(super) fn property(
                         return reflection::property(frame, &ty, Property::FullName, span);
                     }
                 },
-                Property::AssemblyName => {
-                    info.assembly.clone().map(Value::from).unwrap_or_else(|| {
-                        string(reflection::assembly(info.object_type.defining_name()))
-                    })
-                }
+                Property::AssemblyName => match &info.assembly {
+                    Some(name) => name.clone().into(),
+                    None => string(
+                        info.object_type
+                            .assembly()
+                            .map_err(|_| Error::Unsupported(span))?
+                            .name(),
+                    ),
+                },
                 Property::IsAssemblyNameSetExplicit => Value::Boolean(info.assembly.is_some()),
                 Property::IsFullTypeNameSetExplicit => Value::Boolean(info.full_name.is_some()),
                 _ => return Ok(None),

@@ -2,6 +2,7 @@ use crate::Error;
 use crate::Frame;
 use crate::Handle;
 use crate::Object;
+use crate::TypeModifier;
 use crate::TypeRef;
 use crate::TypeSignature;
 use crate::Value;
@@ -193,7 +194,7 @@ impl Array {
 
     pub fn type_signature(&self) -> Option<TypeSignature> {
         let element = self.element_signature()?.signature();
-        Some(element.with_suffix(&format!("{}[]", element.suffix())))
+        element.with_modifier(TypeModifier::Vector)
     }
 
     pub fn sequence(&self) -> Option<MetadataSequence> {
@@ -298,10 +299,15 @@ impl<'a> IntoIterator for &'a Array {
     }
 }
 
-/// Remove the outermost array suffix, returning the element name and rank.
+/// Remove the outermost PowerShell array suffix. Script literals allow
+/// vectors and rectangular arrays. A CLR `[*]` requires reflection.
 pub fn split_array_type(name: &str) -> Option<(&str, usize)> {
-    let (element, commas) = name.strip_suffix(']')?.rsplit_once('[')?;
-    (commas.len() < 32 && commas.bytes().all(|b| b == b',')).then_some((element, commas.len() + 1))
+    let (element, modifier) = TypeModifier::split_last(name)?;
+    match modifier {
+        TypeModifier::Vector => Some((element, 1)),
+        TypeModifier::Array(rank) if rank.get() > 1 => Some((element, rank.get())),
+        _ => None,
+    }
 }
 
 impl Value {
@@ -365,7 +371,7 @@ impl Frame<'_> {
         element: SignatureElement,
         items: Vec<Value>,
     ) -> Result<Handle, Error> {
-        if items.len() > Array::MAX_LENGTH {
+        if items.len() > Array::MAX_LENGTH || !element.signature().can_be_array_element() {
             return Err(Error::InvalidArrayShape);
         }
         let array = Array {

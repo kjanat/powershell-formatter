@@ -116,9 +116,7 @@ impl Query<'_> {
                 }
                 if set {
                     let expected = match closed {
-                        Some(sig) => {
-                            element(sig.suffix()).map(|s| TypeRef::Signature(sig.with_suffix(s)))
-                        }
+                        Some(sig) => sig.element_type().map(TypeRef::Signature),
                         None => type_ref(inner),
                     };
                     if types.get(count) != expected.as_ref() {
