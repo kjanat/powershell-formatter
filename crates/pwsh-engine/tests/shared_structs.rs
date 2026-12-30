@@ -171,3 +171,40 @@ fn instance_checks_preserve_the_array_type_and_its_vector_interfaces() {
         [true, true, true, true, false, false, false].map(Value::Boolean),
     );
 }
+
+#[test]
+fn named_generic_sources_participate_in_shared_contravariance() {
+    check(
+        r#"
+        $source = [Collections.Generic.IComparer[object]]
+        $def = $source.GetGenericTypeDefinition()
+        $target = $def.MakeGenericType($t)
+        $source.IsAssignableTo($target)
+        $target.IsAssignableFrom($source)
+        $target.IsAssignableTo($source)
+        $source.IsAssignableTo($def.MakeGenericType($e))
+        $source.MakeArrayType().IsAssignableTo($target.MakeArrayType())
+        $source.MakeArrayType(2).IsAssignableTo($target.MakeArrayType())
+        $target.IsAssignableFrom([Collections.Generic.Comparer[object]])
+        $target.IsAssignableFrom([string])
+        "#,
+        [true, true, false, false, true, false, true, false],
+    );
+}
+
+#[test]
+fn equality_comparers_inherit_contravariance_but_cannot_box_elements() {
+    check(
+        r#"
+        $source = [Collections.Generic.IEqualityComparer[object]]
+        $def = $source.GetGenericTypeDefinition()
+        $target = $def.MakeGenericType($t)
+        $base = [Collections.Generic.EqualityComparer[object]]
+        $base.IsAssignableTo($target)
+        $source.IsAssignableTo($target)
+        $target.IsAssignableTo($source)
+        $base.IsAssignableTo($def.MakeGenericType($e))
+        "#,
+        [true, true, false, false],
+    );
+}

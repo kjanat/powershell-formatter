@@ -244,6 +244,22 @@ fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
     true
 }
 
+// Normalize the closed name on either side of a mixed comparison.
+// Contravariant parameters reverse the direction of assignability.
+fn closed_signature(name: &str) -> Option<TypeRef> {
+    let name = encode(name);
+    let inner = root(&name);
+    let definition = generic(inner);
+    if definition == inner {
+        return None;
+    }
+    Some(signature(
+        definition,
+        generic_argument_refs(inner)?,
+        &name[inner.len()..],
+    ))
+}
+
 pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
     let mut pending = vec![(source, target)];
     while let Some((source, target)) = pending.pop() {
@@ -257,19 +273,17 @@ pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> b
                     && b.parameter(0) == Some(&source) => {}
             (TypeRef::Named(a), TypeRef::Named(b)) if assignable(&encode(a), &encode(b)) => {}
             (TypeRef::Signature(s), TypeRef::Named(t)) if named_target(s, &encode(t)) => {}
-            // A named target such as IEnumerable<object> can be variant
-            // with an interface closed over a shared argument.
             (TypeRef::Signature(_), TypeRef::Named(t)) => {
-                let name = encode(t);
-                let inner = root(&name);
-                if generic(inner) == inner {
-                    return false;
-                }
-                let Some(args) = generic_argument_refs(inner) else {
+                let Some(closed) = closed_signature(t) else {
                     return false;
                 };
-                let closed = signature(generic(inner), args, &name[inner.len()..]);
                 pending.push((source, closed));
+            }
+            (TypeRef::Named(s), TypeRef::Signature(_)) => {
+                let Some(closed) = closed_signature(s) else {
+                    return false;
+                };
+                pending.push((closed, target));
             }
             (TypeRef::Signature(a), TypeRef::Signature(b))
                 if b.suffix().is_empty()

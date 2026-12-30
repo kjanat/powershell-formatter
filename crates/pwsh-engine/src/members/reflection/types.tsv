@@ -18037,3 +18037,50 @@ M	4	67111426	s_taiwanEraInfo	#4032	168	System.Globalization.EraInfo[] s_taiwanEr
 M	4	67111427	#4029	#4032	168	#4030	#2419		0	#391		0	0	17
 M	4	67111429	#4016	#4032	168	#4017	#657		0	#391		0	0	49
 R	10281,10282,10283,10284,10285,10286,10287,10288,10289,10290,10291,10292,10293,10294,10295,10296,10297,10298,10299,10300,10301,10302,10303,10304,10305,10306,5391,5392,5393,5394,5395,5396,5397,5398,5399,5400,5401,5402,5403,5405,5406,5411,5413,5417,5418,5419,5421,5423,5424,5427,5430,5432,5434,5436,5438,5440,5441,5442,5443,5447,5448,0,1,2,3,4,5,6,7,10307,10308,10309,10310,10311,10312,10313,10314,5454,5455,5456,5458,10315,10316,10317,10318,5462,5463
+S	System.Collections.Generic.Comparer`1
+S	1566807290824993
+T	#4033	#25	#26	#27	af8b19b6-48e9-348a-a6e6-f00906bbdcd9	33557101	1056897	#402	#4034		System.Collections.IComparer|System.Collections.Generic.IComparer`1[T]	#4033	T	Auto	Ansi	0	0
+A	#31	#32
+A	#33	#60
+A	#61	#62
+A	#37	#38
+B	0	#404
+B	1	#405
+P	T	704644014	0	None	#-
+M	8	100704948	Create	#4033	168	System.Collections.Generic.Comparer`1[T] Create()	#4033		0	#42		0	0	145
+M	8	100704949	get_Default	#4033	24	System.Collections.Generic.Comparer`1[T] get_Default()	#4033		0	#42		0	0	2198
+M	8	100704950	Create	#4033	24	System.Collections.Generic.Comparer`1[T] Create(System.Comparison`1[T])	#4033	System.Comparison`1[T]	0	#42	#3247	1	0	150
+M	8	100704951	#565	#4033	20	Int32 Compare(T, T)	#53	T|T	0	#42	x|y	2	0	1478
+M	8	100704952	System.Collections.IComparer.Compare	#4033	36	Int32 System.Collections.IComparer.Compare(System.Object, System.Object)	#53	#50	0	#42	x|y	2	0	481
+M	1	100704953	.ctor	#4033	36	#54			0	#55		0	0	6276
+M	1	100704954	.cctor	#4033	168	#340			0	#55		0	0	6289
+M	16	385881609	Default	#4033	24	System.Collections.Generic.Comparer`1[T] Default	#4033		0	#343		0	0	0
+S	<Default>k__BackingField
+M	4	67117690	#4035	#4033	168	System.Collections.Generic.Comparer`1[T] <Default>k__BackingField	#4033		0	#391		0	0	49
+R	10319,10320,10321,10322,10323,0,1,2,3,4,5,6,7,10324,10325,10326,10327
+S	System.Collections.Generic.EqualityComparer`1
+T	#4036	#25	#26	#27	d9b201fe-d646-3cd8-b4aa-55f96c13a70b	33557104	1056897	#402	#4034		System.Collections.IEqualityComparer|System.Collections.Generic.IEqualityComparer`1[T]	#4036	T	Auto	Ansi	0	0
+A	#31	#32
+A	#33	#60
+A	#61	#62
+A	#37	#38
+B	0	#404
+B	1	#405
+P	T	704644016	0	None	#-
+M	8	100704963	Create	#4036	168	System.Collections.Generic.EqualityComparer`1[T] Create()	#4036		0	#42		0	0	145
+M	8	100704964	get_Default	#4036	24	System.Collections.Generic.EqualityComparer`1[T] get_Default()	#4036		0	#42		0	0	2198
+M	8	100704965	Create	#4036	24	System.Collections.Generic.EqualityComparer`1[T] Create(System.Func`3[T,T,System.Boolean], System.Func`2[T,System.Int32])	#4036	System.Func`3[T,T,System.Boolean]|System.Func`2[T,System.Int32]	0	#42	equals|getHashCode	1	0	150
+M	8	100704966	Create	#4036	24	System.Collections.Generic.EqualityComparer`1[T] Create[TKey](System.Func`2[T,TKey], System.Collections.Generic.IEqualityComparer`1[TKey])	#4036	System.Func`2[T,TKey]|System.Collections.Generic.IEqualityComparer`1[TKey]	1	#42	keySelector|keyComparer	1	0	150
+M	8	100704967	Equals	#4036	20	Boolean Equals(T, T)	#48	T|T	0	#42	x|y	2	0	1478
+M	8	100704968	#51	#4036	20	Int32 GetHashCode(T)	#53	T	0	#42	obj	1	0	1478
+M	8	100704969	System.Collections.IEqualityComparer.GetHashCode	#4036	36	Int32 System.Collections.IEqualityComparer.GetHashCode(System.Object)	#53	#25	0	#42	obj	1	0	481
+M	8	100704970	System.Collections.IEqualityComparer.Equals	#4036	36	Boolean System.Collections.IEqualityComparer.Equals(System.Object, System.Object)	#48	#50	0	#42	x|y	2	0	481
+M	8	100704971	#506	#4036	36	Int32 IndexOf(T[], T, Int32, Int32)	#53	#498	0	#42	#499	4	0	963
+M	8	100704972	#511	#4036	36	Int32 LastIndexOf(T[], T, Int32, Int32)	#53	#498	0	#42	#499	4	0	963
+M	1	100704973	.ctor	#4036	36	#54			0	#55		0	0	6276
+M	1	100704974	.cctor	#4036	168	#340			0	#55		0	0	6289
+M	16	385881610	Default	#4036	24	System.Collections.Generic.EqualityComparer`1[T] Default	#4036		0	#343		0	0	0
+M	4	67117691	#4035	#4036	168	System.Collections.Generic.EqualityComparer`1[T] <Default>k__BackingField	#4036		0	#391		0	0	49
+M	128	33557105	<>c	#4036	36	System.Collections.Generic.EqualityComparer`1+<>c[T]	System.Collections.Generic.EqualityComparer`1+<>c		0	#251		0	0	#394
+M	128	33557106	<>c__DisplayClass5_0`1	#4036	36	System.Collections.Generic.EqualityComparer`1+<>c__DisplayClass5_0`1[T,TKey]	System.Collections.Generic.EqualityComparer`1+<>c__DisplayClass5_0`1		0	#251		0	0	#2296
+R	10328,10329,10330,10331,10332,10333,10334,10335,10336,10337,0,1,2,3,4,5,6,7,10338,10339,10340,10341,10342,10343

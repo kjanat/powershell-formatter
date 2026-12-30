@@ -204,6 +204,11 @@ foreach ($t in [Nullable], [Globalization.HebrewCalendar], [Globalization.HijriC
 	Add-TypeMetadata $t
 }
 Write-MetadataBatch
+# Keep the comparer bases so closed receivers can inherit their
+# contravariant IComparer<T> and IEqualityComparer<T> interfaces.
+Add-TypeMetadata ([Collections.Generic.Comparer[object]].GetGenericTypeDefinition())
+Add-TypeMetadata ([Collections.Generic.EqualityComparer[object]].GetGenericTypeDefinition())
+Write-MetadataBatch
 $text = ($output -join "`n") + "`n"
 $path = Join-Path $PSScriptRoot 'src/members/reflection/types.tsv'
 [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
