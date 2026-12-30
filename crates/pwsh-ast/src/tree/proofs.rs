@@ -71,7 +71,7 @@ fn traversal() {
         children: 0..1,
     };
     let tree = ManuallyDrop::new(Ast {
-        source: String::new(),
+        source: Default::default(),
         tokens: vec![],
         lines: crate::LineIndex::new(""),
         entries: vec![child, parent],
