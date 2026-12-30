@@ -10,7 +10,7 @@ pub(in crate::members) fn time_span(value: &Value) -> Option<i64> {
             parse_duration(&data::scalar_string(value)?)
         }
         Value::Null | Value::AutomationNull | Value::Boolean(_) => None,
-        v => i64::try_from(data::integer(v)?).ok(),
+        v => v.integer_as::<i64>(),
     }
 }
 
@@ -85,7 +85,7 @@ fn duration(neg: bool, days: u64, h: u64, m: u64, seconds: &str) -> Option<i64> 
     i64::try_from(signed).ok()
 }
 fn as_i64(v: &Value) -> Option<i64> {
-    i64::try_from(data::integer(v)?).ok()
+    v.integer_as::<i64>()
 }
 fn clock(args: &[Value]) -> Option<i64> {
     let (h, m, s, ms, us) = match args {
@@ -111,7 +111,7 @@ fn clock(args: &[Value]) -> Option<i64> {
 }
 fn kind(v: &Value) -> Option<DateTimeKind> {
     let index = match v {
-        Value::Enum("DateTimeKind", index) => *index,
+        Value::Enum(pwsh_runtime::EnumValue::DateTimeKind(kind)) => return Some(*kind),
         Value::Null | Value::Boolean(_) => return None,
         _ => {
             let text = data::scalar_string(v)?;
@@ -131,12 +131,7 @@ fn kind(v: &Value) -> Option<DateTimeKind> {
             }
         }
     };
-    match index {
-        0 => Some(DateTimeKind::Unspecified),
-        1 => Some(DateTimeKind::Utc),
-        2 => Some(DateTimeKind::Local),
-        _ => None,
-    }
+    DateTimeKind::try_from(index).ok()
 }
 pub(in crate::members) fn construct(ty: &str, key: &str, args: &[Value]) -> Option<Value> {
     let key = key.to_ascii_lowercase();
@@ -179,7 +174,8 @@ pub(in crate::members) fn construct(ty: &str, key: &str, args: &[Value]) -> Opti
         && (args.len() == 2
             || matches!(args, [Value::DateOnly(_), Value::TimeOnly(_), _])
             || args.len() >= 9
-            || (args.len() >= 7 && matches!(last, Value::Enum("DateTimeKind", _))))
+            || (args.len() >= 7
+                && matches!(last, Value::Enum(pwsh_runtime::EnumValue::DateTimeKind(_)))))
         && let Some(k) = kind(last)
     {
         kind_value = k;
@@ -301,7 +297,7 @@ Unspecified, Utc, Local""#
                 Value::CultureComponent(_)
                     | Value::DateOnly(_)
                     | Value::TimeOnly(_)
-                    | Value::Enum("DateTimeKind", _)
+                    | Value::Enum(pwsh_runtime::EnumValue::DateTimeKind(_))
             ) {
                 continue;
             }

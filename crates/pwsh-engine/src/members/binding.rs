@@ -3,7 +3,14 @@
 //! mutate a reference or a borrowed span while considering other candidates.
 use super::catalog::Operation;
 use super::*;
+use smallvec::SmallVec;
+use std::cell::OnceCell;
 use std::cmp::Ordering;
+
+#[cfg(test)]
+thread_local! {
+    static CLASSIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(super) use super::catalog::Param;
 
@@ -33,8 +40,17 @@ impl Overload {
     }
 }
 
-impl Param {
+trait Parameter {
+    fn actual(frame: &Frame<'_>, v: &Value) -> Self;
+    fn effective_element(self, frame: &Frame<'_>, arg: &Value) -> Option<Param>;
+    fn element(self) -> Option<Param>;
+    fn rank(self, source: Param) -> u16;
+}
+
+impl Parameter for Param {
     fn actual(frame: &Frame<'_>, v: &Value) -> Self {
+        #[cfg(test)]
+        CLASSIFICATIONS.set(CLASSIFICATIONS.get() + 1);
         use Param::*;
         match v {
             Value::Null | Value::AutomationNull => Null,
@@ -71,16 +87,17 @@ impl Param {
             Value::Decimal(_) => Decimal,
             Value::Double(_) => Double,
             Value::Single(_) => Float,
-            Value::TypeCode(_) => TypeCode,
-            Value::Enum("StringComparison", _) => StringComparison,
-            Value::Enum("StringSplitOptions", _) => StringSplitOptions,
-            Value::Enum("NormalizationForm", _) => NormalizationForm,
-            Value::Enum("System.Reflection.BindingFlags" | "BindingFlags", _) => BindingFlags,
-            Value::Enum("System.Reflection.MemberTypes" | "MemberTypes", _) => MemberTypes,
-            Value::Enum("System.Reflection.CallingConventions" | "CallingConventions", _) => {
-                CallingConventions
-            }
-            Value::Enum(..) | Value::MemberType(_) => Enum,
+            Value::Enum(pwsh_runtime::EnumValue::TypeCode(_)) => TypeCode,
+            Value::Enum(pwsh_runtime::EnumValue::StringComparison(_)) => StringComparison,
+            Value::Enum(pwsh_runtime::EnumValue::StringSplitOptions(_)) => StringSplitOptions,
+            Value::Enum(
+                pwsh_runtime::EnumValue::NormalizationForm(_)
+                | pwsh_runtime::EnumValue::UninitializedNormalizationForm,
+            ) => NormalizationForm,
+            Value::Enum(pwsh_runtime::EnumValue::BindingFlags(_)) => BindingFlags,
+            Value::Enum(pwsh_runtime::EnumValue::MemberTypes(_)) => MemberTypes,
+            Value::Enum(pwsh_runtime::EnumValue::CallingConventions(_)) => CallingConventions,
+            Value::Enum(_) => Enum,
             Value::Object(h) => match frame.inspect(*h) {
                 Ok(o) => match o {
                     pwsh_runtime::Object::Array(a) if a.dimensions().len() == 1 => {
@@ -155,29 +172,88 @@ impl Param {
             _ => catalog::RANKS[source as usize][self as usize],
         }
     }
+}
 
-    fn conversion(self, frame: &Frame<'_>, value: &Value, source: Param) -> u16 {
-        if matches!(
-            self,
-            Self::RefDateOnly | Self::RefInt | Self::RefObject | Self::RefTimeOnly
-        ) && let Value::Object(h) = value
-            && let Ok(input) = frame.reference_value(*h)
-        {
-            return self.rank(Self::actual(frame, input));
+/// Metadata lasts for one resolution. A reference can change between calls,
+/// so its current referent and any inferred array element stay local too.
+struct Argument<'a> {
+    value: &'a Value,
+    actual: Param,
+    referent: Option<Param>,
+    constraint: Option<Param>,
+    element: OnceCell<Option<Param>>,
+}
+
+impl<'a> Argument<'a> {
+    fn new(frame: &Frame<'_>, value: &'a Value) -> Self {
+        let actual = Param::actual(frame, value);
+        let referent = match value {
+            Value::Object(h) if actual == Param::Reference => frame
+                .reference_value(*h)
+                .ok()
+                .map(|value| Param::actual(frame, value)),
+            _ => None,
+        };
+        Self {
+            value,
+            actual,
+            referent,
+            constraint: None,
+            element: OnceCell::new(),
         }
-        self.rank(source)
+    }
+
+    fn conversion(&self, target: Param) -> u16 {
+        use Param::*;
+        match target {
+            RefDateOnly | RefInt | RefObject | RefTimeOnly => {
+                target.rank(self.referent.unwrap_or(self.actual))
+            }
+            _ => target.rank(self.actual),
+        }
+    }
+
+    // Inspect a homogeneous Object[] only for competing array conversions,
+    // even if several overloads tie on it.
+    fn element(&self, frame: &Frame<'_>) -> Option<Param> {
+        *self
+            .element
+            .get_or_init(|| self.actual.effective_element(frame, self.value))
+    }
+
+    fn constrain(&mut self, ast: &pwsh_ast::Ast, id: pwsh_ast::NodeId) {
+        if let pwsh_ast::Node::ConvertExpression {
+            type_constraint, ..
+        } = &ast[id]
+            && let pwsh_ast::Node::TypeConstraint { type_name } = &ast[*type_constraint]
+        {
+            // An explicit [object] cast constrains the signature even though
+            // its operand retains the original CLR runtime type.
+            let name: &str = &type_name.full_name;
+            let name = name
+                .split_once('.')
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("system"))
+                .map_or(name, |(_, suffix)| suffix);
+            self.constraint = Some(match name {
+                n if n.eq_ignore_ascii_case("object") => Param::Object,
+                n if n.eq_ignore_ascii_case("object[]") => Param::ObjectArray,
+                n if n.eq_ignore_ascii_case("array") => Param::Array,
+                n if n.eq_ignore_ascii_case("type") => Param::Type,
+                _ => self.actual,
+            });
+        }
     }
 }
 
 // Compare as in PowerShell 7.7.1 Adapter.CompareOverloadCandidates. Each
 // argument votes on the better conversion, weighted by position. The
 // magnitude of a rank difference does not change the weight of the vote.
-fn preference(frame: &Frame<'_>, args: &[Value], a: &Overload, b: &Overload) -> Ordering {
+fn preference(frame: &Frame<'_>, args: &[Argument<'_>], a: &Overload, b: &Overload) -> Ordering {
     let mut score = 0i64;
     let mut specificity = 0i64;
     let mut different = false;
     for (i, arg) in args.iter().enumerate() {
-        let src = Param::actual(frame, arg);
+        let src = arg.actual;
         let x = a.parameter(i, src, args.len());
         let y = b.parameter(i, src, args.len());
         if x == y {
@@ -185,12 +261,12 @@ fn preference(frame: &Frame<'_>, args: &[Value], a: &Overload, b: &Overload) -> 
         }
         different = true;
         let weight = (args.len() - i) as i64;
-        let rx = x.conversion(frame, arg, src);
-        let ry = y.conversion(frame, arg, src);
+        let rx = arg.conversion(x);
+        let ry = arg.conversion(y);
         let mut vote = rx.cmp(&ry);
         if rx == catalog::UNRELATED_ARRAYS
             && ry == rx
-            && let Some(element) = src.effective_element(frame, arg)
+            && let Some(element) = arg.element(frame)
             && let (Some(left), Some(right)) = (x.element(), y.element())
         {
             vote = left.rank(element).cmp(&right.rank(element));
@@ -216,11 +292,8 @@ fn preference(frame: &Frame<'_>, args: &[Value], a: &Overload, b: &Overload) -> 
     let expanded = |o: &Overload| {
         o.variadic
             && (args.len() != o.params.len()
-                || o.parameter(
-                    o.required,
-                    Param::actual(frame, &args[o.required]),
-                    args.len(),
-                ) != o.params[o.required])
+                || o.parameter(o.required, args[o.required].actual, args.len())
+                    != o.params[o.required])
     };
     match (expanded(a), expanded(b)) {
         // With identical expanded parameter lists the later candidate
@@ -268,34 +341,7 @@ pub(super) fn select(
         .then(|| &method.overloads[0])
         .ok_or(Failure::Missing);
     }
-    let mut constraints = Vec::new();
-    if method.overloads.len() > 1
-        && let Some((ast, ids)) = syntax
-    {
-        for (i, (&id, value)) in ids.iter().zip(args).enumerate() {
-            if let pwsh_ast::Node::ConvertExpression {
-                type_constraint, ..
-            } = &ast[id]
-                && let pwsh_ast::Node::TypeConstraint { type_name } = &ast[*type_constraint]
-            {
-                // An explicit [object] cast constrains the signature even
-                // though its operand retains the original CLR runtime type.
-                let ty = match type_name
-                    .full_name
-                    .to_ascii_lowercase()
-                    .trim_start_matches("system.")
-                {
-                    "object" => Param::Object,
-                    "object[]" => Param::ObjectArray,
-                    "array" => Param::Array,
-                    "type" => Param::Type,
-                    _ => Param::actual(frame, value),
-                };
-                constraints.push((i, ty));
-            }
-        }
-    }
-    choose_constrained(frame, method, args, &constraints)
+    choose_constrained(frame, method, args, syntax)
 }
 
 pub(super) fn choose(
@@ -303,40 +349,50 @@ pub(super) fn choose(
     method: &Member,
     args: &[Value],
 ) -> Result<&'static Overload, Failure> {
-    choose_constrained(frame, method, args, &[])
+    choose_constrained(frame, method, args, None)
 }
 
 fn choose_constrained(
     frame: &Frame<'_>,
     method: &Member,
     args: &[Value],
-    constraints: &[(usize, Param)],
+    syntax: Option<(&pwsh_ast::Ast, &[pwsh_ast::NodeId])>,
 ) -> Result<&'static Overload, Failure> {
     let mut best = None;
     let mut ambiguous = false;
     let mut constrained = false;
-    let mut candidates = method.overloads.iter().filter(|o| o.accepts(args.len()));
+    let argc = args.len();
+    let mut candidates = method.overloads.iter().filter(|o| o.accepts(argc));
     let first = candidates.next().ok_or(Failure::Missing)?;
     // A sole non-variadic declaration uses the parameter marshaller's
     // diagnostics even when a value has no conversion.
     if method.overloads.len() == 1 && !first.variadic && args.len() == first.params.len() {
         return Ok(first);
     }
+    let mut args: SmallVec<[Argument<'_>; 6]> =
+        args.iter().map(|v| Argument::new(frame, v)).collect();
+    if method.overloads.len() > 1
+        && let Some((ast, ids)) = syntax
+    {
+        for (arg, &id) in args.iter_mut().zip(ids) {
+            arg.constrain(ast, id);
+        }
+    }
+
     for candidate in std::iter::once(first).chain(candidates) {
-        if args.iter().enumerate().any(|(i, arg)| {
-            let source = Param::actual(frame, arg);
-            candidate
-                .parameter(i, source, args.len())
-                .conversion(frame, arg, source)
-                == 0
-        }) {
+        if args
+            .iter()
+            .enumerate()
+            .any(|(i, arg)| arg.conversion(candidate.parameter(i, arg.actual, argc)) == 0)
+        {
             continue;
         }
         // Direct casts constrain viable candidates. When no signature
         // satisfies every cast, rank the entire viable set instead.
-        let exact = constraints
-            .iter()
-            .all(|&(i, ty)| candidate.params.get(i) == Some(&ty));
+        let exact = args.iter().enumerate().all(|(i, arg)| {
+            arg.constraint
+                .is_none_or(|ty| candidate.params.get(i) == Some(&ty))
+        });
         if constrained && !exact {
             continue;
         }
@@ -344,7 +400,7 @@ fn choose_constrained(
             best = None;
             constrained = true;
         }
-        match best.map(|other| preference(frame, args, candidate, other)) {
+        match best.map(|other| preference(frame, &args, candidate, other)) {
             None | Some(Ordering::Greater) => {
                 best = Some(candidate);
                 ambiguous = false;
@@ -376,7 +432,7 @@ impl Call<'_> {
         Error::Invocation {
             span: self.span,
             id: "MethodCountCouldNotFindBest",
-            message: invoke::count_error(self.method.name, self.args.len()),
+            message: invoke::count_error(self.method.operation.name(), self.args.len()),
         }
     }
     pub fn null(&self, name: &str) -> Error {
@@ -423,7 +479,7 @@ impl Call<'_> {
             id: "MethodArgumentConversionInvalidCastArgument",
             message: format!(
                 r#"Cannot convert argument "{parameter}", with value: "{text}", for "{}" to type "System.Type": "Cannot convert the "{text}" value of type "{from}" to type "System.Type".""#,
-                self.method.name
+                self.method.operation.name()
             ),
         })
     }
@@ -434,6 +490,40 @@ mod tests {
     use super::*;
     use Param::*;
     use pwsh_runtime::Session;
+
+    #[test]
+    fn repeated_candidate_comparisons_share_argument_types() {
+        let mut session = Session::default();
+        let mut frame = session.frame();
+        let index = catalog::lookup(Receiver::String, "INDEXOF").unwrap();
+        CLASSIFICATIONS.set(0);
+        choose(&frame, index, &[string("x"), Value::Int32(0)]).unwrap();
+        assert_eq!(CLASSIFICATIONS.get(), 2);
+
+        let array = Value::Object(frame.array(vec![Value::Int32(1), Value::Int32(2)]).unwrap());
+        CLASSIFICATIONS.set(0);
+        let arg = Argument::new(&frame, &array);
+        assert_eq!(CLASSIFICATIONS.get(), 1);
+        for _ in 0..3 {
+            assert_eq!(arg.element(&frame), Some(Int));
+        }
+        assert_eq!(CLASSIFICATIONS.get(), 3);
+    }
+
+    #[test]
+    fn reference_metadata_expires_at_the_call_boundary() {
+        let mut session = Session::default();
+        let mut frame = session.frame();
+        let cell = frame.reference(Value::Int32(1)).unwrap();
+        let value = Value::Object(cell);
+        CLASSIFICATIONS.set(0);
+        let arg = Argument::new(&frame, &value);
+        assert_eq!(arg.conversion(RefInt), RefInt.rank(Int));
+        assert_eq!(arg.conversion(RefObject), RefObject.rank(Int));
+        assert_eq!(CLASSIFICATIONS.get(), 2);
+        frame.set_reference(cell, string("updated")).unwrap();
+        assert_eq!(Argument::new(&frame, &value).referent, Some(String));
+    }
 
     #[test]
     fn ranking_selects_typed_signatures_before_any_marshalling() {
@@ -453,7 +543,10 @@ mod tests {
             selected(
                 Receiver::Converter,
                 "CONVERT",
-                &[id.clone(), Value::TypeCode(9)]
+                &[
+                    id.clone(),
+                    Value::from(pwsh_runtime::enums::TypeCode::Int32)
+                ]
             )
             .unwrap(),
             [Object, TypeCode]
@@ -474,7 +567,10 @@ mod tests {
             selected(
                 Receiver::String,
                 "INDEXOF",
-                &[value.clone(), Value::Enum("StringComparison", 4)]
+                &[
+                    value.clone(),
+                    Value::from(pwsh_runtime::enums::StringComparison::Ordinal)
+                ]
             )
             .unwrap(),
             [String, StringComparison]

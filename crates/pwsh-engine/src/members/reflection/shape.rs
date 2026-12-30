@@ -134,7 +134,7 @@ pub(super) fn interfaces(name: &str) -> Cow<'static, str> {
     generics::interfaces(name).map_or(Cow::Borrowed(""), Cow::Owned)
 }
 pub(super) fn can_widen(input: &str, target: &str) -> bool {
-    let primitive = |n: &str| const_flag(n, "ISPRIMITIVE") == Some(true);
+    let primitive = |n: &str| const_flag(n, Property::IsPrimitive) == Some(true);
     primitive(input) && primitive(target) && invoke::can_widen(simple(input), simple(target))
 }
 pub(super) fn subtype(candidate: &str, parent: &str) -> bool {
@@ -207,31 +207,29 @@ fn direct_match(
         if a == b || same_array_storage(a, b) {
             return true;
         }
-        if const_flag(a, "ISVALUETYPE") == Some(true) {
+        if const_flag(a, Property::IsValueType) == Some(true) {
             return false;
         }
         (candidate, target) = (a, b);
     }
 }
-pub(super) fn const_flag(name: &str, key: &str) -> Option<bool> {
-    if !catalog::is_flag(key) {
-        return None;
-    }
+pub(super) fn const_flag(name: &str, key: Property) -> Option<bool> {
+    let flag = catalog::flag_bit(key)?;
     if let Some(t) = catalog::lookup(name) {
-        return t.flag(key);
+        return Some(t.flag(flag));
     }
     if parameter(name).is_some() {
         return Some(matches!(
             key,
-            "ISGENERICPARAMETER"
-                | "ISGENERICTYPEPARAMETER"
-                | "CONTAINSGENERICPARAMETERS"
-                | "ISVISIBLE"
-                | "ISPUBLIC"
-                | "ISCLASS"
-                | "ISAUTOLAYOUT"
-                | "ISANSICLASS"
-                | "ISSECURITYCRITICAL"
+            Property::IsGenericParameter
+                | Property::IsGenericTypeParameter
+                | Property::ContainsGenericParameters
+                | Property::IsVisible
+                | Property::IsPublic
+                | Property::IsClass
+                | Property::IsAutoLayout
+                | Property::IsAnsiClass
+                | Property::IsSecurityCritical
         ));
     }
     if generic(name) != name
@@ -239,11 +237,11 @@ pub(super) fn const_flag(name: &str, key: &str) -> Option<bool> {
         && let Some(t) = catalog::lookup(generic(name))
     {
         return match key {
-            "ISCONSTRUCTEDGENERICTYPE" => Some(true),
-            "ISGENERICTYPEDEFINITION" | "CONTAINSGENERICPARAMETERS" | "ISTYPEDEFINITION" => {
-                Some(false)
-            }
-            _ => t.flag(key),
+            Property::IsConstructedGenericType => Some(true),
+            Property::IsGenericTypeDefinition
+            | Property::ContainsGenericParameters
+            | Property::IsTypeDefinition => Some(false),
+            _ => Some(t.flag(flag)),
         };
     }
     let array = rank(name).is_some();
@@ -252,19 +250,25 @@ pub(super) fn const_flag(name: &str, key: &str) -> Option<bool> {
     let function = name.ends_with(')');
     let compound = array || pointer || byref || function;
     Some(match key {
-        "ISARRAY" => array,
-        "ISSZARRAY" => array && name.ends_with("[]"),
-        "ISVARIABLEBOUNDARRAY" => array && !name.ends_with("[]"),
-        "ISPOINTER" => pointer,
-        "ISBYREF" => byref,
-        "HASELEMENTTYPE" => array || pointer || byref,
-        "ISFUNCTIONPOINTER" => function,
-        "ISUNMANAGEDFUNCTIONPOINTER" => function && name.starts_with("unmanaged "),
-        "ISGENERICTYPE" | "ISCONSTRUCTEDGENERICTYPE" => !compound && name.contains("[["),
-        "ISSEALED" | "ISSERIALIZABLE" => array,
-        "ISTYPEDEFINITION" => !compound && !name.contains("[["),
-        "ISCLASS" | "ISVISIBLE" | "ISPUBLIC" | "ISAUTOLAYOUT" | "ISANSICLASS"
-        | "ISSECURITYCRITICAL" => true,
+        Property::IsArray => array,
+        Property::IsSZArray => array && name.ends_with("[]"),
+        Property::IsVariableBoundArray => array && !name.ends_with("[]"),
+        Property::IsPointer => pointer,
+        Property::IsByRef => byref,
+        Property::HasElementType => array || pointer || byref,
+        Property::IsFunctionPointer => function,
+        Property::IsUnmanagedFunctionPointer => function && name.starts_with("unmanaged "),
+        Property::IsGenericType | Property::IsConstructedGenericType => {
+            !compound && name.contains("[[")
+        }
+        Property::IsSealed | Property::IsSerializable => array,
+        Property::IsTypeDefinition => !compound && !name.contains("[["),
+        Property::IsClass
+        | Property::IsVisible
+        | Property::IsPublic
+        | Property::IsAutoLayout
+        | Property::IsAnsiClass
+        | Property::IsSecurityCritical => true,
         _ => false,
     })
 }

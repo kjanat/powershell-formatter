@@ -1,4 +1,6 @@
 use super::*;
+use crate::utf16::Buffer;
+use crate::utf16::Utf16;
 use pwsh_runtime::ClrString;
 use std::borrow::Cow;
 
@@ -18,11 +20,7 @@ pub(super) fn date_text(
     };
     // Only a single UTF-16 code unit denotes a standard format specifier.
     // Custom patterns may include supplementary or unpaired units verbatim.
-    let units: Cow<'_, [u16]> = match fmt {
-        ClrString::Null => Cow::Borrowed(&[]),
-        ClrString::Text(s) => Cow::Owned(s.encode_utf16().collect()),
-        ClrString::Utf16(s) => Cow::Borrowed(s),
-    };
+    let units = Utf16::clr(fmt);
     let spec = match units.as_ref() {
         [] => Some('G'),
         [unit] => Some(char::from_u32(u32::from(*unit)).ok_or_else(error)?),
@@ -102,7 +100,7 @@ pub(super) fn date_text(
             'u' => "yyyy-MM-dd HH:mm:ss'Z'".into(),
             _ => return Err(error()),
         };
-        Cow::Owned(pattern.encode_utf16().collect())
+        Utf16::encode(&pattern)
     } else {
         units
     };
@@ -137,7 +135,7 @@ pub(super) fn date_text(
         }
     }
     let mut stream = pattern.iter().copied().peekable();
-    let mut out = Vec::with_capacity(pattern.len());
+    let mut out = Buffer::with_capacity(pattern.len());
     while let Some(unit) = stream.next() {
         let single = unit == u16::from(b'%');
         let unit = if single {

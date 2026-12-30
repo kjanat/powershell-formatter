@@ -1,5 +1,7 @@
 //! The pinned ICU profile supplies public culture metadata and all date patterns.
 use super::*;
+use crate::members::catalog::Operation as Op;
+use pwsh_runtime::enums::CultureTypes;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -102,7 +104,7 @@ pub(super) fn profile(name: &str) -> Option<&'static Profile> {
         .or_else(|| exact("en-US"))
 }
 
-fn custom_field(c: &CultureInfo, key: &str) -> Option<Value> {
+fn custom_field(c: &CultureInfo, key: Property) -> Option<Value> {
     let (main, sort) = c
         .split_once('_')
         .map_or((c.as_ref(), None), |(main, sort)| (main, Some(sort)));
@@ -114,21 +116,27 @@ fn custom_field(c: &CultureInfo, key: &str) -> Option<Value> {
     let base = exact(language);
     let neutral = region.is_none();
     Some(match key {
-        "PARENT" => Value::Culture(c.parent(c.rsplit_once(['-', '_']).map_or("", |(p, _)| p))),
-        "ISNEUTRALCULTURE" => Value::Boolean(neutral),
-        "CULTURETYPES" => Value::Enum(
-            "System.Globalization.CultureTypes",
-            if neutral { 9 } else { 10 },
+        Property::Parent => {
+            Value::Culture(c.parent(c.rsplit_once(['-', '_']).map_or("", |(p, _)| p)))
+        }
+        Property::IsNeutralCulture => Value::Boolean(neutral),
+        Property::CultureTypes => Value::from(
+            CultureTypes::USER_CUSTOM
+                | if neutral {
+                    CultureTypes::NEUTRAL
+                } else {
+                    CultureTypes::SPECIFIC
+                },
         ),
-        "LCID" => Value::Int32(4096),
-        "KEYBOARDLAYOUTID" => Value::Int32(1033),
-        "IETFLANGUAGETAG" => string(c.as_ref()),
-        "TWOLETTERISOLANGUAGENAME" => string(language),
-        "THREELETTERISOLANGUAGENAME" => string(base.map_or("", |p| p.three)),
-        "THREELETTERWINDOWSLANGUAGENAME" => string("ZZZ"),
-        "DISPLAYNAME" | "ENGLISHNAME" | "NATIVENAME" => {
+        Property::Lcid => Value::Int32(4096),
+        Property::KeyboardLayoutId => Value::Int32(1033),
+        Property::IetfLanguageTag => string(c.as_ref()),
+        Property::TwoLetterISOLanguageName => string(language),
+        Property::ThreeLetterISOLanguageName => string(base.map_or("", |p| p.three)),
+        Property::ThreeLetterWindowsLanguageName => string("ZZZ"),
+        Property::DisplayName | Property::EnglishName | Property::NativeName => {
             let label = base.map_or(language, |p| {
-                if key == "NATIVENAME" {
+                if key == Property::NativeName {
                     p.native
                 } else {
                     p.english
@@ -145,7 +153,7 @@ fn custom_field(c: &CultureInfo, key: &str) -> Option<Value> {
             static SCRIPTS: LazyLock<HashMap<&str, &str>> =
                 LazyLock::new(|| labels(include_str!("scripts.tsv")));
             let sort_label = sort.map(|code| {
-                if key != "DISPLAYNAME" {
+                if key != Property::DisplayName {
                     return format!("Sort Order={code}");
                 }
                 if code.len() == 4 && code.is_ascii() {
@@ -228,18 +236,18 @@ pub(in crate::members) fn culture_info(name: &str, overrides: bool) -> Option<Cu
 pub(super) fn field(
     frame: &mut Frame<'_>,
     c: &CultureInfo,
-    key: &str,
+    key: Property,
     span: Span,
 ) -> Result<Output, Error> {
     let component = |name| Value::CultureComponent(c.component(name));
     Ok(Some(match key {
-        "NAME" => string(c.as_ref()),
-        "ISREADONLY" => Value::Boolean(c.is_read_only()),
-        "USEUSEROVERRIDE" => Value::Boolean(c.use_user_override()),
-        "DATETIMEFORMAT" => component("DateTimeFormatInfo"),
-        "NUMBERFORMAT" => component("NumberFormatInfo"),
-        "TEXTINFO" => component("TextInfo"),
-        "COMPAREINFO" => component("CompareInfo"),
+        Property::Name => string(c.as_ref()),
+        Property::IsReadOnly => Value::Boolean(c.is_read_only()),
+        Property::UseUserOverride => Value::Boolean(c.use_user_override()),
+        Property::DateTimeFormat => component("DateTimeFormatInfo"),
+        Property::NumberFormat => component("NumberFormatInfo"),
+        Property::TextInfo => component("TextInfo"),
+        Property::CompareInfo => component("CompareInfo"),
         _ => {
             if exact(c).is_none()
                 && let Some(field) = custom_field(c, key)
@@ -248,20 +256,22 @@ pub(super) fn field(
             }
             let Some(p) = profile(c) else { return Ok(None) };
             match key {
-                "DISPLAYNAME" => string(p.display),
-                "ENGLISHNAME" => string(p.english),
-                "NATIVENAME" => string(p.native),
-                "IETFLANGUAGETAG" => string(p.tag),
-                "TWOLETTERISOLANGUAGENAME" => string(p.two),
-                "THREELETTERISOLANGUAGENAME" => string(p.three),
-                "THREELETTERWINDOWSLANGUAGENAME" => string(p.windows),
-                "LCID" => Value::Int32(p.lcid),
-                "KEYBOARDLAYOUTID" => Value::Int32(p.keyboard),
-                "CULTURETYPES" => Value::Enum("System.Globalization.CultureTypes", p.flags),
-                "ISNEUTRALCULTURE" => Value::Boolean(p.flags & 1 != 0),
-                "PARENT" => Value::Culture(c.parent(p.parent)),
-                "CALENDAR" => component(p.calendar),
-                "OPTIONALCALENDARS" => {
+                Property::DisplayName => string(p.display),
+                Property::EnglishName => string(p.english),
+                Property::NativeName => string(p.native),
+                Property::IetfLanguageTag => string(p.tag),
+                Property::TwoLetterISOLanguageName => string(p.two),
+                Property::ThreeLetterISOLanguageName => string(p.three),
+                Property::ThreeLetterWindowsLanguageName => string(p.windows),
+                Property::Lcid => Value::Int32(p.lcid),
+                Property::KeyboardLayoutId => Value::Int32(p.keyboard),
+                Property::CultureTypes => {
+                    Value::from(CultureTypes::try_from(p.flags).expect("catalog culture flags"))
+                }
+                Property::IsNeutralCulture => Value::Boolean(p.flags & 1 != 0),
+                Property::Parent => Value::Culture(c.parent(p.parent)),
+                Property::Calendar => component(p.calendar),
+                Property::OptionalCalendars => {
                     let items: Vec<_> = p
                         .optional
                         .split('|')
@@ -284,30 +294,32 @@ pub(super) fn field(
         }
     }))
 }
-pub(super) fn component_field(c: &CultureComponent, key: &str) -> Option<Value> {
+pub(super) fn component_field(c: &CultureComponent, key: Property) -> Option<Value> {
     Some(match (c.type_name, key) {
-        ("CompareInfo", "NAME") | ("TextInfo", "CULTURENAME") => string(c.name.clone()),
-        ("NumberFormatInfo", "NUMBERDECIMALSEPARATOR") => {
+        ("CompareInfo", Property::Name) | ("TextInfo", Property::CultureName) => {
+            string(c.name.clone())
+        }
+        ("NumberFormatInfo", Property::NumberDecimalSeparator) => {
             string(Culture::lookup(&c.name, 'N')?.decimal.to_string())
         }
-        ("NumberFormatInfo", "NUMBERGROUPSEPARATOR") => {
+        ("NumberFormatInfo", Property::NumberGroupSeparator) => {
             string(Culture::lookup(&c.name, 'N')?.group.to_string())
         }
         ("DateTimeFormatInfo", key) => {
             let f = match key {
-                "SHORTDATEPATTERN" => 'd',
-                "LONGDATEPATTERN" => 'D',
-                "LONGTIMEPATTERN" => 'T',
-                "SHORTTIMEPATTERN" => 't',
-                "MONTHDAYPATTERN" => 'm',
-                "YEARMONTHPATTERN" => 'y',
-                "ISREADONLY" => return Some(Value::Boolean(c.read_only)),
+                Property::ShortDatePattern => 'd',
+                Property::LongDatePattern => 'D',
+                Property::LongTimePattern => 'T',
+                Property::ShortTimePattern => 't',
+                Property::MonthDayPattern => 'm',
+                Property::YearMonthPattern => 'y',
+                Property::IsReadOnly => return Some(Value::Boolean(c.read_only)),
                 _ => return None,
             };
             string(profile(&c.name)?.patterns(f).next()?)
         }
-        (_, "ISREADONLY") => Value::Boolean(c.read_only),
-        (_, "TWODIGITYEARMAX") if c.type_name.ends_with("Calendar") => {
+        (_, Property::IsReadOnly) => Value::Boolean(c.read_only),
+        (_, Property::TwoDigitYearMax) if c.type_name.ends_with("Calendar") => {
             // Optional calendars can have a different year window than the default.
             Value::Int32(match c.type_name {
                 "GregorianCalendar" => 2049,
@@ -327,18 +339,18 @@ pub(super) fn component_field(c: &CultureComponent, key: &str) -> Option<Value> 
 impl Call<'_> {
     pub(super) fn culture(&self, frame: &mut Frame<'_>, c: &CultureInfo) -> Result<Output, Error> {
         Ok(Some(match (self.method, self.args) {
-            ("ToString", []) => string(c.as_ref()),
-            ("Clone", []) => Value::Culture(c.writable_copy()),
-            ("ClearCachedData", []) => {
+            (Op::ToString, []) => string(c.as_ref()),
+            (Op::Clone, []) => Value::Culture(c.writable_copy()),
+            (Op::ClearCachedData, []) => {
                 frame.clear_culture_cache();
                 return Ok(None);
             }
-            ("GetConsoleFallbackUICulture", []) => {
+            (Op::GetConsoleFallbackUICulture, []) => {
                 let name = exact(c).map_or("", |p| p.fallback);
                 Value::Culture(c.console_fallback(name))
             }
-            ("GetFormat", [Value::Null]) => Value::Null,
-            ("GetFormat", [v]) => {
+            (Op::GetFormat, [Value::Null]) => Value::Null,
+            (Op::GetFormat, [v]) => {
                 let ty = match v {
                     Value::Type(t) => t.clone(),
                     Value::String(t) if let Ok(Value::Type(ty)) = types::literal(t, self.span) => {
@@ -362,8 +374,8 @@ impl Call<'_> {
                     _ => Value::Null,
                 }
             }
-            ("set_NumberFormat" | "set_DateTimeFormat", [v]) => {
-                let ty = if self.method == "set_NumberFormat" {
+            (Op::WriteNumberFormat | Op::WriteDateTimeFormat, [v]) => {
+                let ty = if self.method == Op::WriteNumberFormat {
                     "NumberFormatInfo"
                 } else {
                     "DateTimeFormatInfo"

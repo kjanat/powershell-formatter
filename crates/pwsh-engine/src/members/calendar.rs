@@ -2,6 +2,7 @@
 use super::scalars::Culture;
 use super::*;
 use crate::data;
+use crate::members::catalog::Operation as Op;
 use pwsh_runtime::CultureComponent;
 use pwsh_runtime::CultureInfo;
 use pwsh_runtime::DateTime;
@@ -60,7 +61,7 @@ pub(super) fn cast(
             scalars::invoke(
                 frame,
                 value,
-                "ToDateTime",
+                Op::ToDateTime,
                 &[Value::Culture("".into())],
                 span,
                 &failure,
@@ -83,7 +84,7 @@ const DAY: i64 = 86_400 * SECOND;
 const FILE_EPOCH: i64 = 504_911_232_000_000_000;
 
 struct Call<'a> {
-    method: &'a str,
+    method: Op,
     args: &'a [Value],
     span: Span,
     exception: &'a dyn Fn(&'static str, String) -> Error,
@@ -95,14 +96,14 @@ impl Call<'_> {
         Error::Invocation {
             span: self.span,
             id: "MethodCountCouldNotFindBest",
-            message: invoke::count_error(self.method, self.args.len()),
+            message: invoke::count_error(self.method.name(), self.args.len()),
         }
     }
     fn conversion(&self, value: &Value, ty: &str, param: &str) -> Error {
         invoke::conversion_error(
             value,
             ty,
-            self.method,
+            self.method.name(),
             if self.bound { "0" } else { param },
             self.span,
         )
@@ -126,7 +127,7 @@ impl Call<'_> {
 pub(super) fn invoke(
     frame: &mut Frame<'_>,
     receiver: &Value,
-    method: &str,
+    method: Op,
     args: &[Value],
     span: Span,
     exception: &dyn Fn(&'static str, String) -> Error,
@@ -139,15 +140,15 @@ pub(super) fn invoke(
         exception,
         bound,
     };
-    if let Some(key) = method.strip_prefix("get_") {
-        return property(frame, receiver, &identifier(key), span)?
+    if let Some(key) = Property::getter(method) {
+        return property(frame, receiver, key, span)?
             .map(Some)
             .ok_or_else(|| call.missing());
     }
     match receiver {
         Value::DateTime(date) => call.date(frame, *date),
         Value::Culture(c) => call.culture(frame, c),
-        _ if method == "ToString" => secondary_text(receiver)
+        _ if method == Op::ToString => secondary_text(receiver)
             .map(string)
             .map(Some)
             .ok_or_else(|| call.missing()),
@@ -158,7 +159,7 @@ pub(super) fn invoke(
 pub(super) fn property(
     frame: &mut Frame<'_>,
     receiver: &Value,
-    key: &str,
+    key: Property,
     span: Span,
 ) -> Result<Output, Error> {
     Ok(match receiver {
@@ -166,9 +167,16 @@ pub(super) fn property(
         Value::Culture(c) => culture::field(frame, c, key, span)?,
         Value::CultureComponent(c) => culture::component_field(c, key),
         Value::TimeSpan(t) => dates::span_field(*t, key),
-        Value::DateOnly(n) if key == "DAYNUMBER" => Some(Value::Int32(*n)),
+        Value::DateOnly(n) if key == Property::DayNumber => Some(Value::Int32(*n)),
         Value::DateOnly(n)
-            if matches!(key, "YEAR" | "MONTH" | "DAY" | "DAYOFWEEK" | "DAYOFYEAR") =>
+            if matches!(
+                key,
+                Property::Year
+                    | Property::Month
+                    | Property::Day
+                    | Property::DayOfWeek
+                    | Property::DayOfYear
+            ) =>
         {
             DateTime::new(i64::from(*n) * DAY, DateTimeKind::Unspecified)
                 .and_then(|d| dates::field(d, key))
@@ -176,13 +184,13 @@ pub(super) fn property(
         Value::TimeOnly(n)
             if matches!(
                 key,
-                "HOUR"
-                    | "MINUTE"
-                    | "SECOND"
-                    | "MILLISECOND"
-                    | "MICROSECOND"
-                    | "NANOSECOND"
-                    | "TICKS"
+                Property::Hour
+                    | Property::Minute
+                    | Property::Second
+                    | Property::Millisecond
+                    | Property::Microsecond
+                    | Property::Nanosecond
+                    | Property::Ticks
             ) =>
         {
             DateTime::new(*n, DateTimeKind::Unspecified).and_then(|d| dates::field(d, key))

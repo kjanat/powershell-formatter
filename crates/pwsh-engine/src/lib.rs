@@ -3,6 +3,7 @@ mod commands;
 mod data;
 mod expressions;
 mod members;
+mod utf16;
 pub use commands::Event;
 pub use commands::Progress;
 use expressions::enumerable;
@@ -357,6 +358,16 @@ fn store(
         // Variables copy a boxed value type. Object slots retain the box,
         // even in a chain that also assigns to a variable.
         match target {
+            Target::Member(receiver, key, span) if frame.is_managed(&receiver) => {
+                frame
+                    .invoke_managed(
+                        &receiver,
+                        &format!("set_{key}"),
+                        &[],
+                        std::slice::from_ref(&value),
+                    )
+                    .map_err(|e| members::managed_error(span, e))?;
+            }
             Target::Member(Value::Object(h), key, span)
                 if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
                     && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
@@ -1143,7 +1154,9 @@ pub fn invoke_bound(
     let Value::Object(handle) = *member.value() else {
         return Err(Error::ExpectedMember);
     };
-    if !matches!(session.inspect(handle), Ok(Object::Member(_))) {
+    if !matches!(session.inspect(handle), Ok(Object::Member(_)))
+        && !matches!(session.inspect(handle), Ok(Object::Managed(m)) if m.receiver().is_some())
+    {
         return Err(Error::ExpectedMember);
     }
     for arg in arguments {

@@ -14,6 +14,7 @@ pub(super) mod serialization;
 mod strings;
 pub(super) mod types;
 use pwsh_runtime::CursorKind;
+use pwsh_runtime::EnumValue;
 
 mod invoke;
 pub(super) use invoke::invoke;
@@ -21,6 +22,7 @@ pub(super) use invoke::invoke_expression;
 
 use super::Error;
 use super::identifier;
+use catalog::Property;
 use pwsh_ast::Span;
 use pwsh_runtime::BoundMember;
 use pwsh_runtime::DictionaryView;
@@ -28,6 +30,7 @@ use pwsh_runtime::Frame;
 use pwsh_runtime::Handle;
 use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
+use pwsh_runtime::Operation;
 use pwsh_runtime::Order;
 use pwsh_runtime::Value;
 use pwsh_runtime::ViewKind;
@@ -89,7 +92,7 @@ enum Receiver {
 
 fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
     Some(match value {
-        Value::TypeCode(_) => Receiver::TypeCode,
+        Value::Enum(EnumValue::TypeCode(_)) => Receiver::TypeCode,
         Value::DateTime(_) => Receiver::DateTime,
         Value::DateOnly(_)
         | Value::TimeOnly(_)
@@ -100,20 +103,12 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Comparer(_) => Receiver::Comparer,
         Value::StreamingContext(_) => Receiver::Context,
         Value::NullString => Receiver::NullString,
-        // These enums expose the same CLR enum adapter and overload metadata.
+        Value::Enum(EnumValue::StringSplitOptions(_)) => Receiver::Options,
         Value::Enum(
-            serialization::STATES
-            | "System.Globalization.CompareOptions"
-            | "DayOfWeek"
-            | "System.Globalization.CultureTypes"
-            | "DateTimeKind"
-            | "StringComparison"
-            | crate::commands::ACTION_TYPE,
-            _,
-        ) => Receiver::Comparison,
-        Value::Enum("StringSplitOptions", _) => Receiver::Options,
-        Value::Enum("NormalizationForm", _) => Receiver::Normalization,
-        Value::Enum("System.Management.Automation.PSMemberTypes", _) => Receiver::MemberType,
+            EnumValue::NormalizationForm(_) | EnumValue::UninitializedNormalizationForm,
+        ) => Receiver::Normalization,
+        Value::Enum(EnumValue::PSMemberTypes(_)) => Receiver::MemberType,
+        Value::Enum(_) => Receiver::Comparison,
         Value::String(_) | Value::Utf16(_) => Receiver::String,
         Value::Type(_) => Receiver::Type,
         Value::Metadata(_) => Receiver::Secondary,
@@ -131,7 +126,6 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Decimal(_) => Receiver::Decimal,
 
         Value::Char(_) => Receiver::Char,
-        Value::MemberType(_) => Receiver::MemberType,
         Value::Object(h) => match frame.inspect(*h).ok()? {
             Object::Dictionary(d) => match d.order() {
                 Order::Ordered => Receiver::Ordered,
@@ -141,6 +135,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
             Object::Array(_) => Receiver::Array,
             Object::List(_) => Receiver::Entries,
             Object::Reference(_) => Receiver::Reference,
+            Object::Managed(_) => return None,
             Object::FormatterConverter => Receiver::Converter,
             Object::FieldCursor(_) => Receiver::FieldCursor,
             Object::Field(_) => Receiver::Field,
@@ -159,7 +154,7 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
             Object::Entry(_) => Receiver::Entry,
             Object::View(v) if v.kind == ViewKind::Entries => Receiver::Entries,
             Object::StringCollection(_) => Receiver::StringCollection,
-            Object::Member(m) => match m.kind {
+            Object::Member(m) => match m.operation.kind() {
                 MemberKind::Method => Receiver::Method,
                 MemberKind::ParameterizedProperty => Receiver::Property,
             },
@@ -175,8 +170,6 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
 /// Static adapter metadata shared by all receivers of a given type.
 /// Only a captured member needs to clone and retain the receiver.
 struct Member {
-    name: &'static str,
-    kind: MemberKind,
     operation: catalog::Operation,
     overloads: &'static [binding::Overload],
     signatures: &'static [&'static str],
@@ -205,28 +198,34 @@ fn resolve(frame: &Frame<'_>, receiver: &Value, key: &str) -> Option<BoundMember
     let method = catalog::lookup(receiver_type(frame, receiver)?, key)?;
     Some(BoundMember {
         receiver: receiver.clone(),
-        name: method.name,
-        kind: method.kind,
+        operation: method.operation,
     })
+}
+
+fn bound_method(frame: &Frame<'_>, member: &BoundMember) -> Option<&'static Member> {
+    catalog::lookup_operation(receiver_type(frame, &member.receiver)?, member.operation)
 }
 
 fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<String>, Error> {
     let Member {
         signatures: definitions,
         ..
-    } = lookup_method(frame, &m.receiver, m.name).ok_or(Error::Unsupported(span))?;
+    } = bound_method(frame, m).ok_or(Error::Unsupported(span))?;
     // CLR arrays synthesize Get, Set and Address for the element type and
     // rank. Other methods are inherited unchanged from Array and IList.
     if let Value::Object(h) = m.receiver
         && let Ok(Object::Array(a)) = frame.inspect(h)
-        && matches!(m.name, "Get" | "Set" | "Address")
+        && matches!(
+            m.operation,
+            Operation::Get | Operation::Set | Operation::Address
+        )
     {
         let element = a.element_type();
         let ty = types::type_text(&format!("System.{element}"));
         let indices = vec!["int "; a.dimensions().len()].join(", ");
-        let signature = match m.name {
-            "Get" => format!("{ty} Get({indices})"),
-            "Set" => format!("void Set({indices}, {ty} )"),
+        let signature = match m.operation {
+            Operation::Get => format!("{ty} Get({indices})"),
+            Operation::Set => format!("void Set({indices}, {ty} )"),
             _ => {
                 let (prefix, _) = definitions[0].split_once(" Address(").unwrap();
                 let assembly = prefix.strip_prefix("System.Object").unwrap();
@@ -270,19 +269,19 @@ pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec
 fn dictionary_property(
     frame: &mut Frame<'_>,
     h: Handle,
-    key: &str,
+    key: Property,
     span: Span,
 ) -> Result<Option<Value>, Error> {
     let Ok(Object::Dictionary(d)) = frame.inspect(h) else {
         return Err(Error::ExpectedDictionary(span));
     };
     Ok(Some(match key {
-        "COUNT" => size(d.entries().count(), span)?,
-        "ISREADONLY" | "ISFIXEDSIZE" => Value::Boolean(frame.is_read_only(h)),
-        "ISSYNCHRONIZED" => Value::Boolean(false),
-        "SYNCROOT" => Value::Object(h),
-        "KEYS" | "VALUES" => {
-            let kind = if key == "KEYS" {
+        Property::Count => size(d.entries().count(), span)?,
+        Property::IsReadOnly | Property::IsFixedSize => Value::Boolean(frame.is_read_only(h)),
+        Property::IsSynchronized => Value::Boolean(false),
+        Property::SyncRoot => Value::Object(h),
+        Property::Keys | Property::Values => {
+            let kind = if key == Property::Keys {
                 ViewKind::Keys
             } else {
                 ViewKind::Values
@@ -307,13 +306,60 @@ fn property(
     span: Span,
 ) -> Result<Option<Value>, Error> {
     let unsupported = || Error::Unsupported(span);
+    if let Value::Object(h) = receiver {
+        match frame.inspect(*h).map_err(|_| unsupported())? {
+            Object::Managed(_) => {
+                return frame
+                    .managed_member(receiver.clone(), key)
+                    .map(Some)
+                    .map_err(|e| managed_error(span, e));
+            }
+            Object::Dictionary(map) if let Some(value) = map.get(key) => {
+                return Ok(Some(value.clone()));
+            }
+            _ => {}
+        }
+    }
+    let id = Property::from_key(folded);
+    if let Value::Type(name) = receiver
+        && frame.has_managed_type(name)
+    {
+        match id {
+            Property::FullName => return Ok(Some(Value::String(name.clone()))),
+            Property::Name => return Ok(Some(string(name.rsplit('.').next().unwrap()))),
+            _ => {}
+        }
+    }
+    if id != Property::Other
+        && let Some(value) = adapted_property(frame, receiver, id, span)?
+    {
+        return Ok(Some(value));
+    }
+    if let Some(mut method) = resolve(frame, receiver, folded) {
+        method.receiver = frame
+            .copy_entry(method.receiver)
+            .map_err(|_| unsupported())?;
+        return Ok(Some(Value::Object(
+            frame.bind(method).map_err(|_| unsupported())?,
+        )));
+    }
+    Ok(None)
+}
+
+fn adapted_property(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    folded: Property,
+    span: Span,
+) -> Result<Option<Value>, Error> {
+    let unsupported = || Error::Unsupported(span);
     if let Some(value) = calendar::property(frame, receiver, folded, span)? {
         return Ok(Some(value));
     }
     if let Value::StreamingContext(bits) = receiver {
         match folded {
-            "STATE" => return Ok(Some(serialization::state(*bits))),
-            "CONTEXT" => return Ok(Some(Value::Null)),
+            Property::State => return Ok(Some(Value::from(*bits))),
+            Property::Context => return Ok(Some(Value::Null)),
             _ => {}
         }
     }
@@ -327,16 +373,14 @@ fn property(
     }
     if let Value::Object(h) = receiver {
         match frame.inspect(*h).map_err(|_| unsupported())? {
+            Object::Managed(_) => return Ok(None),
             Object::FormatterConverter => {}
-            Object::Dictionary(map) => {
-                if let Some(value) = map.get(key) {
-                    return Ok(Some(value.clone()));
-                }
+            Object::Dictionary(_) => {
                 if let Some(value) = dictionary_property(frame, *h, folded, span)? {
                     return Ok(Some(value));
                 }
             }
-            Object::Reference(_) if folded == "VALUE" => {
+            Object::Reference(_) if folded == Property::Value => {
                 return Ok(Some(
                     frame
                         .reference_value(*h)
@@ -362,7 +406,7 @@ fn property(
                 kind: ViewKind::Entries,
                 ..
             }) => match folded {
-                "CAPACITY" => {
+                Property::Capacity => {
                     return size(
                         frame
                             .list_root(*h)
@@ -372,16 +416,16 @@ fn property(
                     )
                     .map(Some);
                 }
-                "COUNT" => {
+                Property::Count => {
                     return match frame.list_count(*h) {
                         Ok(n) => size(n, span).map(Some),
                         Err(_) => Ok(Some(Value::Null)),
                     };
                 }
-                "ISREADONLY" | "ISFIXEDSIZE" | "ISSYNCHRONIZED" => {
+                Property::IsReadOnly | Property::IsFixedSize | Property::IsSynchronized => {
                     return Ok(Some(Value::Boolean(false)));
                 }
-                "SYNCROOT" => {
+                Property::SyncRoot => {
                     return Ok(Some(Value::Object(
                         frame.list_root(*h).map_err(|_| unsupported())?,
                     )));
@@ -390,9 +434,9 @@ fn property(
             },
             Object::Reference(_) => {}
             Object::StringCollection(items) => match folded {
-                "SYNCROOT" => return Ok(Some(receiver.clone())),
-                "COUNT" => return size(items.len(), span).map(Some),
-                "ISFIXEDSIZE" | "ISREADONLY" | "ISSYNCHRONIZED" => {
+                Property::SyncRoot => return Ok(Some(receiver.clone())),
+                Property::Count => return size(items.len(), span).map(Some),
+                Property::IsFixedSize | Property::IsReadOnly | Property::IsSynchronized => {
                     return Ok(Some(Value::Boolean(false)));
                 }
                 _ => {}
@@ -400,28 +444,30 @@ fn property(
             Object::Array(a) if let Some(kind) = a.sequence() => {
                 if kind == pwsh_runtime::MetadataSequence::CustomAttributes {
                     match folded {
-                        "COUNT" => return size(a.len(), span).map(Some),
-                        "ISREADONLY" => return Ok(Some(Value::Boolean(true))),
+                        Property::Count => return size(a.len(), span).map(Some),
+                        Property::IsReadOnly => return Ok(Some(Value::Boolean(true))),
                         _ => {}
                     }
                 }
             }
             Object::Array(a) => match folded {
-                "LENGTH" | "COUNT" => return size(a.len(), span).map(Some),
-                "LONGLENGTH" => return Ok(Some(Value::Int64(a.len() as i64))),
-                "RANK" => return size(a.dimensions().len(), span).map(Some),
-                "ISFIXEDSIZE" => return Ok(Some(Value::Boolean(true))),
-                "ISREADONLY" | "ISSYNCHRONIZED" => return Ok(Some(Value::Boolean(false))),
-                "SYNCROOT" => return Ok(Some(receiver.clone())),
+                Property::Length | Property::Count => return size(a.len(), span).map(Some),
+                Property::LongLength => return Ok(Some(Value::Int64(a.len() as i64))),
+                Property::Rank => return size(a.dimensions().len(), span).map(Some),
+                Property::IsFixedSize => return Ok(Some(Value::Boolean(true))),
+                Property::IsReadOnly | Property::IsSynchronized => {
+                    return Ok(Some(Value::Boolean(false)));
+                }
+                Property::SyncRoot => return Ok(Some(receiver.clone())),
                 _ => {}
             },
             Object::Entry(entry) => match folded {
-                "KEY" => return Ok(Some(entry.0.clone())),
-                "VALUE" => return Ok(Some(entry.1.clone())),
+                Property::Key => return Ok(Some(entry.0.clone())),
+                Property::Value => return Ok(Some(entry.1.clone())),
                 _ => {}
             },
             Object::View(v) => match folded {
-                "SYNCROOT" if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
+                Property::SyncRoot if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
                 {
                     return Ok(Some(Value::Object(
                         frame
@@ -429,37 +475,37 @@ fn property(
                             .map_err(|_| unsupported())?,
                     )));
                 }
-                "ISFIXEDSIZE" | "ISREADONLY" if v.kind == ViewKind::Entries => {
+                Property::IsFixedSize | Property::IsReadOnly if v.kind == ViewKind::Entries => {
                     return Ok(Some(Value::Boolean(false)));
                 }
-                "ISFIXEDSIZE" | "ISREADONLY" if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
+                Property::IsFixedSize | Property::IsReadOnly if matches!(frame.inspect(v.dictionary),Ok(Object::Dictionary(d)) if d.order()==Order::Ordered) =>
                 {
                     return Ok(Some(Value::Boolean(true)));
                 }
-                "COUNT" | "ISSYNCHRONIZED" | "SYNCROOT" => {
+                Property::Count | Property::IsSynchronized | Property::SyncRoot => {
                     return dictionary_property(frame, v.dictionary, folded, span);
                 }
                 _ => {}
             },
             Object::Member(m) => {
-                let parameterized = m.kind == MemberKind::ParameterizedProperty;
+                let parameterized = m.operation.kind() == MemberKind::ParameterizedProperty;
                 match folded {
-                    "NAME" => return Ok(Some(string(m.name))),
-                    "VALUE" => return Ok(Some(receiver.clone())),
-                    "MEMBERTYPE" => return Ok(Some(Value::MemberType(m.kind))),
-                    "ISINSTANCE" => return Ok(Some(Value::Boolean(true))),
-                    "ISGETTABLE" if parameterized => return Ok(Some(Value::Boolean(true))),
-                    "ISSETTABLE" if parameterized => {
-                        return Ok(Some(Value::Boolean(m.name == "Item")));
+                    Property::Name => return Ok(Some(string(m.operation.name()))),
+                    Property::Value => return Ok(Some(receiver.clone())),
+                    Property::MemberType => return Ok(Some(Value::from(m.operation.kind()))),
+                    Property::IsInstance => return Ok(Some(Value::Boolean(true))),
+                    Property::IsGettable if parameterized => return Ok(Some(Value::Boolean(true))),
+                    Property::IsSettable if parameterized => {
+                        return Ok(Some(Value::Boolean(m.operation == Operation::Item)));
                     }
-                    "TYPENAMEOFVALUE" => {
-                        return Ok(Some(string(match m.name {
-                            "Chars" => "System.Char",
-                            "Item" => "System.Object",
+                    Property::TypeNameOfValue => {
+                        return Ok(Some(string(match m.operation {
+                            Operation::Chars => "System.Char",
+                            Operation::Item => "System.Object",
                             _ => "System.Management.Automation.PSMethod",
                         })));
                     }
-                    "OVERLOADDEFINITIONS" => {
+                    Property::OverloadDefinitions => {
                         let definitions = signatures(frame, m, span)?;
                         return Ok(Some(Value::Object(frame.string_collection(definitions))));
                     }
@@ -468,19 +514,13 @@ fn property(
             }
         }
     }
-    if let Some(mut method) = resolve(frame, receiver, folded) {
-        method.receiver = frame
-            .copy_entry(method.receiver)
-            .map_err(|_| unsupported())?;
-        return Ok(Some(Value::Object(
-            frame.bind(method).map_err(|_| unsupported())?,
-        )));
-    }
     Ok(match (receiver, folded) {
-        (Value::Null | Value::AutomationNull, "LENGTH" | "COUNT") => Some(Value::Int32(0)),
-        (Value::Utf16(text), "LENGTH") => Some(size(text.len(), span)?),
-        (Value::Decimal(d), "SCALE") => Some(Value::Byte(d.scale())),
-        (Value::String(text), "LENGTH") => Some(size(text.encode_utf16().count(), span)?),
+        (Value::Null | Value::AutomationNull, Property::Length | Property::Count) => {
+            Some(Value::Int32(0))
+        }
+        (Value::Utf16(text), Property::Length) => Some(size(text.len(), span)?),
+        (Value::Decimal(d), Property::Scale) => Some(Value::Byte(d.scale())),
+        (Value::String(text), Property::Length) => Some(size(text.encode_utf16().count(), span)?),
         (Value::Object(h), _)
             if matches!(
                 frame.inspect(*h),
@@ -492,7 +532,7 @@ fn property(
         {
             None
         }
-        (_, "COUNT" | "LENGTH") => Some(Value::Int32(1)),
+        (_, Property::Count | Property::Length) => Some(Value::Int32(1)),
         _ => None,
     })
 }
@@ -589,6 +629,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 .as_deref()
                 .unwrap_or("System.Management.Automation.PSReference")
                 .into(),
+            Object::Managed(m)=>m.type_name(),
             Object::FormatterConverter=>"System.Runtime.Serialization.FormatterConverter".into(),
             Object::FieldCursor(_) => "System.Runtime.Serialization.SerializationInfoEnumerator".into(),
             Object::Field(_) => "System.Runtime.Serialization.SerializationEntry".into(),
@@ -606,14 +647,13 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 ViewKind::Keys => "System.Collections.Hashtable+KeyCollection".to_owned(),
                 ViewKind::Values => "System.Collections.Hashtable+ValueCollection".to_owned(),
             },
-            Object::Member(m) => match m.kind {
+            Object::Member(m) => match m.operation.kind() {
                 MemberKind::Method => method_type(frame, m, span)?,
                 MemberKind::ParameterizedProperty => {
                     "System.Management.Automation.PSParameterizedProperty".to_owned()
                 }
             },
         },
-        Value::TypeCode(_) => "System.TypeCode".into(),
         Value::NullString=>"System.Management.Automation.Language.NullString".into(),
         Value::DateTime(_) => "System.DateTime".into(),
         Value::DateOnly(_) => "System.DateOnly".into(),
@@ -624,10 +664,7 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::Culture(_) => "System.Globalization.CultureInfo".into(),
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Comparer(name) => types::comparer_type(name).into(),
-        Value::Enum("NormalizationForm", _) => "System.Text.NormalizationForm".into(),
-        Value::Enum(name, _) if name.starts_with("System.") => name.to_string(),
-        Value::Enum(name, _) => format!("System.{name}"),
-        Value::MemberType(_) => "System.Management.Automation.PSMemberTypes".to_owned(),
+        Value::Enum(v) => v.type_name().to_owned(),
         Value::Type(_) => "System.RuntimeType".to_owned(),
         Value::Metadata(info) => info.type_name.to_string(),
         _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
@@ -638,18 +675,21 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
     // Rectangular arrays synthesize one argument per dimension.
     if let Value::Object(h) = m.receiver
         && let Ok(Object::Array(a)) = frame.inspect(h)
-        && matches!(m.name, "Get" | "Set" | "Address")
+        && matches!(
+            m.operation,
+            Operation::Get | Operation::Set | Operation::Address
+        )
     {
         let mut args = vec!["[System.Int32@C]".to_owned(); a.dimensions().len()];
         let element = format!("[System.{}@C]", a.element_type());
-        if m.name == "Address" {
+        if m.operation == Operation::Address {
             args.push(format!(
                 "[System.Management.Automation.PSReference`1[{element}]@P]"
             ))
         } else {
             args.push(element);
         }
-        if m.name == "Set" {
+        if m.operation == Operation::Set {
             args.push("[System.Management.Automation.VOID@P]".into())
         }
         if args.len() > 17 {
@@ -666,7 +706,7 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
     }
     let Member {
         full_type: full, ..
-    } = lookup_method(frame, &m.receiver, m.name).ok_or(Error::Unsupported(span))?;
+    } = bound_method(frame, m).ok_or(Error::Unsupported(span))?;
     Ok(expand_type(full))
 }
 
@@ -710,4 +750,94 @@ pub(super) fn reference_type(
         catalog::CORE
     };
     Ok(format!("System.Management.Automation.PSReference`1[[{ty}{assembly}]]").into())
+}
+
+// GetInt32 and ToInt32 share a target, while ToType and Parse supply
+// a dynamic target. Keep the conversion code until the data conversion API.
+trait ConversionOperation: Sized {
+    fn conversion_target(self) -> Option<pwsh_runtime::enums::TypeCode>;
+    fn conversion_to(ty: &str) -> Option<Self>;
+}
+
+macro_rules! conversions {
+    ($($type:ident => $get:ident, $to:ident;)+) => {
+        impl ConversionOperation for Operation {
+            fn conversion_target(self)->Option<pwsh_runtime::enums::TypeCode>{
+                match self {
+                    $(Self::$get | Self::$to => Some(pwsh_runtime::enums::TypeCode::$type),)+
+                    _=>None,
+                }
+            }
+            fn conversion_to(ty:&str)->Option<Self>{
+                match ty {
+                    $(stringify!($type) => Some(Self::$to),)+
+                    _=>None,
+                }
+            }
+        }
+    };
+}
+conversions! {
+    Boolean => GetBoolean, ToBoolean;
+    Byte => GetByte, ToByte;
+    Char => GetChar, ToChar;
+    DateTime => GetDateTime, ToDateTime;
+    Decimal => GetDecimal, ToDecimal;
+    Double => GetDouble, ToDouble;
+    Int16 => GetInt16, ToInt16;
+    Int32 => GetInt32, ToInt32;
+    Int64 => GetInt64, ToInt64;
+    SByte => GetSByte, ToSByte;
+    Single => GetSingle, ToSingle;
+    String => GetString, ToString;
+    UInt16 => GetUInt16, ToUInt16;
+    UInt32 => GetUInt32, ToUInt32;
+    UInt64 => GetUInt64, ToUInt64;
+}
+
+pub(crate) fn managed_error(span: Span, err: pwsh_runtime::ManagedError) -> Error {
+    use pwsh_runtime::ManagedError;
+    let id = match &err {
+        ManagedError::Conversion(_) => "MethodArgumentConversionInvalidCastArgument",
+        ManagedError::NoOverload(_) => "MethodCountCouldNotFindBest",
+        ManagedError::Ambiguous(_) => "MethodCountCouldNotFindBest",
+        ManagedError::UnknownType(_) => "TypeNotFound",
+        _ => "MethodInvocationException",
+    };
+    Error::Invocation {
+        span,
+        id,
+        message: err.to_string(),
+    }
+}
+
+pub(super) fn managed_call(
+    frame: &mut Frame<'_>,
+    receiver: &Value,
+    name: &str,
+    types: &[&str],
+    args: &[Value],
+    span: Span,
+    syntax: Option<(&pwsh_ast::Ast, &[pwsh_ast::NodeId])>,
+) -> Result<pwsh_runtime::Output, Error> {
+    use pwsh_ast::Node;
+    let mut casts = smallvec::SmallVec::<[Option<&str>; 6]>::new();
+    if let Some((ast, ids)) = syntax {
+        casts.extend(ids.iter().map(|id| match &ast[*id] {
+            Node::ConvertExpression {
+                type_constraint, ..
+            } if let Node::TypeConstraint { type_name } = &ast[*type_constraint] => {
+                Some(type_name.full_name.as_str())
+            }
+            _ => None,
+        }))
+    }
+    frame
+        .invoke_managed_with(receiver, name, types, args, &casts, &|frame, value, ty| {
+            if value.scalar_type() == Some(ty) || matches!(value, Value::NullString) {
+                return Some(value.clone());
+            }
+            crate::data::convert(frame, ty, value.clone(), span).ok()
+        })
+        .map_err(|e| managed_error(span, e))
 }

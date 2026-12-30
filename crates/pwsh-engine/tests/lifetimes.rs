@@ -366,7 +366,7 @@ fn assert_member(source: &str, name: &str, kind: MemberKind) {
     let Object::Member(m) = session.inspect(h).unwrap() else {
         panic!("{source}")
     };
-    assert_eq!((m.name, m.kind), (name, kind));
+    assert_eq!((m.operation.name(), m.operation.kind()), (name, kind));
 }
 
 #[test]

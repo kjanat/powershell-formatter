@@ -6,6 +6,8 @@ use super::invoke::integer_format;
 use super::invoke::integer_width;
 use super::*;
 use crate::data;
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 use pwsh_runtime::DateTime;
 use pwsh_runtime::DateTimeKind;
 use pwsh_runtime::Output;
@@ -16,7 +18,7 @@ mod format;
 pub(super) use format::Culture;
 
 struct Call<'a> {
-    method: &'a str,
+    method: Op,
     span: Span,
     bound: bool,
     exception: &'a dyn Fn(&'static str, String) -> Error,
@@ -69,73 +71,31 @@ pub(crate) fn date_string(date: DateTime) -> Option<String> {
     ))
 }
 
-pub(crate) fn member_string(value: &Value) -> Option<String> {
-    member(value).map(member_text)
-}
-
-const PS_MEMBER: &str = "System.Management.Automation.PSMemberTypes";
 fn member(value: &Value) -> Option<i32> {
-    Some(match value {
-        Value::MemberType(MemberKind::Method) => 64,
-        Value::MemberType(MemberKind::ParameterizedProperty) => 512,
-        Value::Enum(PS_MEMBER, n) => *n,
-        _ => return None,
-    })
+    match value {
+        Value::Enum(n @ EnumValue::PSMemberTypes(_)) => Some(n.bits()),
+        _ => None,
+    }
 }
 
-fn member_text(bits: i32) -> String {
-    // Enum flags are decomposed greedily, including composite names.
-    const FLAGS: &[(i32, &str)] = &[
-        (1, "AliasProperty"),
-        (2, "CodeProperty"),
-        (4, "Property"),
-        (8, "NoteProperty"),
-        (16, "ScriptProperty"),
-        (32, "PropertySet"),
-        (64, "Method"),
-        (128, "CodeMethod"),
-        (256, "ScriptMethod"),
-        (448, "Methods"),
-        (512, "ParameterizedProperty"),
-        (1024, "MemberSet"),
-        (2048, "Event"),
-        (4096, "Dynamic"),
-        (8192, "InferredProperty"),
-        (8223, "Properties"),
-        (16383, "All"),
-    ];
-    let mut left = bits;
-    let mut names = Vec::new();
-    for &(flag, name) in FLAGS.iter().rev() {
-        if left & flag == flag {
-            names.push(name);
-            left &= !flag;
-        }
-    }
-    if left != 0 || names.is_empty() {
-        return bits.to_string();
-    }
-    names.reverse();
-    names.join(", ")
-}
-
-fn code(value: &Value) -> Option<u8> {
+fn code(value: &Value) -> Option<pwsh_runtime::enums::TypeCode> {
+    use pwsh_runtime::enums::TypeCode;
     Some(match value {
-        Value::Boolean(_) => 3,
-        Value::Char(_) => 4,
-        Value::SByte(_) => 5,
-        Value::Byte(_) => 6,
-        Value::Int16(_) => 7,
-        Value::UInt16(_) => 8,
-        Value::Int32(_) | Value::MemberType(_) | Value::Enum(PS_MEMBER, _) => 9,
-        Value::UInt32(_) => 10,
-        Value::Int64(_) => 11,
-        Value::UInt64(_) => 12,
-        Value::Single(_) => 13,
-        Value::Double(_) => 14,
-        Value::Decimal(_) => 15,
-        Value::DateTime(_) => 16,
-        Value::String(_) | Value::Utf16(_) => 18,
+        Value::Boolean(_) => TypeCode::Boolean,
+        Value::Char(_) => TypeCode::Char,
+        Value::SByte(_) => TypeCode::SByte,
+        Value::Byte(_) => TypeCode::Byte,
+        Value::Int16(_) => TypeCode::Int16,
+        Value::UInt16(_) => TypeCode::UInt16,
+        Value::Int32(_) | Value::Enum(EnumValue::PSMemberTypes(_)) => TypeCode::Int32,
+        Value::UInt32(_) => TypeCode::UInt32,
+        Value::Int64(_) => TypeCode::Int64,
+        Value::UInt64(_) => TypeCode::UInt64,
+        Value::Single(_) => TypeCode::Single,
+        Value::Double(_) => TypeCode::Double,
+        Value::Decimal(_) => TypeCode::Decimal,
+        Value::DateTime(_) => TypeCode::DateTime,
+        Value::String(_) | Value::Utf16(_) => TypeCode::String,
         _ => return None,
     })
 }
@@ -239,9 +199,15 @@ fn shortest(n: i128) -> i32 {
     }
 }
 
-pub(super) fn write_bytes(receiver: &Value, method: &str) -> Option<Vec<u8>> {
+pub(super) fn write_bytes(receiver: &Value, method: Op) -> Option<Vec<u8>> {
     let (bits, width) = if let Some(p) = parts(receiver) {
-        if method.contains("Exponent") {
+        if matches!(
+            method,
+            Op::WriteExponentBigEndian
+                | Op::WriteExponentLittleEndian
+                | Op::TryWriteExponentBigEndian
+                | Op::TryWriteExponentLittleEndian
+        ) {
             (p.exponent as u128, p.exponent_bytes)
         } else {
             (p.significand, p.bytes)
@@ -253,7 +219,15 @@ pub(super) fn write_bytes(receiver: &Value, method: &str) -> Option<Vec<u8>> {
         )
     };
     let mut bytes = bits.to_le_bytes()[..width].to_vec();
-    if method.ends_with("BigEndian") {
+    if matches!(
+        method,
+        Op::WriteExponentBigEndian
+            | Op::WriteSignificandBigEndian
+            | Op::WriteBigEndian
+            | Op::TryWriteExponentBigEndian
+            | Op::TryWriteSignificandBigEndian
+            | Op::TryWriteBigEndian
+    ) {
         bytes.reverse()
     }
     Some(bytes)
@@ -275,34 +249,25 @@ fn char_equals(
             call.span,
         ));
     };
-    const NAMES: [&str; 6] = [
-        "CurrentCulture",
-        "CurrentCultureIgnoreCase",
-        "InvariantCulture",
-        "InvariantCultureIgnoreCase",
-        "Ordinal",
-        "OrdinalIgnoreCase",
-    ];
+    use pwsh_runtime::enums::NativeEnum;
+    use pwsh_runtime::enums::StringComparison;
     let mode = match comparison {
-        Value::Enum(_, n) => Some(*n),
-        Value::String(s) => NAMES
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(s))
-            .map(|n| n as i32)
+        Value::String(s) => StringComparison::named(s)
+            .map(NativeEnum::bits)
             .or_else(|| s.parse().ok()),
-        _ => data::integer(comparison).and_then(|n| i32::try_from(n).ok()),
+        _ => comparison.integer_as::<i32>(),
     };
-    let Some(mode @ 0..=5) = mode else {
+    let Some(mode) = mode.and_then(|n| StringComparison::try_from(n).ok()) else {
         let text = data::scalar_string(comparison).unwrap_or_default();
         let reason = if mode.is_some() {
             format!(
                 r#"Cannot convert value "{text}" to type "System.StringComparison" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}"."#,
-                NAMES.join(",")
+                StringComparison::NAMES.join(",")
             )
         } else {
             format!(
                 "Cannot convert value \"{text}\" to type \"System.StringComparison\". Error: \"Unable to match the identifier name {text} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}\"",
-                NAMES.join(", ")
+                StringComparison::NAMES.join(", ")
             )
         };
         return Err(call.invalid_argument(
@@ -324,7 +289,7 @@ fn char_equals(
 pub(super) fn invoke(
     frame: &mut Frame<'_>,
     receiver: &Value,
-    method: &str,
+    method: Op,
     args: &[Value],
     span: Span,
     exception: &dyn Fn(&'static str, String) -> Error,
@@ -338,15 +303,15 @@ pub(super) fn invoke(
     };
     let missing = || call.count_error(args.len());
     let result = match (method, args) {
-        ("GetTypeCode", []) => Value::TypeCode(code(receiver).ok_or_else(missing)?),
-        ("GetHashCode", []) => Value::Int32(hash(receiver).ok_or_else(missing)?),
-        ("Equals", [other]) => Value::Boolean(receiver.clr_equals(other)),
-        ("Equals", [other, mode]) if let Value::Char(c) = receiver => {
+        (Op::GetTypeCode, []) => Value::from(code(receiver).ok_or_else(missing)?),
+        (Op::GetHashCode, []) => Value::Int32(hash(receiver).ok_or_else(missing)?),
+        (Op::Equals, [other]) => Value::Boolean(receiver.clr_equals(other)),
+        (Op::Equals, [other, mode]) if let Value::Char(c) = receiver => {
             Value::Boolean(char_equals(frame, *c, other, mode, &call)?)
         }
-        ("HasFlag", [other]) if let Some(bits) = member(receiver) => match other {
+        (Op::HasFlag, [other]) if let Some(bits) = member(receiver) => match other {
             _ if let Some(flag) = member(other) => Value::Boolean(bits & flag == flag),
-            Value::TypeCode(_) | Value::Enum(..) => {
+            Value::Enum(..) => {
                 return Err(exception(
                     "ArgumentException",
                     format!(
@@ -366,8 +331,8 @@ pub(super) fn invoke(
                 return Err(call.invalid_argument(call.parameter(0,"flag"),&text,"Enum",&format!(r#"Cannot convert value "{text}" to type "System.Enum". Error: "Late bound operations cannot be performed on types or methods for which ContainsGenericParameters is true.""#)));
             }
         },
-        ("CompareTo", [Value::Null]) => Value::Int32(1),
-        ("CompareTo", [other]) if let Some(a) = member(receiver) => {
+        (Op::CompareTo, [Value::Null]) => Value::Int32(1),
+        (Op::CompareTo, [other]) if let Some(a) = member(receiver) => {
             let b = match other {
                 _ if let Some(b) = member(other) => b,
                 _ => {
@@ -382,7 +347,7 @@ pub(super) fn invoke(
             };
             Value::Int32(a.cmp(&b) as i32)
         }
-        ("CompareTo", [other]) => {
+        (Op::CompareTo, [other]) => {
             let order = compare(receiver, other).ok_or_else(|| {
                 exception(
                     "ArgumentException",
@@ -398,28 +363,28 @@ pub(super) fn invoke(
                 order as i32
             })
         }
-        ("GetByteCount", []) => Value::Int32(integer_width(receiver).ok_or_else(missing)?),
-        ("GetShortestBitLength", []) => {
+        (Op::GetByteCount, []) => Value::Int32(integer_width(receiver).ok_or_else(missing)?),
+        (Op::GetShortestBitLength, []) => {
             Value::Int32(shortest(data::integer(receiver).ok_or_else(missing)?))
         }
-        ("get_Scale", []) if let Value::Decimal(d) = receiver => Value::Byte(d.scale()),
+        (Op::ReadScale, []) if let Value::Decimal(d) = receiver => Value::Byte(d.scale()),
         (
-            "GetExponentByteCount"
-            | "GetExponentShortestBitLength"
-            | "GetSignificandByteCount"
-            | "GetSignificandBitLength",
+            Op::GetExponentByteCount
+            | Op::GetExponentShortestBitLength
+            | Op::GetSignificandByteCount
+            | Op::GetSignificandBitLength,
             [],
         ) => {
             let p = parts(receiver).ok_or_else(missing)?;
             Value::Int32(match method {
-                "GetExponentByteCount" => p.exponent_bytes as i32,
-                "GetExponentShortestBitLength" => shortest(i128::from(p.exponent)),
-                "GetSignificandByteCount" => p.bytes as i32,
+                Op::GetExponentByteCount => p.exponent_bytes as i32,
+                Op::GetExponentShortestBitLength => shortest(i128::from(p.exponent)),
+                Op::GetSignificandByteCount => p.bytes as i32,
                 _ => p.bits as i32,
             })
         }
-        ("ToString", _) => format::to_string(frame, receiver, args, &call)?,
-        (m, _) if m.starts_with("To") => conversion::convert(frame, receiver, args, &call)?,
+        (Op::ToString, _) => format::to_string(frame, receiver, args, &call)?,
+        (m, _) if auxiliary::convertible(m) => conversion::convert(frame, receiver, args, &call)?,
         // The byte[] Write... overloads are default interface methods. They
         // appear in PSMethod metadata but 7.7.1 does not bind them, even to
         // an exact Byte[] with an explicit Int32 offset. TryWrite... uses
@@ -434,15 +399,13 @@ pub(super) fn enumeration(
     receiver: &Value,
     call: &binding::Call<'_>,
 ) -> Result<Output, Error> {
-    use catalog::Operation as Op;
     let bits = |v: &Value| match v {
-        Value::TypeCode(n) => Some(i32::from(*n)),
-        Value::Enum(_, n) => Some(*n),
-        _ => member(v),
+        Value::Enum(n) => Some(n.bits()),
+        _ => None,
     };
     let n = bits(receiver).ok_or_else(|| call.missing())?;
     let result = match (call.method.operation, call.args) {
-        (Op::GetTypeCode, []) => Value::TypeCode(9),
+        (Op::GetTypeCode, []) => Value::from(pwsh_runtime::enums::TypeCode::Int32),
         (Op::GetHashCode, []) => Value::Int32(n),
         (Op::Equals, [v]) => Value::Boolean(v == receiver),
         (Op::CompareTo, [Value::Null]) => Value::Int32(1),
@@ -486,7 +449,7 @@ pub(super) fn enumeration(
             return invoke(
                 frame,
                 receiver,
-                call.method.name,
+                call.method.operation,
                 call.args,
                 call.span,
                 call.exception,

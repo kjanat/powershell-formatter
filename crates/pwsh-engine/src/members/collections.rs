@@ -2,7 +2,10 @@
 use super::auxiliary::equal;
 use super::*;
 use crate::data;
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 use pwsh_runtime::Output;
+use pwsh_runtime::enums::StringComparison;
 
 mod copy;
 mod list;
@@ -15,7 +18,7 @@ const OFFSET: &str = "Offset and length were out of bounds for the array or coun
 
 struct Call<'a> {
     h: Handle,
-    method: &'a str,
+    method: Op,
     args: &'a [Value],
     span: Span,
     exception: Exception<'a>,
@@ -48,11 +51,9 @@ impl Call<'_> {
         )
     }
     fn int(&self, v: &Value, param: &str) -> Result<i32, Error> {
-        data::integer(v)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| {
-                super::invoke::conversion_error(v, "Int32", self.method, param, self.span)
-            })
+        v.integer_as::<i32>().ok_or_else(|| {
+            super::invoke::conversion_error(v, "Int32", self.method.name(), param, self.span)
+        })
     }
     fn nonnegative(&self, v: &Value, param: &str) -> Result<usize, Error> {
         let n = self.int(v, param)?;
@@ -100,10 +101,10 @@ impl Call<'_> {
         }
     }
 
-    fn comparer(&self, frame: &Frame<'_>, arg: &Value) -> Result<Option<&'static str>, Error> {
+    fn comparer(&self, frame: &Frame<'_>, arg: &Value) -> Result<Option<StringComparison>, Error> {
         match arg {
             Value::Null => Ok(None),
-            Value::Comparer(name) => Ok(Some(name)),
+            Value::Comparer(name) => Ok(Some(*name)),
             _ => Err(self.invalid_interface(frame, arg, "comparer", "IComparer")),
         }
     }
@@ -132,7 +133,7 @@ impl Call<'_> {
         if frame.is_read_only(h)
             && matches!(
                 self.method,
-                "Insert" | "RemoveAt" | "Clear" | "Add" | "set_Item" | "Remove"
+                Op::Insert | Op::RemoveAt | Op::Clear | Op::Add | Op::WriteItem | Op::Remove
             )
         {
             return Err(self.fail(
@@ -145,13 +146,13 @@ impl Call<'_> {
         };
         let len = map.entries().len();
         let result = match (self.method, self.args) {
-            ("AsReadOnly", []) => {
+            (Op::AsReadOnly, []) => {
                 return frame
                     .read_only(h)
                     .map(|h| Some(Value::Object(h)))
                     .map_err(|e| self.runtime(e));
             }
-            ("Insert", [index, key, value]) => {
+            (Op::Insert, [index, key, value]) => {
                 let i = self.nonnegative(index, "index")?;
                 if i > len {
                     return Err(self.bad_value(
@@ -175,7 +176,7 @@ impl Call<'_> {
                 }
                 frame.insert_key(h, i, key.clone(), value.clone())
             }
-            ("RemoveAt", [index]) => {
+            (Op::RemoveAt, [index]) => {
                 let i = self.nonnegative(index, "index")?;
                 if i >= len {
                     return Err(self.bad_value("index", i as i32, &format!("less than '{len}'")));
@@ -199,15 +200,15 @@ impl Call<'_> {
             data::bind_string(f, v, self.span).ok_or(Error::Unsupported(self.span))
         };
         match (self.method, self.args) {
-            ("get_Item" | "Item", [i]) => {
+            (Op::ReadItem | Op::Item, [i]) => {
                 return Ok(Some(items[self.position(i, len, false)?].clone().into()));
             }
-            ("Add", [v]) => {
+            (Op::Add, [v]) => {
                 let s = text(frame, v)?;
                 frame.insert_string(h, len, s)
             }
-            ("Insert" | "set_Item", [i, v]) => {
-                let insert = self.method == "Insert";
+            (Op::Insert | Op::WriteItem, [i, v]) => {
+                let insert = self.method == Op::Insert;
                 let i = self.position(i, len, insert)?;
                 let s = text(frame, v)?;
                 if insert {
@@ -216,9 +217,9 @@ impl Call<'_> {
                     frame.replace_string(h, i, s)
                 }
             }
-            ("RemoveAt", [i]) => frame.remove_string(h, self.position(i, len, false)?),
-            ("Clear", []) => frame.clear_strings(h),
-            ("Contains" | "IndexOf" | "Remove", [v]) => {
+            (Op::RemoveAt, [i]) => frame.remove_string(h, self.position(i, len, false)?),
+            (Op::Clear, []) => frame.clear_strings(h),
+            (Op::Contains | Op::IndexOf | Op::Remove, [v]) => {
                 let query = text(frame, v)?;
                 let Object::StringCollection(items) =
                     frame.inspect(h).map_err(|e| self.runtime(e))?
@@ -226,7 +227,7 @@ impl Call<'_> {
                     unreachable!()
                 };
                 let found = items.iter().position(|v| v == &query);
-                if self.method == "Remove"
+                if self.method == Op::Remove
                     && let Some(i) = found
                 {
                     frame.remove_string(h, i).map_err(|e| self.runtime(e))?;
@@ -247,19 +248,19 @@ impl Call<'_> {
             unreachable!()
         };
         let keys = view.kind == ViewKind::Keys;
-        if matches!(self.method, "Insert" | "RemoveAt" | "set_Item") {
+        if matches!(self.method, Op::Insert | Op::RemoveAt | Op::WriteItem) {
             self.int(&self.args[0], "index")?;
         }
         let mut items = d.entries();
         let value = |(k, v): (&Value, &Value)| if keys { k.clone() } else { v.clone() };
         let result = match (self.method, self.args) {
-            ("Item" | "get_Item", [i]) => {
+            (Op::Item | Op::ReadItem, [i]) => {
                 let i = self.position(i, items.len(), false)?;
                 let pair = items.nth(i).unwrap();
                 self.validate_entry(frame, pair)?;
                 value(pair)
             }
-            ("Contains" | "IndexOf", [v]) => found_value(
+            (Op::Contains | Op::IndexOf, [v]) => found_value(
                 self.method,
                 items.position(|(k, x)| {
                     if keys {
@@ -269,7 +270,7 @@ impl Call<'_> {
                     }
                 }),
             ),
-            ("Add" | "Insert" | "Clear" | "Remove" | "RemoveAt" | "set_Item", _) => {
+            (Op::Add | Op::Insert | Op::Clear | Op::Remove | Op::RemoveAt | Op::WriteItem, _) => {
                 let kind = if keys { "key" } else { "value" };
                 return Err((self.exception)(
                     "NotSupportedException",
@@ -288,14 +289,14 @@ impl Call<'_> {
             unreachable!()
         };
         match (self.method, self.args) {
-            ("Add" | "Remove" | "RemoveAt" | "Insert", _) => {
-                if matches!(self.method, "Insert" | "RemoveAt") {
+            (Op::Add | Op::Remove | Op::RemoveAt | Op::Insert, _) => {
+                if matches!(self.method, Op::Insert | Op::RemoveAt) {
                     self.int(&self.args[0], "index")?;
                 }
                 Err(self.fail("NotSupportedException", "Collection was of a fixed size."))
             }
-            ("Initialize", []) => Ok(None), // CLR value types with user constructors are not representable here.
-            ("Clear", []) => {
+            (Op::Initialize, []) => Ok(None), // CLR value types with user constructors are not representable here.
+            (Op::Clear, []) => {
                 let default =
                     Value::default_for(a.element_type()).ok_or(Error::Unsupported(self.span))?;
                 for i in 0..a.len() {
@@ -305,7 +306,7 @@ impl Call<'_> {
                 }
                 Ok(None)
             }
-            ("Equals" | "GetHashCode", _) => Err(Error::Invocation {
+            (Op::Equals | Op::GetHashCode, _) => Err(Error::Invocation {
                 span: self.span,
                 id: "MethodCountCouldNotFindBest",
                 message: format!(
@@ -314,7 +315,7 @@ impl Call<'_> {
                     self.args.len()
                 ),
             }),
-            ("CompareTo", [other, comparer]) => {
+            (Op::CompareTo, [other, comparer]) => {
                 let cmp = self.comparer(frame, comparer)?;
                 if other == &Value::Null {
                     return Ok(Some(Value::Int32(1)));
@@ -362,8 +363,8 @@ impl Call<'_> {
     }
 }
 
-fn found_value(method: &str, i: Option<usize>) -> Value {
-    if method == "IndexOf" || method == "LastIndexOf" {
+fn found_value(method: Op, i: Option<usize>) -> Value {
+    if method == Op::IndexOf || method == Op::LastIndexOf {
         Value::Int32(i.map_or(-1, |i| i as i32))
     } else {
         Value::Boolean(i.is_some())
@@ -373,7 +374,7 @@ fn found_value(method: &str, i: Option<usize>) -> Value {
 pub(super) fn invoke(
     frame: &mut Frame<'_>,
     h: Handle,
-    method: &str,
+    method: Op,
     args: &[Value],
     span: Span,
     exception: Exception<'_>,
@@ -385,7 +386,7 @@ pub(super) fn invoke(
         span,
         exception,
     };
-    if method == "CopyTo" {
+    if method == Op::CopyTo {
         return call.copy(frame);
     }
     match frame.inspect(h).map_err(|e| call.runtime(e))? {
@@ -395,13 +396,13 @@ pub(super) fn invoke(
         Object::View(v) if v.kind != ViewKind::Entries => call.view(frame, *v),
         Object::View(_) | Object::List(_) => call.list(frame),
         Object::Entry(pair) => match (method, args) {
-            ("set_Key" | "set_Value", [v]) => {
+            (Op::WriteKey | Op::WriteValue, [v]) => {
                 frame
-                    .set_entry(h, method == "set_Key", v.clone())
+                    .set_entry(h, method == Op::WriteKey, v.clone())
                     .map_err(|e| call.runtime(e))?;
                 Ok(None)
             }
-            ("ToString", []) => {
+            (Op::ToString, []) => {
                 let text = |v: &Value| {
                     data::scalar_string(v)
                         .or_else(|| type_name(frame, v, span).ok())
@@ -421,7 +422,7 @@ pub(super) fn invoke(
 
 // StringComparer also implements the non-generic IComparer. For non-string
 // operands it falls back to the object's IComparable implementation.
-pub(super) fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i32> {
+pub(super) fn compare(x: &Value, y: &Value, comparer: Option<StringComparison>) -> Option<i32> {
     if x.clr_equals(y) {
         return Some(0);
     }
@@ -429,14 +430,7 @@ pub(super) fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i3
         (Value::Null, _) => Some(-1),
         (_, Value::Null) => Some(1),
         (Value::String(_) | Value::Utf16(_), Value::String(_) | Value::Utf16(_)) => {
-            let mode = match comparer {
-                Some("CurrentCultureIgnoreCase") => 1,
-                Some("InvariantCulture") => 2,
-                Some("InvariantCultureIgnoreCase") => 3,
-                Some("Ordinal") => 4,
-                Some("OrdinalIgnoreCase") => 5,
-                _ => 0,
-            };
+            let mode = comparer.unwrap_or(StringComparison::CurrentCulture);
             super::strings::compare_collection_strings(x, y, mode)
         }
         (Value::Rune(a), Value::Rune(b)) => Some(*a as i32 - *b as i32),
@@ -451,8 +445,9 @@ pub(super) fn compare(x: &Value, y: &Value, comparer: Option<&str>) -> Option<i3
             Some(a.cmp(b) as i32)
         }
         (Value::DateOnly(a), Value::DateOnly(b)) => Some(a.cmp(b) as i32),
-        (Value::Enum(kind, a), Value::Enum(other, b)) if kind == other => Some(a.cmp(b) as i32),
-        (Value::TypeCode(a), Value::TypeCode(b)) => Some(a.cmp(b) as i32),
+        (Value::Enum(a), Value::Enum(b)) if a.kind() == b.kind() => {
+            Some(a.bits().cmp(&b.bits()) as i32)
+        }
         _ => super::invoke::compare(x, y).map(|v| v as i32),
     }
 }

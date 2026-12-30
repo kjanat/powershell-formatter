@@ -1,6 +1,5 @@
 use pwsh_engine::run;
 use pwsh_engine::run_with_streams;
-use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
 use pwsh_runtime::Session;
 use pwsh_runtime::Value;
@@ -59,7 +58,7 @@ fn returned_method_roots_its_receiver_and_cycle_across_safepoints() {
     let Object::Member(m) = session.inspect(h).unwrap() else {
         panic!()
     };
-    assert_eq!(m.name, "Add");
+    assert_eq!(m.operation, pwsh_runtime::Operation::Add);
     let Value::Object(receiver) = m.receiver else {
         panic!()
     };
@@ -135,7 +134,7 @@ fn metadata_names_overloads_and_identity() {
         ),
         [
             text("ToUpper"),
-            Value::MemberType(MemberKind::Method),
+            Value::from(pwsh_runtime::enums::PSMemberTypes::METHOD),
             text("System.Management.Automation.PSMethod"),
             Value::Boolean(true),
             Value::Int32(2),

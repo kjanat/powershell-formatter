@@ -12,7 +12,7 @@ impl Call<'_> {
         scalars::invoke(
             frame,
             &Value::DateTime(d),
-            "ToString",
+            crate::members::catalog::Operation::ToString,
             &[string(format), provider.clone()],
             self.span,
             self.exception,
@@ -49,7 +49,7 @@ impl Call<'_> {
                 Value::String(s) if s.encode_utf16().count() == 1 => s.encode_utf16().next(),
                 Value::String(_) => None,
                 Value::Utf16(s) if s.len() == 1 => Some(s[0]),
-                _ => data::integer(v).and_then(|n| u16::try_from(n).ok()),
+                _ => v.integer_as::<u16>(),
             }
             .ok_or_else(|| self.conversion(v, "Char", "format"))?;
             Some(

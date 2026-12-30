@@ -1,4 +1,5 @@
 use super::*;
+use crate::members::catalog::Operation as Op;
 
 impl Call<'_> {
     fn search(
@@ -7,7 +8,7 @@ impl Call<'_> {
         indices: &[Value],
     ) -> Result<Option<usize>, Error> {
         let len = items.len();
-        let backward = self.method == "LastIndexOf";
+        let backward = self.method == Op::LastIndexOf;
         if backward && len == 0 {
             return Ok(None);
         }
@@ -65,13 +66,13 @@ impl Call<'_> {
 
     fn sorted(&self, frame: &Frame<'_>, items: &mut [Value]) -> Result<Output, Error> {
         let (range, rest) = match (self.method, self.args) {
-            ("Sort", [i, n, c]) => (self.range(i, n, items.len())?, std::slice::from_ref(c)),
-            ("BinarySearch", [i, n, rest @ ..]) if rest.len() == 2 => {
+            (Op::Sort, [i, n, c]) => (self.range(i, n, items.len())?, std::slice::from_ref(c)),
+            (Op::BinarySearch, [i, n, rest @ ..]) if rest.len() == 2 => {
                 (self.range(i, n, items.len())?, rest)
             }
             _ => (0..items.len(), self.args),
         };
-        let (query, comparer) = if self.method == "Sort" {
+        let (query, comparer) = if self.method == Op::Sort {
             (None, rest.first())
         } else {
             (rest.first(), rest.get(1))
@@ -119,13 +120,13 @@ impl Call<'_> {
         let range = matches!(frame.inspect(h),Ok(Object::List(l)) if l.is_range());
         // A range rejects trimming unconditionally. GetRange checks its
         // explicit offsets before checking for concurrent modification.
-        if self.method == "TrimToSize" && range {
+        if self.method == Op::TrimToSize && range {
             return Err(self.fail(
                 "NotSupportedException",
                 "The specified operation is not supported on Ranges.",
             ));
         }
-        if let ("GetRange", [i, count]) = (self.method, self.args) {
+        if let (Op::GetRange, [i, count]) = (self.method, self.args) {
             let r = self.range(i, count, len)?;
             return frame
                 .list_range(h, r.start, r.len())
@@ -136,10 +137,10 @@ impl Call<'_> {
             frame.list_version(h).map_err(runtime)?;
         }
         match (self.method, self.args) {
-            ("get_Capacity", []) => {
+            (Op::ReadCapacity, []) => {
                 return size(frame.list_capacity(h).map_err(runtime)?, self.span).map(Some);
             }
-            ("set_Capacity", [value]) => {
+            (Op::WriteCapacity, [value]) => {
                 let n = self.int(value, "value")?;
                 if n < 0 || (n as usize) < len {
                     return Err(self.bounds("value", "capacity was less than the current size."));
@@ -147,11 +148,11 @@ impl Call<'_> {
                 frame.set_list_capacity(h, n as usize).map_err(runtime)?;
                 return Ok(None);
             }
-            ("TrimToSize", []) => {
+            (Op::TrimToSize, []) => {
                 frame.set_list_capacity(h, len).map_err(runtime)?;
                 return Ok(None);
             }
-            ("Clone", []) => {
+            (Op::Clone, []) => {
                 return frame
                     .clone_list(h)
                     .map(|h| Some(Value::Object(h)))
@@ -161,37 +162,37 @@ impl Call<'_> {
         }
         let mut output = None;
         let (start, removed, replacement) = match (self.method, self.args) {
-            ("get_Item" | "Item", [i]) => {
+            (Op::ReadItem | Op::Item, [i]) => {
                 return frame
                     .list_item(h, self.position(i, len, false)?)
                     .map(Some)
                     .map_err(runtime);
             }
-            ("set_Item", [i, v]) => (self.position(i, len, false)?, 1, vec![v.clone()]),
-            ("Add", [v]) => {
+            (Op::WriteItem, [i, v]) => (self.position(i, len, false)?, 1, vec![v.clone()]),
+            (Op::Add, [v]) => {
                 output = Some(size(len, self.span)?);
                 (len, 0, vec![v.clone()])
             }
-            ("Insert", [i, v]) => (self.position(i, len, true)?, 0, vec![v.clone()]),
-            ("RemoveAt", [i]) => (self.position(i, len, false)?, 1, vec![]),
-            ("Clear", []) => (0, len, vec![]),
-            ("Contains" | "IndexOf" | "LastIndexOf" | "Remove", [v, indices @ ..]) => {
+            (Op::Insert, [i, v]) => (self.position(i, len, true)?, 0, vec![v.clone()]),
+            (Op::RemoveAt, [i]) => (self.position(i, len, false)?, 1, vec![]),
+            (Op::Clear, []) => (0, len, vec![]),
+            (Op::Contains | Op::IndexOf | Op::LastIndexOf | Op::Remove, [v, indices @ ..]) => {
                 let matches = frame.list_matches(h, v).map_err(runtime)?;
                 let i = self.search(matches, indices)?;
-                if self.method != "Remove" {
+                if self.method != Op::Remove {
                     return Ok(Some(found_value(self.method, i)));
                 }
                 let Some(i) = i else { return Ok(None) };
                 (i, 1, vec![])
             }
-            ("RemoveRange", [i, n]) => {
+            (Op::RemoveRange, [i, n]) => {
                 let r = self.range(i, n, len)?;
                 if r.is_empty() {
                     return Ok(None);
                 }
                 (r.start, r.len(), vec![])
             }
-            ("AddRange" | "InsertRange" | "SetRange", args) => {
+            (Op::AddRange | Op::InsertRange | Op::SetRange, args) => {
                 let (index, collection) = match args {
                     [v] => (len, v),
                     [i, v] => (self.position(i, len, true)?, v),
@@ -205,7 +206,7 @@ impl Call<'_> {
                 if more.is_empty() {
                     return Ok(None);
                 }
-                if self.method == "SetRange" {
+                if self.method == Op::SetRange {
                     if more.len() > len - index {
                         return Err(self.bounds("index", INSERT));
                     }
@@ -217,11 +218,11 @@ impl Call<'_> {
             _ => {
                 let mut items = frame.list_boxes(h).map_err(runtime)?;
                 match (self.method, self.args) {
-                    ("ToArray", _) => return self.to_array(frame, items),
-                    ("Reverse", []) => items.reverse(),
-                    ("Reverse", [i, n]) => items[self.range(i, n, len)?].reverse(),
-                    ("BinarySearch", _) => return self.sorted(frame, &mut items),
-                    ("Sort", _) => {
+                    (Op::ToArray, _) => return self.to_array(frame, items),
+                    (Op::Reverse, []) => items.reverse(),
+                    (Op::Reverse, [i, n]) => items[self.range(i, n, len)?].reverse(),
+                    (Op::BinarySearch, _) => return self.sorted(frame, &mut items),
+                    (Op::Sort, _) => {
                         self.sorted(frame, &mut items)?;
                     }
                     _ => return Err(Error::Unsupported(self.span)),

@@ -1,7 +1,7 @@
 # PowerShell values
 
 A single-threaded Rust host owns a `Session`. A `Frame` borrows it for one run.
-This crate supplies storage. Parsing and evaluation live outside the value layer.
+The runtime provides value storage and managed execution. The engine parses and evaluates PowerShell.
 
 ```rust
 use pwsh_runtime::Object;
@@ -34,6 +34,16 @@ fn main() -> Result<(), pwsh_runtime::Error> {
     Ok(())
 }
 ```
+
+## Native member calls
+
+A bound member stores its generated `Operation` and receiver. Native enum
+arguments use `Value::from(StringComparison::Ordinal)` or a checked
+`TryFrom<i32>` conversion on the enum or flag type in `pwsh_runtime::enums`.
+The engine builds static reflection tables and lookup indexes from the pinned
+metadata at compile time. The binder caches argument types for one invocation.
+String adapters borrow raw UTF-16, keep short conversions inline and reuse
+larger temporary buffers on the current thread.
 
 ## Equality and identity
 
@@ -228,3 +238,71 @@ and checks its version before access. Ordered dictionary views share the
 backing list. A shallow list copy shares boxed entries, while assigning an
 entry to a variable copies its key and value. Removing a box from the last
 list releases that edge without invalidating a retained copy.
+
+## Managed assemblies
+
+A host registers trusted PE images with `Session::load_assembly`. The session
+resolves dependencies from those images by simple assembly name. Register
+each dependency before calling code that needs it. Duplicate assembly names
+and conflicting public type names are rejected. The session owns the metadata,
+static fields and initialization state until it is dropped.
+
+```rust
+use pwsh_runtime::{ManagedError, Session, Value};
+
+fn run_example(image: &[u8]) -> Result<Option<Value>, ManagedError> {
+    let mut session = Session::default();
+    let name = session.load_assembly(image)?;
+    let result = session.frame().run_entry_point(&name, &["hello", "world"])?;
+    let console = session.take_managed_console();
+    assert_eq!(String::from_utf16_lossy(&console).trim_end(), "hello2");
+    Ok(result)
+}
+
+let image = include_bytes!("../pwsh-engine/tests/managed/Fixture.dll");
+assert_eq!(run_example(image).unwrap(), Some(Value::Int32(7)));
+```
+
+After registration, scripts evaluated by `pwsh_engine::run` can use the public
+types by name. These calls use the same session as the entry point.
+
+```powershell
+$c = [Example.Counter]::new(2)
+$c.Twice(5)                        # 9
+$c.Step = 7
+$apply = $c.Apply
+$apply.Invoke(3)                   # 10
+[Example.Demo]::Identity[int](17)  # 17
+```
+
+`Frame::invoke_managed` accepts a type or instance, method name, optional
+generic type names and argument values. Use `Frame::retain` before returning
+an object across a frame boundary. Console output is buffered separately as
+UTF-16. Drain it with `Session::take_managed_console`. A void result emits no
+pipeline record. A managed null returns `Some(Value::Null)`.
+
+The Rust crates `hao` and `hao-vm` decode ECMA-335 metadata and execute CIL.
+The interpreter handles branching, virtual and interface dispatch, closed
+generic calls, static initialization and exception handlers. Framework
+methods run through Rust implementations. The host supplies the session clock,
+local offset, processor count, platform newline and random GUID bytes.
+`Session::set_managed_limits` controls instruction count, call depth, array
+length and interpreter allocation budget per call. The console buffer is
+capped at the configured heap byte limit.
+
+Use trusted images. The interpreter limits do not sandbox the process.
+Native imports, filesystem access and installed framework probing are disabled.
+A call outside the interpreter's implemented instructions, framework methods
+or value conversions returns a managed error. Check errors before using results.
+Changes made before an exception, including array writes, can remain visible.
+
+The session tracks CIL instances, arrays, delegates, streams and mutable
+collections. At collection it follows references from static fields and live
+PowerShell handles, then disconnects unreachable cycles. Calls share one
+PowerShell handle for aliases of an exported object. Typed arrays synchronize
+by identity on each crossing, including exceptional returns.
+
+The [integration tests](../pwsh-engine/tests/managed.rs) use two small compiled
+images. Rebuild them from the adjacent C# sources with PowerShell 7.7.1 and
+`crates/pwsh-engine/tests/managed/generate.ps1`. Ordinary tests use the
+checked-in images directly with no PowerShell or .NET installation.

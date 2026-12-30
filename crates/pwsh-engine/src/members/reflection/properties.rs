@@ -1,5 +1,6 @@
 //! Type and reflected-member property access, shared with explicit getters.
 use super::*;
+use pwsh_runtime::enums::MemberTypes;
 
 pub(super) fn attribute_values(
     frame: &mut Frame<'_>,
@@ -50,7 +51,7 @@ pub(super) fn attribute_values(
 pub(in crate::members) fn property(
     frame: &mut Frame<'_>,
     receiver: &Value,
-    key: &str,
+    key: Property,
     span: Span,
 ) -> Result<Option<Value>, Error> {
     if let Value::Metadata(m) = receiver {
@@ -62,19 +63,20 @@ pub(in crate::members) fn property(
         {
             let constructor = m.name.as_deref() == Some(".ctor");
             let value = match key {
-                "DECLARINGTYPE" => Some(ty(owner)),
-                "RETURNTYPE" => Some(match m.name.as_deref() {
+                Property::DeclaringType => Some(ty(owner)),
+                Property::ReturnType => Some(match m.name.as_deref() {
                     Some("Get") => ty(inner),
                     Some("Set") => ty("System.Void"),
                     Some("Address") => ty(&format!("{inner}&")),
                     _ => Value::Null,
                 }),
-                "ISCONSTRUCTOR" => Some(Value::Boolean(constructor)),
-                "ISPUBLIC" => Some(Value::Boolean(true)),
-                "MEMBERTYPE" => Some(enum_variant(
-                    "System.Reflection.MemberTypes",
-                    if constructor { 1 } else { 8 },
-                )),
+                Property::IsConstructor => Some(Value::Boolean(constructor)),
+                Property::IsPublic => Some(Value::Boolean(true)),
+                Property::MemberType => Some(Value::from(if constructor {
+                    MemberTypes::CONSTRUCTOR
+                } else {
+                    MemberTypes::METHOD
+                })),
                 _ => None,
             };
             if value.is_some() {
@@ -82,46 +84,51 @@ pub(in crate::members) fn property(
             }
         }
         return Ok(Some(match key {
-            "NAME" => m.name.clone().map_or(Value::Null, string),
-            "FULLNAME" => string(m.text.clone()),
-            "METADATATOKEN" | "VALUE__" => Value::Int32(m.token),
-            "ATTRIBUTETYPE" | "REFLECTEDTYPE" | "TARGETTYPE" => ty(owner),
-            "INTERFACETYPE" => ty(m.name.as_deref().unwrap_or("")),
-            "DECLARINGTYPE" => ty(member.map_or("", |m| m.declaring)),
-            "FIELDTYPE" | "PROPERTYTYPE" | "RETURNTYPE" | "EVENTHANDLERTYPE" => {
-                ty(member.map_or("", |m| m.result))
-            }
-            "MEMBERTYPE" => enum_variant(
-                "System.Reflection.MemberTypes",
-                member.map_or(0, |m| m.kind),
+            Property::Name => m.name.clone().map_or(Value::Null, string),
+            Property::FullName => string(m.text.clone()),
+            Property::MetadataToken | Property::EnumValue => Value::Int32(m.token),
+            Property::AttributeType | Property::ReflectedType | Property::TargetType => ty(owner),
+            Property::InterfaceType => ty(m.name.as_deref().unwrap_or("")),
+            Property::DeclaringType => ty(member.map_or("", |m| m.declaring)),
+            Property::FieldType
+            | Property::ReflectedPropertyType
+            | Property::ReturnType
+            | Property::EventHandlerType => ty(member.map_or("", |m| m.result)),
+            Property::MemberType => Value::from(
+                MemberTypes::try_from(member.map_or(0, |m| m.kind))
+                    .map_err(|_| Error::Unsupported(span))?,
             ),
-            "ISSTATIC" => Value::Boolean(member.is_some_and(|m| m.mask & 8 != 0)),
-            "ISPUBLIC" => Value::Boolean(member.is_some_and(|m| m.mask & 16 != 0)),
-            "ISGENERICMETHOD" | "ISGENERICMETHODDEFINITION" => {
+            Property::IsStatic => Value::Boolean(member.is_some_and(|m| m.mask & 8 != 0)),
+            Property::IsPublic => Value::Boolean(member.is_some_and(|m| m.mask & 16 != 0)),
+            Property::IsGenericMethod | Property::IsGenericMethodDefinition => {
                 Value::Boolean(member.is_some_and(|m| m.generic > 0))
             }
-            "ISCONSTRUCTOR" => Value::Boolean(member.is_some_and(|m| m.kind == 1)),
-            "PACK" | "SIZE" | "CHARSET" | "VALUE"
+            Property::IsConstructor => Value::Boolean(member.is_some_and(|m| m.kind == 1)),
+            Property::Pack | Property::Size | Property::CharSet | Property::Value
                 if m.type_name.ends_with(".StructLayoutAttribute") =>
             {
                 let Some(t) = t else { return Ok(None) };
                 match key {
-                    "PACK" | "SIZE" => {
-                        Value::Int32(t.layout[if key == "PACK" { 2 } else { 3 }].parse().unwrap())
-                    }
-                    _ => string(t.layout[usize::from(key == "CHARSET")]),
+                    Property::Pack | Property::Size => Value::Int32(
+                        t.layout[if key == Property::Pack { 2 } else { 3 }]
+                            .parse()
+                            .unwrap(),
+                    ),
+                    _ => string(t.layout[usize::from(key == Property::CharSet)]),
                 }
             }
-            "INTERFACEMETHODS" | "TARGETMETHODS" if m.type_name.ends_with(".InterfaceMapping") => {
+            Property::InterfaceMethods | Property::TargetMethods
+                if m.type_name.ends_with(".InterfaceMapping") =>
+            {
                 let interface = m.name.as_deref().unwrap_or("");
                 let Some(i) = catalog::lookup(interface) else {
                     return Ok(None);
                 };
                 let Some(t) = t else { return Ok(None) };
-                let Some(map) = t.mappings.get(interface) else {
+                let Some(map) = t.mapping(interface) else {
                     return Ok(None);
                 };
-                let target = key == "TARGETMETHODS";
+                let target = key == Property::TargetMethods;
                 let methods = map[usize::from(target)]
                     .split(',')
                     .filter(|s| !s.is_empty())
@@ -149,26 +156,27 @@ pub(in crate::members) fn property(
         return Ok(Some(Value::Boolean(flag)));
     }
     if let Some(p) = parameter(name) {
-        let result = match key {
-            "NAME" => Some(string(p.parameter.name)),
-            "FULLNAME" | "ASSEMBLYQUALIFIEDNAME" | "DECLARINGMETHOD" => Some(Value::Null),
-            "METADATATOKEN" => Some(Value::Int32(p.parameter.token)),
-            "GENERICPARAMETERPOSITION" => Some(Value::Int32(p.index as i32)),
-            "GENERICPARAMETERATTRIBUTES" => Some(metadata(
-                "System.Reflection.GenericParameterAttributes",
-                p.parameter.text,
-                None,
-                None,
-                p.parameter.flags,
-            )),
-            "DECLARINGTYPE" | "REFLECTEDTYPE" => Some(ty(p.owner.name)),
-            "BASETYPE" => Some(ty(if p.parameter.flags & 8 == 0 {
-                "System.Object"
-            } else {
-                "System.ValueType"
-            })),
-            _ => None,
-        };
+        let result =
+            match key {
+                Property::Name => Some(string(p.parameter.name)),
+                Property::FullName
+                | Property::AssemblyQualifiedName
+                | Property::DeclaringMethod => Some(Value::Null),
+                Property::MetadataToken => Some(Value::Int32(p.parameter.token)),
+                Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
+                Property::GenericParameterAttributes => Some(Value::from(p.parameter.flags)),
+                Property::DeclaringType | Property::ReflectedType => Some(ty(p.owner.name)),
+                Property::BaseType => Some(ty(
+                    if !p.parameter.flags.contains(
+                        pwsh_runtime::enums::GenericParameterAttributes::NON_NULLABLE_VALUE,
+                    ) {
+                        "System.Object"
+                    } else {
+                        "System.ValueType"
+                    },
+                )),
+                _ => None,
+            };
         if result.is_some() {
             return Ok(result);
         }
@@ -177,16 +185,20 @@ pub(in crate::members) fn property(
     let compound = element(name).is_some() || function;
     let assembly = assembly(name);
     Ok(Some(match key {
-        "NAME" if function => string(""),
-        "NAME" => string(simple_name(name)),
-        "FULLNAME" | "ASSEMBLYQUALIFIEDNAME" | "NAMESPACE" if function => Value::Null,
-        "FULLNAME" => string(expand_type(name)),
-        "NAMESPACE" => generic(name)
+        Property::Name if function => string(""),
+        Property::Name => string(simple_name(name)),
+        Property::FullName | Property::AssemblyQualifiedName | Property::Namespace if function => {
+            Value::Null
+        }
+        Property::FullName => string(expand_type(name)),
+        Property::Namespace => generic(name)
             .rsplit_once('.')
             .map_or(Value::Null, |(ns, _)| string(ns)),
-        "ASSEMBLYQUALIFIEDNAME" => string(format!("{}, {assembly}", expand_type(name))),
-        "ASSEMBLY" => metadata("System.Reflection.RuntimeAssembly", assembly, None, None, 0),
-        "MODULE" => {
+        Property::AssemblyQualifiedName => string(format!("{}, {assembly}", expand_type(name))),
+        Property::Assembly => {
+            metadata("System.Reflection.RuntimeAssembly", assembly, None, None, 0)
+        }
+        Property::Module => {
             let module = module(name);
             metadata(
                 "System.Reflection.RuntimeModule",
@@ -196,71 +208,76 @@ pub(in crate::members) fn property(
                 0,
             )
         }
-        "BASETYPE" => ty(base(name)),
-        "DECLARINGTYPE" | "REFLECTEDTYPE" => ty(t.map_or("", |t| t.declaring)),
-        "UNDERLYINGSYSTEMTYPE" => receiver.clone(),
-        "METADATATOKEN" => Value::Int32(t.map_or(0x02000000, |t| t.token)),
-        "GUID" => metadata(
+        Property::BaseType => ty(base(name)),
+        Property::DeclaringType | Property::ReflectedType => ty(t.map_or("", |t| t.declaring)),
+        Property::UnderlyingSystemType => receiver.clone(),
+        Property::MetadataToken => Value::Int32(t.map_or(0x02000000, |t| t.token)),
+        Property::Guid => metadata(
             "System.Guid",
             t.map_or("00000000-0000-0000-0000-000000000000", |t| t.guid),
             None,
             None,
             0,
         ),
-        "TYPEHANDLE" => metadata(
+        Property::TypeHandle => metadata(
             "System.RuntimeTypeHandle",
             "System.RuntimeTypeHandle",
             None,
             Some(name),
             0,
         ),
-        "MEMBERTYPE" => enum_variant(
-            "System.Reflection.MemberTypes",
-            if t.is_some_and(|t| !t.declaring.is_empty()) {
-                128
-            } else {
-                32
-            },
-        ),
-        "ATTRIBUTES" => {
-            let (n, text) = t.map_or_else(
+        Property::MemberType => Value::from(if t.is_some_and(|t| !t.declaring.is_empty()) {
+            MemberTypes::NESTED_TYPE
+        } else {
+            MemberTypes::TYPE_INFO
+        }),
+        Property::Attributes => {
+            use pwsh_runtime::enums::TypeAttributes;
+            Value::from(t.map_or_else(
                 || {
                     if rank(name).is_some() {
-                        (8449, "Public, Sealed, Serializable")
+                        TypeAttributes::PUBLIC
+                            | TypeAttributes::SEALED
+                            | TypeAttributes::SERIALIZABLE
                     } else {
-                        (1, "Public")
+                        TypeAttributes::PUBLIC
                     }
                 },
-                |t| (t.attributes, t.attr_text),
-            );
-            metadata("System.Reflection.TypeAttributes", text, None, None, n)
+                |t| t.attributes,
+            ))
         }
-        "STRUCTLAYOUTATTRIBUTE" if compound || t.is_none_or(|t| t.layout[0].is_empty()) => {
+        Property::StructLayoutAttribute if compound || t.is_none_or(|t| t.layout[0].is_empty()) => {
             Value::Null
         }
-        "STRUCTLAYOUTATTRIBUTE" => metadata(
+        Property::StructLayoutAttribute => metadata(
             "System.Runtime.InteropServices.StructLayoutAttribute",
             "System.Runtime.InteropServices.StructLayoutAttribute",
             None,
             Some(name),
             0,
         ),
-        "TYPEINITIALIZER" => t
+        Property::TypeInitializer => t
             .and_then(|t| t.members().find(|m| m.name == ".cctor"))
             .map_or(Value::Null, |m| member_value(name, m)),
-        "IMPLEMENTEDINTERFACES" => types_array(frame, &interfaces(name), span)?,
-        "GENERICTYPEARGUMENTS" | "GENERICTYPEPARAMETERS" => {
+        Property::ImplementedInterfaces => types_array(frame, &interfaces(name), span)?,
+        Property::GenericTypeArguments | Property::GenericTypeParameters => {
             let definition = t.is_some_and(|t| t.name == t.definition);
-            let args = if (key == "GENERICTYPEPARAMETERS") == definition {
+            let args = if (key == Property::GenericTypeParameters) == definition {
                 generic_arguments(name)
             } else {
                 Vec::new()
             };
             array(frame, "Type", args, span)?
         }
-        "CUSTOMATTRIBUTES" => attribute_values(frame, name, None, false, true, span)?,
-        _ if key.starts_with("DECLARED") => {
-            return search::declared(frame, name, &key[8..], span).map(Some);
+        Property::CustomAttributes => attribute_values(frame, name, None, false, true, span)?,
+        Property::DeclaredConstructors
+        | Property::DeclaredEvents
+        | Property::DeclaredFields
+        | Property::DeclaredMembers
+        | Property::DeclaredMethods
+        | Property::DeclaredNestedTypes
+        | Property::DeclaredProperties => {
+            return search::declared(frame, name, key, span).map(Some);
         }
         _ => return Ok(None),
     }))

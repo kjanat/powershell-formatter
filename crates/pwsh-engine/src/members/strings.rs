@@ -1,5 +1,7 @@
 //! String overloads use UTF-16 indices, including positions in surrogate pairs.
 //! Delay conversion back to a Rust string until a method returns a string.
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 mod comparison;
 mod enumeration;
 mod split;
@@ -14,6 +16,8 @@ use super::invoke::property_error;
 use super::string;
 use crate::Error;
 use crate::data;
+use crate::utf16::Buffer;
+use crate::utf16::Utf16;
 use pwsh_ast::Span;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
@@ -26,7 +30,7 @@ type Result<T> = std::result::Result<T, Error>;
 struct Call<'a> {
     text: &'a [u16],
     overload: &'a binding::Overload,
-    method: &'a str,
+    method: Op,
     args: &'a [Value],
     span: Span,
     exception: &'a dyn Fn(&'static str, String) -> Error,
@@ -39,7 +43,8 @@ pub(super) fn invoke_utf16(
     site: &binding::Call<'_>,
     bound: Option<usize>,
 ) -> Result<Output> {
-    let (method, args, span, exception) = (site.method.name, site.args, site.span, site.exception);
+    let (method, args, span, exception) =
+        (site.method.operation, site.args, site.span, site.exception);
     let call = Call {
         text,
         overload: site.overload,
@@ -49,12 +54,12 @@ pub(super) fn invoke_utf16(
         exception,
         bound,
     };
-    if method == "CopyTo" {
+    if method == Op::CopyTo {
         call.copy_to(frame)?;
         return Ok(None);
     }
     let value = match method {
-        "Clone" | "ToString" => {
+        Op::Clone | Op::ToString => {
             if let [provider] = args
                 && !super::buffers::format_provider(provider)
             {
@@ -72,17 +77,28 @@ pub(super) fn invoke_utf16(
             }
             from_units(text, span)?
         }
-        "CompareTo" | "Equals" | "GetHashCode" | "StartsWith" | "EndsWith" | "Contains"
-        | "IndexOf" | "LastIndexOf" | "IndexOfAny" | "LastIndexOfAny" | "Replace" => {
-            call.compare(frame)?
-        }
-        "ToUpper" | "ToLower" | "ToUpperInvariant" | "ToLowerInvariant" | "ToUpperOrdinal"
-        | "ToLowerOrdinal" => call.case()?,
-        "Normalize" | "IsNormalized" => call.normalize(frame)?,
-        "Trim" | "TrimStart" | "TrimEnd" => call.trim(frame)?,
-        "Split" => call.split(frame)?,
-        "ReplaceLineEndings" => call.replace_lines(frame)?,
-        "Chars" | "get_Chars" => {
+        Op::CompareTo
+        | Op::Equals
+        | Op::GetHashCode
+        | Op::StartsWith
+        | Op::EndsWith
+        | Op::Contains
+        | Op::IndexOf
+        | Op::LastIndexOf
+        | Op::IndexOfAny
+        | Op::LastIndexOfAny
+        | Op::Replace => call.compare(frame)?,
+        Op::ToUpper
+        | Op::ToLower
+        | Op::ToUpperInvariant
+        | Op::ToLowerInvariant
+        | Op::ToUpperOrdinal
+        | Op::ToLowerOrdinal => call.case()?,
+        Op::Normalize | Op::IsNormalized => call.normalize(frame)?,
+        Op::Trim | Op::TrimStart | Op::TrimEnd => call.trim(frame)?,
+        Op::Split => call.split(frame)?,
+        Op::ReplaceLineEndings => call.replace_lines(frame)?,
+        Op::Chars | Op::ReadChars => {
             let i = call.int(0, "index")?;
             Value::Char(text.get(i as usize).copied().ok_or_else(|| {
                 exception(
@@ -91,7 +107,7 @@ pub(super) fn invoke_utf16(
                 )
             })?)
         }
-        "PadLeft" | "PadRight" | "Insert" | "Remove" | "Substring" | "ToCharArray" => {
+        Op::PadLeft | Op::PadRight | Op::Insert | Op::Remove | Op::Substring | Op::ToCharArray => {
             call.edit(frame)?
         }
         _ => return Err(call.no_overload()),
@@ -104,7 +120,7 @@ impl Call<'_> {
         Error::Invocation {
             span: self.span,
             id: "MethodCountCouldNotFindBest",
-            message: count_error(self.method, self.args.len()),
+            message: count_error(self.method.name(), self.args.len()),
         }
     }
 
@@ -121,31 +137,31 @@ impl Call<'_> {
         if matches!(v, Value::Object(_)) {
             return Err(self.no_overload());
         }
-        data::integer(v)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| {
-                let target = if self.method == "Chars" && self.bound.is_none() {
-                    "get_Chars"
-                } else {
-                    self.method
-                };
-                let err =
-                    conversion_error(v, "Int32", target, &self.parameter(i, parameter), self.span);
-                if self.method == "Chars"
-                    && let Error::Invocation { message, .. } = err
-                {
-                    property_error(self.span, "Chars", self.bound, false, message)
-                } else {
-                    err
-                }
-            })
+        v.integer_as::<i32>().ok_or_else(|| {
+            let target = if self.method == Op::Chars && self.bound.is_none() {
+                Op::ReadChars
+            } else {
+                self.method
+            };
+            let err = conversion_error(
+                v,
+                "Int32",
+                target.name(),
+                &self.parameter(i, parameter),
+                self.span,
+            );
+            if self.method == Op::Chars
+                && let Error::Invocation { message, .. } = err
+            {
+                property_error(self.span, Op::Chars.name(), self.bound, false, message)
+            } else {
+                err
+            }
+        })
     }
 
     fn boolean(&self, frame: &mut Frame<'_>, index: usize) -> Result<bool> {
-        match data::convert(frame, "Boolean", self.args[index].clone(), self.span)? {
-            Value::Boolean(b) => Ok(b),
-            _ => Err(self.no_overload()),
-        }
+        self.args[index].boolean(frame, self.span)
     }
 
     fn null_argument(&self, parameter: &str) -> Error {
@@ -155,21 +171,12 @@ impl Call<'_> {
         )
     }
 
-    fn string_arg(&self, frame: &mut Frame<'_>, index: usize) -> Result<Vec<u16>> {
-        Ok(match &self.args[index] {
-            Value::Rune(c) => c.encode_utf16(&mut [0; 2]).to_vec(),
-            Value::Char(c) => vec![*c],
-            Value::Utf16(v) => v.to_vec(),
-            v => match data::bind_string(frame, v, self.span) {
-                Some(pwsh_runtime::ClrString::Text(s)) => s.encode_utf16().collect(),
-                Some(pwsh_runtime::ClrString::Utf16(units)) => units.to_vec(),
-                _ => return Err(self.no_overload()),
-            },
-        })
+    fn string_arg(&self, frame: &mut Frame<'_>, index: usize) -> Result<Utf16<'_>> {
+        data::bind_utf16(frame, &self.args[index], self.span).ok_or_else(|| self.no_overload())
     }
 
     fn unit(&self, v: &Value, index: usize, parameter: &str) -> Result<u16> {
-        convert_unit(v)
+        v.code_unit()
             .map_err(|detail| self.unit_error(v, index, parameter, "System.Char", &detail))
     }
 
@@ -204,15 +211,15 @@ impl Call<'_> {
         )
     }
 
-    fn char_array(&self, frame: &Frame<'_>, index: usize, parameter: &str) -> Result<Vec<u16>> {
+    fn char_array(&self, frame: &Frame<'_>, index: usize, parameter: &str) -> Result<Utf16<'_>> {
         let v = &self.args[index];
         match v {
-            Value::Null => Ok(Vec::new()),
-            Value::String(s) => Ok(s.encode_utf16().collect()),
-            Value::Utf16(u) => Ok(u.to_vec()),
+            Value::Null => Ok(Utf16::Borrowed(&[])),
+            Value::String(s) => Ok(Utf16::encode(s)),
+            Value::Utf16(u) => Ok(Utf16::Borrowed(u)),
             Value::Object(h) if let Ok(Object::Array(a)) = frame.inspect(*h) => {
                 a.iter().map(|item| {
-                    convert_unit(item).map_err(|reason| {
+                    item.code_unit().map_err(|reason| {
                         let param = self.parameter(index, parameter);
                         let source = data::scalar_string(item).unwrap_or_default();
                         let ty = super::type_name(frame, v, self.span).unwrap_or_default();
@@ -232,7 +239,7 @@ impl Call<'_> {
                 v, index, parameter, "System.Char[]",
                 "Invalid cast from 'System.Boolean' to 'System.Char[]'.",
             )),
-            _ => convert_unit(v).map(|c| vec![c]).map_err(|reason| {
+            _ => v.code_unit().map(Utf16::unit).map_err(|reason| {
                 let text = data::scalar_string(v).unwrap_or_default();
                 let detail = format!(
                     r#"Cannot convert value "{text}" to type "System.Char". Error: "{reason}""#
@@ -277,7 +284,7 @@ impl Call<'_> {
             let method = self.method;
             let detail = if super::auxiliary::property(
                 &Value::Rune(char::default()),
-                &super::identifier(&key),
+                super::Property::from_key(&super::identifier(&key)),
             )
             .is_some()
             {
@@ -323,7 +330,10 @@ impl Call<'_> {
     }
 
     fn case(&self) -> Result<Value> {
-        let name = if self.method.ends_with("Invariant") || self.method.ends_with("Ordinal") {
+        let name = if matches!(
+            self.method,
+            Op::ToUpperInvariant | Op::ToLowerInvariant | Op::ToUpperOrdinal | Op::ToLowerOrdinal
+        ) {
             String::new()
         } else {
             self.culture(0)?
@@ -336,10 +346,13 @@ impl Call<'_> {
                 .as_str(),
             "tr" | "az"
         );
-        let upper = self.method.starts_with("ToUpper");
-        let ordinal = self.method.ends_with("Ordinal");
+        let upper = matches!(
+            self.method,
+            Op::ToUpper | Op::ToUpperInvariant | Op::ToUpperOrdinal
+        );
+        let ordinal = matches!(self.method, Op::ToUpperOrdinal | Op::ToLowerOrdinal);
         // CLR string casing uses simple, length-preserving mappings.
-        let mut units = Vec::with_capacity(self.text.len());
+        let mut units = Buffer::with_capacity(self.text.len());
         for code in char::decode_utf16(self.text.iter().copied()) {
             match code {
                 Err(e) => units.push(e.unpaired_surrogate()),
@@ -361,13 +374,14 @@ impl Call<'_> {
     }
 
     fn normalize(&self, frame: &Frame<'_>) -> Result<Value> {
+        use pwsh_runtime::enums::NormalizationForm;
         let form = if self.args.is_empty() {
-            1
+            NormalizationForm::FormC
         } else {
-            self.enumeration(frame, 0, "NormalizationForm")?
+            self.enumeration(frame, 0)?
         };
         let text = String::from_utf16(self.text).map_err(|_| {
-            let param = if self.method == "Normalize" {
+            let param = if self.method == Op::Normalize {
                 "strInput"
             } else {
                 "source"
@@ -378,13 +392,12 @@ impl Call<'_> {
             )
         })?;
         let s: String = match form {
-            1 => text.nfc().collect(),
-            2 => text.nfd().collect(),
-            5 => text.nfkc().collect(),
-            6 => text.nfkd().collect(),
-            _ => return Err(self.no_overload()),
+            NormalizationForm::FormC => text.nfc().collect(),
+            NormalizationForm::FormD => text.nfd().collect(),
+            NormalizationForm::FormKC => text.nfkc().collect(),
+            NormalizationForm::FormKD => text.nfkd().collect(),
         };
-        Ok(if self.method == "Normalize" {
+        Ok(if self.method == Op::Normalize {
             string(s)
         } else {
             Value::Boolean(text == s)
@@ -394,14 +407,14 @@ impl Call<'_> {
     fn replace_lines(&self, frame: &mut Frame<'_>) -> Result<Value> {
         let replacement = if self.args.is_empty() {
             if cfg!(windows) {
-                vec![13, 10]
+                Utf16::Borrowed(&[13, 10])
             } else {
-                vec![10]
+                Utf16::Borrowed(&[10])
             }
         } else {
             self.string_arg(frame, 0)?
         };
-        let mut out = Vec::new();
+        let mut out = Buffer::with_capacity(self.text.len());
         let mut chars = self.text.iter().copied().peekable();
         while let Some(c) = chars.next() {
             if matches!(c, 13 | 10 | 12 | 0x85 | 0x2028 | 0x2029) {
@@ -486,10 +499,11 @@ impl Call<'_> {
     }
 
     fn edit(&self, frame: &mut Frame<'_>) -> Result<Value> {
-        let mut units = self.text.to_vec();
+        let units = self.text;
+        let mut result;
         let len = units.len() as i64;
         match self.method {
-            "PadLeft" | "PadRight" => {
+            Op::PadLeft | Op::PadRight => {
                 let width = self.int(0, "totalWidth")?;
                 let pad = if self.args.len() == 2 {
                     self.unit(&self.args[1], 1, "paddingChar")?
@@ -504,12 +518,14 @@ impl Call<'_> {
                     return Err(Error::Unsupported(self.span));
                 }
                 let extra = width - units.len();
-                units.resize(width, pad);
-                if self.method == "PadLeft" {
-                    units.rotate_right(extra);
+                result = Buffer::with_capacity(width);
+                result.extend_from_slice(units);
+                result.resize(width, pad);
+                if self.method == Op::PadLeft {
+                    result.rotate_right(extra);
                 }
             }
-            "Insert" => {
+            Op::Insert => {
                 let index = self.int(0, "startIndex")? as u32;
                 if self.args[1] == Value::NullString {
                     return Err(self.null_argument("value"));
@@ -517,11 +533,14 @@ impl Call<'_> {
                 let addition = self.string_arg(frame, 1)?;
                 self.at_most(index.into(), len, "startIndex")?;
                 let pos = index as usize;
-                units.splice(pos..pos, addition);
+                result = Buffer::with_capacity(units.len() + addition.len());
+                result.extend_from_slice(&units[..pos]);
+                result.extend_from_slice(&addition);
+                result.extend_from_slice(&units[pos..]);
             }
-            "ToCharArray" => {
+            Op::ToCharArray => {
                 let slice = if self.args.is_empty() {
-                    &units[..]
+                    units
                 } else {
                     let start = self.int(0, "startIndex")? as u32;
                     let count = self.int(1, "length")?;
@@ -537,9 +556,9 @@ impl Call<'_> {
                         .map_err(|_| Error::Unsupported(self.span))?,
                 ));
             }
-            "Remove" | "Substring" => {
+            Op::Remove | Op::Substring => {
                 let start = self.int(0, "startIndex")?;
-                let remove = self.method == "Remove";
+                let remove = self.method == Op::Remove;
                 let param = if remove { "count" } else { "length" };
                 let count = if self.args.len() == 2 {
                     Some(self.int(1, param)?)
@@ -572,39 +591,16 @@ impl Call<'_> {
                     units.len()
                 };
                 if remove {
-                    units.drain(from..end);
+                    result = Buffer::with_capacity(units.len() - (end - from));
+                    result.extend_from_slice(&units[..from]);
+                    result.extend_from_slice(&units[end..]);
                 } else {
                     return from_units(&units[from..end], self.span);
                 }
             }
             _ => return Err(self.no_overload()),
         }
-        from_units(&units, self.span)
-    }
-}
-
-fn convert_unit(value: &Value) -> std::result::Result<u16, String> {
-    match value {
-        Value::Boolean(_) | Value::Decimal(_) | Value::Double(_) | Value::Single(_) => {
-            Err(format!(
-                "Invalid cast from '{}' to 'Char'.",
-                value.scalar_type().unwrap()
-            ))
-        }
-        Value::String(s) => {
-            let mut units = s.encode_utf16();
-            units
-                .next()
-                .filter(|_| units.next().is_none())
-                .ok_or_else(|| "String must be exactly one character long.".into())
-        }
-        Value::Utf16(u) => match u.as_ref() {
-            [unit] => Ok(*unit),
-            _ => Err("String must be exactly one character long.".into()),
-        },
-        _ => data::integer(value)
-            .and_then(|n| u16::try_from(n).ok())
-            .ok_or_else(|| "Value was either too large or too small for a character.".into()),
+        from_units(&result, self.span)
     }
 }
 

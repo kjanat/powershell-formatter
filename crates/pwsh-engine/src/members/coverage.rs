@@ -24,7 +24,7 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         Value::Decimal(pwsh_runtime::Decimal::new([1, 0, 0], false, 0).unwrap()),
         Value::Char(65),
         Value::Boolean(true),
-        Value::MemberType(MemberKind::Method),
+        Value::from(pwsh_runtime::enums::PSMemberTypes::METHOD),
         string("123"),
         Value::Type("System.Int32".into()),
         Value::Object(d),
@@ -57,17 +57,17 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
     values.extend([
         Value::Object(frame.reference(Value::Int32(0)).unwrap()),
         Value::Object(info),
-        Value::TypeCode(9),
+        Value::from(pwsh_runtime::enums::TypeCode::Int32),
         Value::DateTime(
             pwsh_runtime::DateTime::new(0, pwsh_runtime::DateTimeKind::Unspecified).unwrap(),
         ),
         Value::Rune('x'),
         Value::Culture("en-US".into()),
-        Value::Enum("StringComparison", 4),
-        Value::Enum("StringSplitOptions", 0),
-        Value::Enum("NormalizationForm", 1),
-        Value::Comparer("Ordinal"),
-        Value::StreamingContext(1),
+        Value::from(pwsh_runtime::enums::StringComparison::Ordinal),
+        Value::from(pwsh_runtime::enums::StringSplitOptions::NONE),
+        Value::from(pwsh_runtime::enums::NormalizationForm::FormC),
+        Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal),
+        Value::StreamingContext(pwsh_runtime::enums::StreamingContextStates::CROSS_PROCESS),
         Value::Object(frame.formatter_converter()),
         Value::NullString,
     ]);
@@ -117,7 +117,7 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
     };
     match ty {
         "System.Object" => string("x"),
-        "System.TypeCode" => Value::TypeCode(9),
+        "System.TypeCode" => Value::from(pwsh_runtime::enums::TypeCode::Int32),
         "int" => Value::Int32(0),
         "long" => Value::Int64(0),
         "short" => Value::Int16(0),
@@ -146,18 +146,22 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
         }
         "System.IFormatProvider" | "cultureinfo" => Value::Culture("en-US".into()),
         "System.Collections.IComparer" | "System.Collections.IEqualityComparer" => {
-            Value::Comparer("Ordinal")
+            Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal)
         }
         "System.Text.Rune" => Value::Rune('1'),
-        "System.StringComparison" => Value::Enum("StringComparison", 4),
-        "System.StringSplitOptions" => Value::Enum("StringSplitOptions", 0),
-        "System.Text.NormalizationForm" => Value::Enum("NormalizationForm", 1),
+        "System.StringComparison" => Value::from(pwsh_runtime::enums::StringComparison::Ordinal),
+        "System.StringSplitOptions" => Value::from(pwsh_runtime::enums::StringSplitOptions::NONE),
+        "System.Text.NormalizationForm" => {
+            Value::from(pwsh_runtime::enums::NormalizationForm::FormC)
+        }
         "System.ReadOnlySpan[char]" => string("G"),
-        "System.Enum" => Value::MemberType(MemberKind::Method),
+        "System.Enum" => Value::from(pwsh_runtime::enums::PSMemberTypes::METHOD),
         "System.Runtime.Serialization.SerializationInfo" => {
             Value::Object(frame.serialization_info("System.Int32".into()))
         }
-        "System.Runtime.Serialization.StreamingContext" => Value::StreamingContext(1),
+        "System.Runtime.Serialization.StreamingContext" => {
+            Value::StreamingContext(pwsh_runtime::enums::StreamingContextStates::CROSS_PROCESS)
+        }
         _ => panic!("provide a typed argument for {param}"),
     }
 }
@@ -175,12 +179,27 @@ fn catalog_invocations_reach_native_handlers() {
             let Some(method) = catalog::lookup(kind, key) else {
                 continue;
             };
-            let name = method.name;
+            let name = method.operation.name();
+            assert_eq!(key, name.to_ascii_uppercase());
+            let getter = key.strip_prefix("GET_").map(Property::from_key);
+            assert_eq!(Property::getter(method.operation), getter, "{key}");
+            assert_ne!(getter, Some(Property::Other));
+            if let Some(code) = method.operation.conversion_target() {
+                use pwsh_runtime::enums::NativeEnum;
+                let target = code.name().unwrap();
+                assert_eq!(
+                    Some(code),
+                    Operation::conversion_to(target).and_then(Operation::conversion_target)
+                );
+                assert!(
+                    name.strip_prefix("To").or_else(|| name.strip_prefix("Get")) == Some(target)
+                );
+            }
             assert_eq!(
                 lookup_method(&frame, &receiver, &name.to_ascii_lowercase())
                     .unwrap()
-                    .name,
-                name
+                    .operation,
+                method.operation
             );
             let overloads = method.signatures;
             for count in (0..=10).chain([usize::MAX]) {

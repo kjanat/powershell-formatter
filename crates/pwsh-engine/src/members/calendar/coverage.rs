@@ -42,7 +42,9 @@ pub(in crate::members) fn probe(
             "System.Runtime.Serialization.SerializationInfo" => {
                 Value::Object(frame.serialization_info("System.DateTime".into()))
             }
-            "System.Runtime.Serialization.StreamingContext" => Value::StreamingContext(1),
+            "System.Runtime.Serialization.StreamingContext" => {
+                Value::StreamingContext(pwsh_runtime::enums::StreamingContextStates::CROSS_PROCESS)
+            }
             "System.Span[char]" => Value::Object(
                 frame
                     .typed_array("Char", vec![64], vec![Value::Char(0); 64])

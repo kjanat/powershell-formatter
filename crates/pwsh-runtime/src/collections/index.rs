@@ -116,14 +116,15 @@ fn fingerprint(value: &Value) -> u64 {
         }
         Value::Decimal(d) => d.normalized().hash(&mut hash),
         Value::DateTime(t) => t.ticks().hash(&mut hash),
-        Value::Int32(n) | Value::DateOnly(n) | Value::StreamingContext(n) => n.hash(&mut hash),
+        Value::Int32(n) | Value::DateOnly(n) => n.hash(&mut hash),
+        Value::StreamingContext(n) => n.hash(&mut hash),
         Value::Int64(n) | Value::TimeOnly(n) | Value::TimeSpan(n) => n.hash(&mut hash),
         Value::Int16(n) => n.hash(&mut hash),
         Value::UInt16(n) | Value::Char(n) => n.hash(&mut hash),
         Value::UInt32(n) => n.hash(&mut hash),
         Value::UInt64(n) => n.hash(&mut hash),
         Value::SByte(n) => n.hash(&mut hash),
-        Value::Byte(n) | Value::TypeCode(n) => n.hash(&mut hash),
+        Value::Byte(n) => n.hash(&mut hash),
         Value::Boolean(b) => b.hash(&mut hash),
         Value::Rune(c) => c.hash(&mut hash),
         Value::Culture(c) => c.hash(&mut hash),
@@ -131,8 +132,7 @@ fn fingerprint(value: &Value) -> u64 {
         Value::Metadata(m) => m.hash(&mut hash),
         Value::Type(t) => t.hash(&mut hash),
         Value::Comparer(c) => c.hash(&mut hash),
-        Value::Enum(name, n) => (name, n).hash(&mut hash),
-        Value::MemberType(kind) => std::mem::discriminant(kind).hash(&mut hash),
+        Value::Enum(v) => v.hash(&mut hash),
         Value::Null | Value::AutomationNull | Value::NullString => {}
     }
     hash.finish()

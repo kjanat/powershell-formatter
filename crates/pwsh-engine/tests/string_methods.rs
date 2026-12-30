@@ -914,37 +914,43 @@ fn retained_methods_validate_typed_enum_arguments_after_binding() {
     );
     session.collect();
     let a = Value::String("a".into());
-    // Bound .Invoke wraps CLR ArgumentException as DotNetMethodException.
-    for (method, args, parameter) in [
-        (
-            &methods[0],
-            vec![a.clone(), Value::Enum("StringComparison", 8)],
-            "comparisonType",
-        ),
-        (
-            &methods[1],
-            vec![
-                Value::String(",".into()),
-                Value::Enum("StringSplitOptions", -1),
-            ],
-            "options",
-        ),
-        (
-            &methods[2],
-            vec![Value::Enum("NormalizationForm", 0)],
-            "normalizationForm",
-        ),
+    // Hosts cannot create an invalid comparison or unknown option bits.
+    // A zero-initialized normalization form remains observable on CLR arrays.
+    assert!(pwsh_runtime::enums::StringComparison::try_from(8).is_err());
+    assert!(pwsh_runtime::enums::StringSplitOptions::try_from(-1).is_err());
+    for (method, arg, raw, parameter) in [
+        (&methods[0], a.clone(), 8, "comparisonType"),
+        (&methods[1], Value::String(",".into()), -1, "options"),
     ] {
-        let (id, message) = pwsh_engine::invoke_bound(&mut session, method, &args)
-            .unwrap_err()
-            .stream_record()
-            .unwrap();
+        let bag = {
+            let mut frame = session.frame();
+            let handle = frame.dictionary(pwsh_runtime::Order::Unordered);
+            frame
+                .set_key(handle, Value::String("value__".into()), Value::Int32(raw))
+                .unwrap();
+            frame.retain(Value::Object(handle)).unwrap()
+        };
+        let (id, message) =
+            pwsh_engine::invoke_bound(&mut session, method, &[arg, bag.value().clone()])
+                .unwrap_err()
+                .stream_record()
+                .unwrap();
         assert_eq!(id, "DotNetMethodException");
         assert!(
             message.contains(&format!("(Parameter '{parameter}')")),
             "{message}"
         );
     }
+    let zero = Value::default_for("Text.NormalizationForm").unwrap();
+    let (id, message) = pwsh_engine::invoke_bound(&mut session, &methods[2], &[zero])
+        .unwrap_err()
+        .stream_record()
+        .unwrap();
+    assert_eq!(id, "DotNetMethodException");
+    assert!(
+        message.contains("(Parameter 'normalizationForm')"),
+        "{message}"
+    );
     let error = pwsh_engine::invoke_bound(&mut session, &methods[0], &[a.clone(), Value::Int32(8)])
         .unwrap_err();
     assert_eq!(
@@ -954,7 +960,10 @@ fn retained_methods_validate_typed_enum_arguments_after_binding() {
     let result = pwsh_engine::invoke_bound(
         &mut session,
         &methods[0],
-        &[a, Value::Enum("StringComparison", 4)],
+        &[
+            a,
+            Value::from(pwsh_runtime::enums::StringComparison::Ordinal),
+        ],
     )
     .unwrap()
     .unwrap();
@@ -1026,6 +1035,73 @@ fn string_addition_preserves_utf16_and_uses_the_active_separator() {
             text("x"),
             text("x1:2"),
             number(2)
+        ]
+    );
+}
+
+#[test]
+fn recycled_text_buffers_keep_retained_results_and_utf16_indices_intact() {
+    assert_eq!(
+        events(
+            r#"
+            $s = '0123456789ABCDEFGHIJ💡klmnopqrst'
+            $keep = $s.Substring(0,21)
+            $s.Replace('0123456789abcdefghij','abcdefghijklmnopqrst',[StringComparison]::OrdinalIgnoreCase)
+            $s.Insert(22,'ABCDEFGHIJKLMNOPQRST').IndexOf('klmnopqrst',[StringComparison]::Ordinal)
+            $keep.Length
+            $keep[20]
+            [char]$keep.Substring(20)
+            $keep.Substring(0,20)
+        "#
+        ),
+        [
+            text("abcdefghijklmnopqrst💡klmnopqrst"),
+            number(42),
+            number(21),
+            Ok(Value::Char(0xd83d)),
+            Ok(Value::Char(0xd83d)),
+            text("0123456789ABCDEFGHIJ"),
+        ]
+    );
+}
+
+#[test]
+fn raw_utf16_cursors_and_copy_keep_surrogates_until_rune_decoding() {
+    assert_eq!(
+        events(
+            r#"
+            $s = '💡a💡'.Substring(1)
+            $chars = $s.GetEnumerator()
+            $runes = $s.EnumerateRunes()
+            $dest = [char[]]::new(4)
+            $s.TryCopyTo($dest)
+            $dest[0]
+            $dest[3]
+            $s = 'reassigned'
+            $chars.MoveNext()
+            $chars.Current
+            $runes.MoveNext()
+            $runes.Current.Value
+            $runes.MoveNext()
+            $runes.Current.Value
+            $runes.MoveNext()
+            $runes.Current.Value
+            $runes.MoveNext()
+        "#
+        ),
+        [
+            boolean(true),
+            Ok(Value::Char(0xdca1)),
+            Ok(Value::Char(0xdca1)),
+            boolean(true),
+            Ok(Value::Char(0xdca1)),
+            boolean(true),
+            number(0xfffd),
+            boolean(true),
+            number(97),
+            boolean(true),
+            number(0x1f4a1),
+            boolean(false),
         ]
     );
 }

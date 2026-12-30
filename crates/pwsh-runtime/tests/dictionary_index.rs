@@ -197,8 +197,10 @@ fn context_keys_compare_state_and_payload_reference_in_both_representations() {
     let mut session = Session::default();
     let mut frame = session.frame();
     let dictionary = frame.dictionary(Order::Ordered);
-    let inline = Value::StreamingContext(5);
-    let boxed = Value::Object(frame.streaming_context(5, Value::Null).unwrap());
+    use pwsh_runtime::enums::StreamingContextStates;
+    let flags = StreamingContextStates::CROSS_PROCESS | StreamingContextStates::FILE;
+    let inline = Value::StreamingContext(flags);
+    let boxed = Value::Object(frame.streaming_context(flags, Value::Null).unwrap());
     assert!(frame.equals(&inline, &boxed));
     frame
         .set_key(dictionary, inline.clone(), Value::Int32(1))
@@ -220,7 +222,13 @@ fn context_keys_compare_state_and_payload_reference_in_both_representations() {
     let payload = Value::Object(frame.entry(Value::Int32(1), Value::Int32(2)).unwrap());
     let other = Value::Object(frame.entry(Value::Int32(1), Value::Int32(2)).unwrap());
     assert!(frame.equals(&payload, &other));
-    let mut context = |state, data| Value::Object(frame.streaming_context(state, data).unwrap());
+    let mut context = |state, data| {
+        Value::Object(
+            frame
+                .streaming_context(StreamingContextStates::try_from(state).unwrap(), data)
+                .unwrap(),
+        )
+    };
     let a = context(5, payload.clone());
     let alias = context(5, payload.clone());
     let distinct = context(5, other);

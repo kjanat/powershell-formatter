@@ -79,12 +79,7 @@ pub(super) fn to_string(
             let prefix = units.split(|&u| u == 0).next().unwrap();
             match String::from_utf16(prefix) {
                 Ok(s) => Cow::Owned(s),
-                Err(_)
-                    if matches!(
-                        value,
-                        Value::MemberType(_) | Value::Enum(..) | Value::TypeCode(_)
-                    ) =>
-                {
+                Err(_) if matches!(value, Value::Enum(..)) => {
                     return Err((call.exception)(
                         "FormatException",
                         r#"Format string can be only "G", "g", "X", "x", "F", "f", "D" or "d"."#
@@ -113,15 +108,10 @@ pub(super) fn to_string(
         }
     };
     let fmt = text.split('\0').next().unwrap();
-    if let Some(bits) = member(value).or_else(|| match value {
-        Value::TypeCode(c) => Some(i32::from(*c)),
-        Value::Enum(_, n) => Some(*n),
-        _ => None,
-    }) {
+    if let Value::Enum(n) = value {
+        let bits = n.bits();
         return Ok(string(match fmt {
-            "" | "g" | "G" | "f" | "F" => {
-                data::scalar_string(value).unwrap_or_else(|| bits.to_string())
-            }
+            "" | "g" | "G" | "f" | "F" => n.to_string(),
             "d" | "D" => bits.to_string(),
             "x" | "X" => format!("{bits:08X}"),
             _ => {

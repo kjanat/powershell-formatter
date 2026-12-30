@@ -317,10 +317,10 @@ fn type_codes_and_member_flags_stay_typed() {
     "#
         ),
         [
-            Ok(Value::TypeCode(18)),
-            Ok(Value::TypeCode(15)),
-            Ok(Value::TypeCode(3)),
-            Ok(Value::TypeCode(9)),
+            Ok(Value::from(pwsh_runtime::enums::TypeCode::String)),
+            Ok(Value::from(pwsh_runtime::enums::TypeCode::Decimal)),
+            Ok(Value::from(pwsh_runtime::enums::TypeCode::Boolean)),
+            Ok(Value::from(pwsh_runtime::enums::TypeCode::Int32)),
             Ok(Value::Int32(64)),
             Ok(text("00000200")),
             Ok(Value::Boolean(true)),
@@ -347,7 +347,7 @@ fn surrogate_units_round_trip_across_convertible_calls() {
     "#
         ),
         [
-            Value::TypeCode(18),
+            Value::from(pwsh_runtime::enums::TypeCode::String),
             Value::Char(0xd83d),
             Value::Int32(1),
             Value::Char(0xde00)
@@ -807,8 +807,7 @@ fn host_dates_outside_the_clr_range_cannot_index_weekday_tables() {
         let h = frame
             .bind(pwsh_runtime::BoundMember {
                 receiver: Value::DateTime(DateTime::new(0, DateTimeKind::Utc).unwrap()),
-                name: "ToString",
-                kind: pwsh_runtime::MemberKind::Method,
+                operation: pwsh_runtime::Operation::ToString,
             })
             .unwrap();
         frame.retain(Value::Object(h)).unwrap()

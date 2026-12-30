@@ -306,7 +306,11 @@ pub(super) fn eval(
             Node::StringConstantExpression { value, .. } => Value::String(value.as_str().into()),
             Node::ArrayLiteral { .. } => array(frame, args.collect()),
             Node::TypeExpression { type_name } => {
-                members::types::literal(&type_name.full_name, span)?
+                if frame.has_managed_type(&type_name.full_name) {
+                    Value::Type(type_name.full_name.as_str().into())
+                } else {
+                    members::types::literal(&type_name.full_name, span)?
+                }
             }
             Node::ConvertExpression {
                 type_constraint,
@@ -417,12 +421,21 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    members::types::static_field(
-                        frame,
-                        &type_name.full_name,
-                        name(ast, *member)?,
-                        span,
-                    )?
+                    if frame.has_managed_type(&type_name.full_name) {
+                        frame
+                            .managed_member(
+                                Value::Type(type_name.full_name.as_str().into()),
+                                name(ast, *member)?,
+                            )
+                            .map_err(|e| members::managed_error(span, e))?
+                    } else {
+                        members::types::static_field(
+                            frame,
+                            &type_name.full_name,
+                            name(ast, *member)?,
+                            span,
+                        )?
+                    }
                 } else {
                     let receiver = args.next().unwrap();
                     match args.next() {
@@ -448,7 +461,7 @@ pub(super) fn eval(
                 member,
                 is_static,
                 null_conditional: false,
-                generic_type_arguments: None,
+                generic_type_arguments,
                 arguments,
             } => {
                 refresh_separator(scopes, frame, span)?;
@@ -457,6 +470,26 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
+                    if frame.has_managed_type(&type_name.full_name) {
+                        let types = generic_type_arguments
+                            .iter()
+                            .flatten()
+                            .map(|t| t.full_name.as_str())
+                            .collect::<Vec<_>>();
+                        values.push(members::managed_call(
+                            frame,
+                            &Value::Type(type_name.full_name.as_str().into()),
+                            key,
+                            &types,
+                            &args.collect::<Vec<_>>(),
+                            span,
+                            arguments.as_deref().map(|ids| (ast, ids)),
+                        )?);
+                        continue;
+                    }
+                    if generic_type_arguments.is_some() {
+                        return Err(unsupported());
+                    }
                     members::types::construct_with_capture(
                         frame,
                         &type_name.full_name,
@@ -470,6 +503,25 @@ pub(super) fn eval(
                     )?
                 } else {
                     let receiver = args.next().unwrap();
+                    if let Some(generic) = generic_type_arguments {
+                        if !frame.is_managed(&receiver) {
+                            return Err(unsupported());
+                        }
+                        let types = generic
+                            .iter()
+                            .map(|t| t.full_name.as_str())
+                            .collect::<Vec<_>>();
+                        values.push(members::managed_call(
+                            frame,
+                            &receiver,
+                            key,
+                            &types,
+                            &args.collect::<Vec<_>>(),
+                            span,
+                            arguments.as_deref().map(|ids| (ast, ids)),
+                        )?);
+                        continue;
+                    }
                     values.push(members::invoke_expression(
                         frame,
                         receiver,

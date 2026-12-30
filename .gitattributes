@@ -33,3 +33,7 @@ tests/powershell-oracle/inputs/upstream-* linguist-vendored
 docs/**                                   linguist-documentation
 fuzz/README.md                            linguist-documentation
 tests/corpus/README.md                    linguist-documentation
+
+crates/pwsh-engine/tests/managed/*.dll binary linguist-generated
+crates/pwsh-runtime/src/operation.rs linguist-generated
+crates/pwsh-runtime/src/conversion.rs linguist-generated

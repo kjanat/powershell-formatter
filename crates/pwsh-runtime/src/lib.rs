@@ -1,5 +1,9 @@
 #![doc = include_str!("../README.md")]
 
+mod managed;
+pub use managed::ManagedError;
+pub use managed::ManagedLimits;
+pub use managed::ManagedObject;
 mod calendar;
 pub use calendar::CultureComponent;
 pub use calendar::CultureInfo;
@@ -17,7 +21,10 @@ pub use adapted::StreamingContext;
 pub use adapted::VariableKind;
 mod collections;
 pub use collections::List;
+pub mod conversion;
 mod lowercase;
+mod operation;
+pub use operation::Operation;
 
 /// Unicode simple invariant lowercasing from the same ICU release as identifier lookup.
 pub fn invariant_lowercase(c: char) -> char {
@@ -67,13 +74,9 @@ pub struct DateTime {
     occurrence: Option<ZoneOffset>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(i32)]
-pub enum DateTimeKind {
-    Unspecified = 0,
-    Utc = 1,
-    Local = 2,
-}
+pub mod enums;
+pub use enums::DateTimeKind;
+pub use enums::EnumValue;
 
 impl DateTime {
     pub const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
@@ -124,11 +127,10 @@ pub struct Metadata {
 pub enum Value {
     /// An assignment whose pipeline emitted no success records.
     AutomationNull,
-    StreamingContext(i32),
+    StreamingContext(enums::StreamingContextStates),
     /// PowerShell's explicit CLR null string marker. Ordinary $null
     /// converts to an empty string when a string parameter is selected.
     NullString,
-    TypeCode(u8),
     Metadata(Rc<Metadata>),
     DateTime(DateTime),
     Rune(char),
@@ -137,8 +139,8 @@ pub enum Value {
     TimeOnly(i64),
     Culture(CultureInfo),
     CultureComponent(Rc<CultureComponent>),
-    Enum(&'static str, i32),
-    Comparer(&'static str),
+    Enum(EnumValue),
+    Comparer(enums::StringComparison),
     Null,
     Boolean(bool),
     Byte(u8),
@@ -154,7 +156,6 @@ pub enum Value {
     Decimal(Decimal),
     /// One UTF-16 code unit, including either half of a surrogate pair.
     Char(u16),
-    MemberType(MemberKind),
     /// CLR type name, including the namespace and array rank if applicable.
     Type(Rc<str>),
     String(Rc<str>),
@@ -346,6 +347,7 @@ pub enum Error {
 /// An immutable view. Only frame methods can install new object edges.
 #[derive(Debug)]
 pub enum Object {
+    Managed(Box<ManagedObject>),
     FormatterConverter,
     Array(Array),
     Reference(Box<Reference>),
@@ -362,13 +364,18 @@ pub enum Object {
     StringCollection(Vec<ClrString>),
 }
 
+impl std::fmt::Display for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// A member captures its receiver by value. For an object, this is a traced
 /// edge to the original object, even after the source variable is reassigned.
 #[derive(Clone, Debug)]
 pub struct BoundMember {
     pub receiver: Value,
-    pub name: &'static str,
-    pub kind: MemberKind,
+    pub operation: Operation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -453,6 +460,7 @@ pub struct Session {
     // A boxed DictionaryEntry does not keep its containing ArrayList alive.
     // The same box can appear in more than one ordered dictionary.
     entry_owners: std::collections::HashMap<Handle, Vec<Handle>>,
+    managed: managed::Runtime,
 }
 
 impl Session {
@@ -523,6 +531,10 @@ impl Session {
                 enqueue(work, h.index);
             }
         };
+        let mut managed_seen = std::collections::HashSet::new();
+        self.managed.trace(None, &mut managed_seen, |h| {
+            visit(&mut self.work, &Value::Object(h))
+        });
         for root in roots {
             visit(&mut self.work, root);
         }
@@ -577,6 +589,14 @@ impl Session {
                     visit(&mut self.work, &entry.0);
                     visit(&mut self.work, &entry.1);
                 }
+                Object::Managed(m) => {
+                    self.managed.trace(Some(m), &mut managed_seen, |h| {
+                        visit(&mut self.work, &Value::Object(h))
+                    });
+                    if let Some(receiver) = m.receiver() {
+                        visit(&mut self.work, receiver);
+                    }
+                }
                 Object::Member(member) => visit(&mut self.work, &member.receiver),
                 Object::View(view) => visit(&mut self.work, &Value::Object(view.dictionary)),
             }
@@ -591,6 +611,7 @@ impl Session {
                 self.free.push(index);
             }
         }
+        self.collect_managed();
     }
 }
 

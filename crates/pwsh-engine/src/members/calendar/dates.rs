@@ -1,4 +1,6 @@
 use super::*;
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 mod construct;
 mod formats;
 pub(in crate::members) use construct::construct;
@@ -17,52 +19,55 @@ fn parts(d: DateTime) -> (i64, usize, i64) {
         .expect("validated Gregorian ticks")
 }
 
-pub(super) fn field(d: DateTime, key: &str) -> Option<Value> {
+pub(super) fn field(d: DateTime, key: Property) -> Option<Value> {
     let ticks = d.ticks();
     let days = ticks / DAY;
     Some(match key {
-        "TICKS" => Value::Int64(ticks),
-        "KIND" => Value::Enum("DateTimeKind", d.kind() as i32),
-        "DATE" => Value::DateTime(d.with_ticks(days * DAY)?),
-        "TIMEOFDAY" => Value::TimeSpan(ticks % DAY),
-        "DAYOFWEEK" => Value::Enum("DayOfWeek", ((days + 1) % 7) as i32),
-        "DAYOFYEAR" => Value::Int32(
+        Property::Ticks => Value::Int64(ticks),
+        Property::Kind => Value::from(d.kind()),
+        Property::Date => Value::DateTime(d.with_ticks(days * DAY)?),
+        Property::TimeOfDay => Value::TimeSpan(ticks % DAY),
+        Property::DayOfWeek => Value::from(
+            pwsh_runtime::enums::DayOfWeek::try_from(((days + 1) % 7) as i32)
+                .expect("weekday modulo seven"),
+        ),
+        Property::DayOfYear => Value::Int32(
             (1 + days
                 - Culture::lookup("", 'N')?
                     .calendar
                     .day_number(parts(d).0, 1, 1)?) as i32,
         ),
-        "YEAR" => Value::Int32(parts(d).0 as i32),
-        "MONTH" => Value::Int32(parts(d).1 as i32),
-        "DAY" => Value::Int32(parts(d).2 as i32),
-        "HOUR" => Value::Int32((ticks / HOUR % 24) as i32),
-        "MINUTE" => Value::Int32((ticks / MINUTE % 60) as i32),
-        "SECOND" => Value::Int32((ticks / SECOND % 60) as i32),
-        "MILLISECOND" => Value::Int32((ticks / MILLI % 1000) as i32),
-        "MICROSECOND" => Value::Int32((ticks / MICRO % 1000) as i32),
-        "NANOSECOND" => Value::Int32((ticks % MICRO * 100) as i32),
+        Property::Year => Value::Int32(parts(d).0 as i32),
+        Property::Month => Value::Int32(parts(d).1 as i32),
+        Property::Day => Value::Int32(parts(d).2 as i32),
+        Property::Hour => Value::Int32((ticks / HOUR % 24) as i32),
+        Property::Minute => Value::Int32((ticks / MINUTE % 60) as i32),
+        Property::Second => Value::Int32((ticks / SECOND % 60) as i32),
+        Property::Millisecond => Value::Int32((ticks / MILLI % 1000) as i32),
+        Property::Microsecond => Value::Int32((ticks / MICRO % 1000) as i32),
+        Property::Nanosecond => Value::Int32((ticks % MICRO * 100) as i32),
         _ => return None,
     })
 }
 
-pub(super) fn span_field(ticks: i64, key: &str) -> Option<Value> {
+pub(super) fn span_field(ticks: i64, key: Property) -> Option<Value> {
     let ratio = |n: i64| Value::Double(ticks as f64 / n as f64);
     Some(match key {
-        "TICKS" => Value::Int64(ticks),
-        "DAYS" => Value::Int32((ticks / DAY) as i32),
-        "HOURS" => Value::Int32((ticks / HOUR % 24) as i32),
-        "MINUTES" => Value::Int32((ticks / MINUTE % 60) as i32),
-        "SECONDS" => Value::Int32((ticks / SECOND % 60) as i32),
-        "MILLISECONDS" => Value::Int32((ticks / MILLI % 1000) as i32),
-        "MICROSECONDS" => Value::Int32((ticks / MICRO % 1000) as i32),
-        "NANOSECONDS" => Value::Int32((ticks % MICRO * 100) as i32),
-        "TOTALDAYS" => ratio(DAY),
-        "TOTALHOURS" => ratio(HOUR),
-        "TOTALMINUTES" => ratio(MINUTE),
-        "TOTALSECONDS" => ratio(SECOND),
-        "TOTALMILLISECONDS" => ratio(MILLI),
-        "TOTALMICROSECONDS" => ratio(MICRO),
-        "TOTALNANOSECONDS" => Value::Double(ticks as f64 * 100.0),
+        Property::Ticks => Value::Int64(ticks),
+        Property::Days => Value::Int32((ticks / DAY) as i32),
+        Property::Hours => Value::Int32((ticks / HOUR % 24) as i32),
+        Property::Minutes => Value::Int32((ticks / MINUTE % 60) as i32),
+        Property::Seconds => Value::Int32((ticks / SECOND % 60) as i32),
+        Property::Milliseconds => Value::Int32((ticks / MILLI % 1000) as i32),
+        Property::Microseconds => Value::Int32((ticks / MICRO % 1000) as i32),
+        Property::Nanoseconds => Value::Int32((ticks % MICRO * 100) as i32),
+        Property::TotalDays => ratio(DAY),
+        Property::TotalHours => ratio(HOUR),
+        Property::TotalMinutes => ratio(MINUTE),
+        Property::TotalSeconds => ratio(SECOND),
+        Property::TotalMilliseconds => ratio(MILLI),
+        Property::TotalMicroseconds => ratio(MICRO),
+        Property::TotalNanoseconds => Value::Double(ticks as f64 * 100.0),
         _ => return None,
     })
 }
@@ -75,10 +80,10 @@ impl Call<'_> {
         self.fail("ArgumentOutOfRangeException", &detail)
     }
     fn add_months(&self, d: DateTime, n: &Value) -> Result<DateTime, Error> {
-        let years = self.method == "AddYears";
+        let years = self.method == crate::members::catalog::Operation::AddYears;
         let param = if years { "value" } else { "months" };
-        let n = data::integer(n)
-            .and_then(|v| i32::try_from(v).ok())
+        let n = n
+            .integer_as::<i32>()
             .ok_or_else(|| self.conversion(n, "Int32", param))?;
         let limit = if years { 10000 } else { 120000 };
         if !(-limit..=limit).contains(&n) {
@@ -106,7 +111,7 @@ impl Call<'_> {
     }
     fn offset(&self, n: &Value) -> Result<i64, Error> {
         let unit = match self.method {
-            "Add" => return time_span(n).ok_or_else(|| {
+            Op::Add => return time_span(n).ok_or_else(|| {
                 let s = data::scalar_string(n).unwrap_or_default();
                 let reason = if n == &Value::Null {
                     r#"Cannot convert null to type "System.TimeSpan"."#.to_owned()
@@ -122,17 +127,17 @@ impl Call<'_> {
                 };
                 self.invalid("value", &s, "TimeSpan", &reason)
             }),
-            "AddTicks" => {
-                return data::integer(n)
-                    .and_then(|v| i64::try_from(v).ok())
+            Op::AddTicks => {
+                return n
+                    .integer_as::<i64>()
                     .ok_or_else(|| self.conversion(n, "Int64", "value"));
             }
-            "AddDays" => DAY,
-            "AddHours" => HOUR,
-            "AddMinutes" => MINUTE,
-            "AddSeconds" => SECOND,
-            "AddMilliseconds" => MILLI,
-            "AddMicroseconds" => MICRO,
+            Op::AddDays => DAY,
+            Op::AddHours => HOUR,
+            Op::AddMinutes => MINUTE,
+            Op::AddSeconds => SECOND,
+            Op::AddMilliseconds => MILLI,
+            Op::AddMicroseconds => MICRO,
             _ => return Err(self.missing()),
         };
         let value = data::real(n).ok_or_else(|| self.conversion(n, "Double", "value"))?;
@@ -219,10 +224,7 @@ impl Call<'_> {
                         || (!matches!(&input,Value::String(s) if !s.contains(':'))
                             && time_span(&input).is_some_and(|t| (0..DAY).contains(&t))),
                 ),
-                _ => (
-                    "Int32",
-                    data::integer(&input).is_some_and(|n| i32::try_from(n).is_ok()),
-                ),
+                _ => ("Int32", input.integer_as::<i32>().is_some()),
             };
             if !valid {
                 let text = data::scalar_string(&input).unwrap_or_default();
@@ -265,31 +267,41 @@ impl Call<'_> {
         let ticks = d.ticks();
         let zone = frame.time_zone();
         let result = match (self.method, self.args) {
-            ("Deconstruct", _) => return self.deconstruct(frame, d),
-            ("CompareTo", [Value::Null]) => Value::Int32(1),
-            ("CompareTo", [Value::DateTime(other)]) => {
+            (Op::Deconstruct, _) => return self.deconstruct(frame, d),
+            (Op::CompareTo, [Value::Null]) => Value::Int32(1),
+            (Op::CompareTo, [Value::DateTime(other)]) => {
                 Value::Int32(ticks.cmp(&other.ticks()) as i32)
             }
-            ("CompareTo", [_]) => {
+            (Op::CompareTo, [_]) => {
                 return Err(self.fail("ArgumentException", "Object must be of type DateTime."));
             }
-            ("AddYears" | "AddMonths", [v]) => Value::DateTime(self.add_months(d, v)?),
-            (m, [v]) if m.starts_with("Add") => {
+            (Op::AddYears | Op::AddMonths, [v]) => Value::DateTime(self.add_months(d, v)?),
+            (
+                Op::Add
+                | Op::AddDays
+                | Op::AddHours
+                | Op::AddMicroseconds
+                | Op::AddMilliseconds
+                | Op::AddMinutes
+                | Op::AddSeconds
+                | Op::AddTicks,
+                [v],
+            ) => {
                 let new = ticks
                     .checked_add(self.offset(v)?)
                     .and_then(|t| d.with_ticks(t))
                     .ok_or_else(|| self.range("value"))?;
                 Value::DateTime(new)
             }
-            ("Subtract", [Value::DateTime(other)]) => Value::TimeSpan(ticks - other.ticks()),
-            ("Subtract", [Value::TimeSpan(t)]) => Value::DateTime(
+            (Op::Subtract, [Value::DateTime(other)]) => Value::TimeSpan(ticks - other.ticks()),
+            (Op::Subtract, [Value::TimeSpan(t)]) => Value::DateTime(
                 ticks
                     .checked_sub(*t)
                     .and_then(|t| d.with_ticks(t))
                     .ok_or_else(|| self.range("value"))?,
             ),
-            ("Subtract", [Value::Null]) => return Err(self.missing()),
-            ("Subtract", [_]) => {
+            (Op::Subtract, [Value::Null]) => return Err(self.missing()),
+            (Op::Subtract, [_]) => {
                 return Err(Error::Invocation {
                     span: self.span,
                     id: "MethodCountCouldNotFindBest",
@@ -299,29 +311,32 @@ impl Call<'_> {
                     ),
                 });
             }
-            ("GetDateTimeFormats", _) => return self.formats(frame, d),
+            (Op::GetDateTimeFormats, _) => return self.formats(frame, d),
             (
-                "ToLongDateString" | "ToShortDateString" | "ToLongTimeString" | "ToShortTimeString",
+                Op::ToLongDateString
+                | Op::ToShortDateString
+                | Op::ToLongTimeString
+                | Op::ToShortTimeString,
                 [],
             ) => {
                 let format = match self.method {
-                    "ToLongDateString" => "D",
-                    "ToShortDateString" => "d",
-                    "ToLongTimeString" => "T",
+                    Op::ToLongDateString => "D",
+                    Op::ToShortDateString => "d",
+                    Op::ToLongTimeString => "T",
                     _ => "t",
                 };
                 self.format(frame, d, format, &Value::Null)?
             }
-            ("ToLocalTime", []) => Value::DateTime(zone.to_local(d)),
-            ("ToUniversalTime", []) => Value::DateTime(zone.to_utc(d)),
-            ("IsDaylightSavingTime", []) => {
+            (Op::ToLocalTime, []) => Value::DateTime(zone.to_local(d)),
+            (Op::ToUniversalTime, []) => Value::DateTime(zone.to_utc(d)),
+            (Op::IsDaylightSavingTime, []) => {
                 // CLR queries the wall clock independent of the ambiguity
                 // flag retained for ToUniversalTime on the earlier hour.
                 let local =
                     DateTime::new(ticks, DateTimeKind::Unspecified).expect("validated ticks");
                 Value::Boolean(d.kind() != DateTimeKind::Utc && zone.at_local(local).is_daylight())
             }
-            ("ToBinary", []) => {
+            (Op::ToBinary, []) => {
                 let raw = if d.kind() == DateTimeKind::Local {
                     (ticks - zone.at_local(d).ticks()).rem_euclid(1i64 << 62) | i64::MIN
                 } else {
@@ -329,8 +344,8 @@ impl Call<'_> {
                 };
                 Value::Int64(raw)
             }
-            ("ToFileTime" | "ToFileTimeUtc", []) => {
-                let utc = if self.method == "ToFileTime" || d.kind() == DateTimeKind::Local {
+            (Op::ToFileTime | Op::ToFileTimeUtc, []) => {
+                let utc = if self.method == Op::ToFileTime || d.kind() == DateTimeKind::Local {
                     zone.to_utc(d).ticks()
                 } else {
                     ticks
@@ -343,7 +358,7 @@ impl Call<'_> {
                 }
                 Value::Int64(file)
             }
-            ("ToOADate", []) => Value::Double(
+            (Op::ToOADate, []) => Value::Double(
                 oa_date(ticks)
                     .ok_or_else(|| self.fail("OverflowException", "Not a legal OleAut date."))?,
             ),

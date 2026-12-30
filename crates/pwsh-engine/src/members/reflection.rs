@@ -4,6 +4,8 @@
 use super::binding::Param;
 use super::*;
 use crate::data;
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 use pwsh_runtime::Metadata;
 use pwsh_runtime::MetadataSequence;
 use pwsh_runtime::Output;
@@ -125,26 +127,16 @@ pub(super) fn static_value(name: &str, key: &str) -> Option<Value> {
         return Some(metadata(class, class, Some(filter), None, 0));
     }
     let t = catalog::find(name)?;
-    let mut value = 0;
-    let mut names = Vec::new();
-    for piece in key.split(',') {
-        let &(variant, v) = t
-            .variants
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(piece.trim()))?;
-        names.push(variant);
-        value |= v;
-    }
-    Some(metadata(t.name, &names.join(", "), None, None, value))
+    pwsh_runtime::enums::EnumKind::resolve(t.name)?
+        .parse(key)
+        .map(Value::Enum)
 }
 
 fn reflected_member(info: &Metadata) -> Option<&'static catalog::Member> {
     let owner = info.owner.as_deref()?;
-    member_table(owner)?.members().find(|m| {
-        m.token == info.token
-            && info.name.as_deref() == Some(m.name)
-            && m.class == info.type_name.as_ref()
-    })
+    member_table(owner)?
+        .by_token(info.token)
+        .find(|m| info.name.as_deref() == Some(m.name) && m.class == info.type_name.as_ref())
 }
 
 fn member_value(owner: &str, m: &catalog::Member) -> Value {
@@ -154,24 +146,11 @@ fn member_value(owner: &str, m: &catalog::Member) -> Value {
         metadata(m.class, m.text, Some(m.name), Some(owner), m.token)
     }
 }
-fn enum_variant(name: &str, value: i32) -> Value {
-    let Some(t) = catalog::lookup(name) else {
-        return Value::Int32(value);
-    };
-    let label = t
-        .variants
-        .iter()
-        .find(|(_, n)| *n == value)
-        .map_or_else(|| value.to_string(), |(n, _)| n.to_string());
-    types::static_value(name, &label, Span::default())
-        .unwrap_or_else(|_| metadata(name, &label, None, None, value))
-}
 fn number(v: &Value) -> Option<i32> {
     match v {
         Value::Metadata(m) => Some(m.token),
-        Value::Enum(_, n) => Some(*n),
-        Value::TypeCode(n) => Some(i32::from(*n)),
-        _ => data::integer(v).and_then(|n| i32::try_from(n).ok()),
+        Value::Enum(n) => Some(n.bits()),
+        _ => v.integer_as::<i32>(),
     }
 }
 fn names(frame: &Frame<'_>, v: &Value) -> Option<Vec<String>> {
@@ -204,7 +183,7 @@ fn arguments(frame: &Frame<'_>, v: &Value) -> Vec<Value> {
 
 struct Call<'a> {
     name: &'a str,
-    method: &'a str,
+    method: Op,
     args: &'a [Value],
     span: Span,
     exception: &'a dyn Fn(&'static str, String) -> Error,
@@ -214,7 +193,7 @@ impl Call<'_> {
         Error::Invocation {
             span: self.span,
             id: "MethodCountCouldNotFindBest",
-            message: invoke::count_error(self.method, self.args.len()),
+            message: invoke::count_error(self.method.name(), self.args.len()),
         }
     }
     fn error(&self, id: &'static str, text: impl Into<String>) -> Error {
@@ -248,7 +227,7 @@ impl Call<'_> {
         let name = self.name;
         let method = self.method;
         let v = self.args.first();
-        if method == "GetEnumName"
+        if method == Op::GetEnumName
             && !matches!(
                 v,
                 Some(
@@ -261,9 +240,7 @@ impl Call<'_> {
                         | Value::Int64(_)
                         | Value::UInt64(_)
                         | Value::Metadata(_)
-                        | Value::TypeCode(_)
                         | Value::Enum(..)
-                        | Value::MemberType(_)
                 )
             )
         {
@@ -278,19 +255,25 @@ impl Call<'_> {
                 "Type provided must be an Enum. (Parameter 'enumType')",
             ));
         };
-        let values = &t.variants;
+        let values = t.variants;
         let result = match method {
-            "GetEnumUnderlyingType" => ty(t.underlying.unwrap()),
-            "GetEnumNames" => {
+            Op::GetEnumUnderlyingType => ty(t.underlying.unwrap()),
+            Op::GetEnumNames => {
                 let names = values.iter().map(|(name, _)| string(*name)).collect();
                 array(frame, "String", names, self.span)?
             }
-            "GetEnumValuesAsUnderlyingType" => {
+            Op::GetEnumValuesAsUnderlyingType => {
                 let underlying = values.iter().map(|(_, n)| Value::Int32(*n)).collect();
                 array(frame, "Int32", underlying, self.span)?
             }
-            "GetEnumValues" => {
-                let variants = values.iter().map(|(_, n)| enum_variant(name, *n)).collect();
+            Op::GetEnumValues => {
+                let kind =
+                    pwsh_runtime::enums::EnumKind::resolve(name).ok_or_else(|| self.missing())?;
+                let variants = values
+                    .iter()
+                    .map(|(_, n)| kind.from_bits(*n).map(Value::Enum))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| self.missing())?;
                 array(
                     frame,
                     name.strip_prefix("System.").unwrap_or(name),
@@ -298,14 +281,14 @@ impl Call<'_> {
                     self.span,
                 )?
             }
-            "GetEnumName" => {
+            Op::GetEnumName => {
                 let code = v.and_then(number);
                 values
                     .iter()
                     .find(|(_, n)| Some(*n) == code)
                     .map_or(Value::Null, |(name, _)| string(*name))
             }
-            "IsEnumDefined" => {
+            Op::IsEnumDefined => {
                 let defined=match v{
                     Some(Value::String(s))=>values.iter().any(|(name,_)|*name==s.as_ref()),
                     Some(Value::Null)=>return Err(self.null("value")),
@@ -327,7 +310,7 @@ impl Call<'_> {
 pub(super) fn invoke(
     frame: &mut Frame<'_>,
     receiver: &Value,
-    method: &str,
+    method: Op,
     args: &[Value],
     span: Span,
     exception: &dyn Fn(&'static str, String) -> Error,
@@ -354,21 +337,17 @@ pub(super) fn invoke(
         return Err(call.conversion(frame, &args[0], "type", "System.Type"));
     }
     let boolean = |frame: &mut Frame<'_>, index: usize| {
-        args.get(index).is_some_and(|v| {
-            matches!(
-                data::convert(frame, "Boolean", v.clone(), span),
-                Ok(Value::Boolean(true))
-            )
-        })
+        args.get(index)
+            .is_some_and(|v| v.boolean(frame, span).unwrap_or(false))
     };
     let value = match (method, args) {
-        ("AsType" | "GetTypeInfo" | "Clone", []) => receiver.clone(),
-        ("GetElementType", []) => element(name).map_or(Value::Null, ty),
-        ("GetArrayRank", []) => Value::Int32(
+        (Op::AsType | Op::GetTypeInfo | Op::Clone, []) => receiver.clone(),
+        (Op::GetElementType, []) => element(name).map_or(Value::Null, ty),
+        (Op::GetArrayRank, []) => Value::Int32(
             rank(name).ok_or_else(|| call.error("ArgumentException", "Must be an array type."))?
                 as i32,
         ),
-        ("MakeArrayType" | "MakePointerType" | "MakeByRefType", _) => {
+        (Op::MakeArrayType | Op::MakePointerType | Op::MakeByRefType, _) => {
             if name.ends_with('&') {
                 return Err(call.error(
                     "TypeLoadException",
@@ -379,8 +358,8 @@ pub(super) fn invoke(
                 ));
             }
             let suffix = match method {
-                "MakeByRefType" => "&".into(),
-                "MakePointerType" => "*".into(),
+                Op::MakeByRefType => "&".into(),
+                Op::MakePointerType => "*".into(),
                 _ if args.is_empty() => "[]".into(),
                 _ => match number(&args[0]).ok_or_else(|| call.missing())? {
                     1 => "[*]".into(),
@@ -404,19 +383,24 @@ pub(super) fn invoke(
             };
             ty(&format!("{name}{suffix}"))
         }
-        ("MakeFunctionPointerType", [params, ..]) => {
+        (Op::MakeFunctionPointerType, [params, ..]) => {
             let types = names(frame, params).ok_or_else(|| call.null("parameterTypes"))?;
             let prefix = if boolean(frame, 1) { "unmanaged " } else { "" };
             ty(&format!("{prefix}{name}({})", types.join(", ")))
         }
-        (m, []) if m.starts_with("GetFunctionPointer") => {
+        (
+            m @ (Op::GetFunctionPointerParameterTypes
+            | Op::GetFunctionPointerReturnType
+            | Op::GetFunctionPointerCallingConventions),
+            [],
+        ) => {
             let Some((result, params)) = name.strip_suffix(')').and_then(|s| s.split_once('('))
             else {
                 return Err(call.invalid("IsFunctionPointer"));
             };
             match m {
-                "GetFunctionPointerReturnType" => ty(result.trim_start_matches("unmanaged ")),
-                "GetFunctionPointerParameterTypes" => array(
+                Op::GetFunctionPointerReturnType => ty(result.trim_start_matches("unmanaged ")),
+                Op::GetFunctionPointerParameterTypes => array(
                     frame,
                     "Type",
                     params
@@ -429,8 +413,8 @@ pub(super) fn invoke(
                 _ => types_array(frame, "", span)?,
             }
         }
-        ("GetInterfaces", []) => types_array(frame, &interfaces(name), span)?,
-        ("GetInterface", [Value::String(request), ..]) => {
+        (Op::GetInterfaces, []) => types_array(frame, &interfaces(name), span)?,
+        (Op::GetInterface, [Value::String(request), ..]) => {
             let ignore = boolean(frame, 1);
             let list = interfaces(name);
             let mut candidates = parts(&list).filter(|s| {
@@ -454,9 +438,9 @@ pub(super) fn invoke(
             }
             first.map_or(Value::Null, ty)
         }
-        ("GetInterfaceMap", [_]) => {
+        (Op::GetInterfaceMap, [_]) => {
             let target = arg().ok_or_else(|| call.null("interfaceType"))?;
-            if !const_flag(&target, "ISINTERFACE").unwrap_or(false) {
+            if !const_flag(&target, Property::IsInterface).unwrap_or(false) {
                 return Err(call.error("ArgumentException", "Type passed must be an interface."));
             }
             if !parts(&interfaces(name)).any(|s| s == target) {
@@ -470,18 +454,18 @@ pub(super) fn invoke(
                 0,
             )
         }
-        ("FindInterfaces", [Value::Null, _]) => return Err(call.null("filter")),
-        ("FindInterfaces", [v, _]) => {
+        (Op::FindInterfaces, [Value::Null, _]) => return Err(call.null("filter")),
+        (Op::FindInterfaces, [v, _]) => {
             return Err(call.conversion(frame, v, "filter", "System.Reflection.TypeFilter"));
         }
-        ("GetOptionalCustomModifiers" | "GetRequiredCustomModifiers", []) => {
+        (Op::GetOptionalCustomModifiers | Op::GetRequiredCustomModifiers, []) => {
             types_array(frame, "", span)?
         }
-        ("GetGenericArguments", []) => array(frame, "Type", generic_arguments(name), span)?,
-        ("GetGenericTypeDefinition", []) if generic(name) != name && element(name).is_none() => {
+        (Op::GetGenericArguments, []) => array(frame, "Type", generic_arguments(name), span)?,
+        (Op::GetGenericTypeDefinition, []) if generic(name) != name && element(name).is_none() => {
             ty(generic(name))
         }
-        ("GetGenericTypeDefinition", []) => {
+        (Op::GetGenericTypeDefinition, []) => {
             let Some(def) = t.map(|t| t.definition).filter(|s| !s.is_empty()) else {
                 return Err(call.error(
                     "InvalidOperationException",
@@ -490,51 +474,54 @@ pub(super) fn invoke(
             };
             ty(def)
         }
-        ("GetNullableUnderlyingType", [])
+        (Op::GetNullableUnderlyingType, [])
             if generic(name) == "System.Nullable`1" && element(name).is_none() =>
         {
             generics::type_arguments(name)
                 .first()
                 .map_or(Value::Null, |s| ty(s))
         }
-        ("GetNullableUnderlyingType", []) => Value::Null,
-        ("MakeGenericType", _) => generics::invoke(frame, &call, t)?,
-        ("GetGenericParameterConstraints", []) if let Some(p) = parameter(name) => {
+        (Op::GetNullableUnderlyingType, []) => Value::Null,
+        (Op::MakeGenericType, _) => generics::invoke(frame, &call, t)?,
+        (Op::GetGenericParameterConstraints, []) if let Some(p) = parameter(name) => {
             types_array(frame, p.parameter.constraints, span)?
         }
         (
-            "get_DeclaringMethod"
-            | "get_GenericParameterAttributes"
-            | "get_GenericParameterPosition",
+            Op::ReadDeclaringMethod
+            | Op::ReadGenericParameterAttributes
+            | Op::ReadGenericParameterPosition,
             [],
-        ) if parameter(name).is_some() => {
-            property(frame, receiver, &method[4..].to_ascii_uppercase(), span)?
-                .unwrap_or(Value::Null)
-        }
+        ) if parameter(name).is_some() => property(
+            frame,
+            receiver,
+            Property::getter(method).ok_or_else(|| call.missing())?,
+            span,
+        )?
+        .unwrap_or(Value::Null),
         (
-            "GetGenericParameterConstraints"
-            | "get_DeclaringMethod"
-            | "get_GenericParameterAttributes"
-            | "get_GenericParameterPosition",
+            Op::GetGenericParameterConstraints
+            | Op::ReadDeclaringMethod
+            | Op::ReadGenericParameterAttributes
+            | Op::ReadGenericParameterPosition,
             [],
         ) => return Err(call.invalid("IsGenericParameter")),
-        ("IsSubclassOf", [_]) => {
+        (Op::IsSubclassOf, [_]) => {
             Value::Boolean(subtype(name, &arg().ok_or_else(|| call.null("c"))?))
         }
-        ("IsAssignableFrom", [_]) => Value::Boolean(arg().is_some_and(|s| assignable(&s, name))),
-        ("IsAssignableTo", [_]) => Value::Boolean(arg().is_some_and(|s| assignable(name, &s))),
-        ("IsInstanceOfType", [v]) => {
+        (Op::IsAssignableFrom, [_]) => Value::Boolean(arg().is_some_and(|s| assignable(&s, name))),
+        (Op::IsAssignableTo, [_]) => Value::Boolean(arg().is_some_and(|s| assignable(name, &s))),
+        (Op::IsInstanceOfType, [v]) => {
             Value::Boolean(type_name(frame, v, span).is_ok_and(|s| assignable(&encode(&s), name)))
         }
-        ("IsEquivalentTo", [_]) => Value::Boolean(arg().as_deref() == Some(name)),
-        ("HasSameMetadataDefinitionAs", [Value::Null]) => return Err(call.null("other")),
-        ("HasSameMetadataDefinitionAs", [_]) => Value::Boolean(arg().is_some_and(|s| {
+        (Op::IsEquivalentTo, [_]) => Value::Boolean(arg().as_deref() == Some(name)),
+        (Op::HasSameMetadataDefinitionAs, [Value::Null]) => return Err(call.null("other")),
+        (Op::HasSameMetadataDefinitionAs, [_]) => Value::Boolean(arg().is_some_and(|s| {
             generic(&s) == generic(name)
                 || (element(name).is_some()
                     && element(&s).is_some()
                     && assembly(name) == assembly(&s))
         })),
-        ("GetMemberWithSameMetadataDefinitionAs", [v]) => {
+        (Op::GetMemberWithSameMetadataDefinitionAs, [v]) => {
             if *v == Value::Null {
                 return Err(call.null("member"));
             }
@@ -548,10 +535,8 @@ pub(super) fn invoke(
             } else if let Value::Metadata(m) = v
                 && let Some(source) = reflected_member(m)
                 && let Some(found) = member_table(name).and_then(|t| {
-                    t.members().find(|candidate| {
-                        candidate.token == source.token
-                            && module(candidate.declaring) == module(source.declaring)
-                    })
+                    t.by_token(source.token)
+                        .find(|candidate| module(candidate.declaring) == module(source.declaring))
                 })
             {
                 member_value(name, found)
@@ -572,8 +557,10 @@ pub(super) fn invoke(
                 ));
             }
         }
-        ("GetCustomAttributesData", []) => attribute_values(frame, name, None, false, true, span)?,
-        ("GetCustomAttributes" | "IsDefined", _) => {
+        (Op::GetCustomAttributesData, []) => {
+            attribute_values(frame, name, None, false, true, span)?
+        }
+        (Op::GetCustomAttributes | Op::IsDefined, _) => {
             let filter = if args.len() == 2 {
                 Some(arg().ok_or_else(|| call.null("attributeType"))?)
             } else {
@@ -587,19 +574,25 @@ pub(super) fn invoke(
                 false,
                 span,
             )?;
-            if method == "IsDefined" {
+            if method == Op::IsDefined {
                 Value::Boolean(!arguments(frame, &result).is_empty())
             } else {
                 result
             }
         }
-        ("IsEnumDefined", _) => call.enumeration(frame)?,
-        (m, _) if m.starts_with("GetEnum") => call.enumeration(frame)?,
-        (getter, []) if getter.starts_with("get_") => {
-            property(frame, receiver, &getter[4..].to_ascii_uppercase(), span)?
-                .ok_or_else(|| call.missing())?
+        (Op::IsEnumDefined, _) => call.enumeration(frame)?,
+        (
+            Op::GetEnumName
+            | Op::GetEnumNames
+            | Op::GetEnumUnderlyingType
+            | Op::GetEnumValues
+            | Op::GetEnumValuesAsUnderlyingType,
+            _,
+        ) => call.enumeration(frame)?,
+        (getter, []) if let Some(key) = Property::getter(getter) => {
+            property(frame, receiver, key, span)?.ok_or_else(|| call.missing())?
         }
-        ("InvokeMember", _) => return invoke_member::invoke_member(frame, &call),
+        (Op::InvokeMember, _) => return invoke_member::invoke_member(frame, &call),
         _ => return search::find(frame, &call, params).map(Some),
     };
     Ok(Some(value))

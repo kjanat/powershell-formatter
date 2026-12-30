@@ -134,8 +134,7 @@ impl Session {
 }
 
 impl Frame<'_> {
-    /// The session's current day, counted from January 1 of year 1.
-    pub fn local_day(&self) -> Option<i64> {
+    pub(super) fn utc_ticks(&self) -> Option<i64> {
         use std::time::SystemTime;
         use std::time::UNIX_EPOCH;
         let now = self.session.clock.unwrap_or_else(SystemTime::now);
@@ -143,9 +142,12 @@ impl Frame<'_> {
             Ok(delta) => i64::try_from(delta.as_nanos() / 100).ok()?,
             Err(e) => -i64::try_from(e.duration().as_nanos().div_ceil(100)).ok()?,
         };
-        let local = self
-            .time_zone()
-            .local_date(ticks.checked_add(621_355_968_000_000_000)?)?;
+        ticks.checked_add(621_355_968_000_000_000)
+    }
+
+    /// The session's current day, counted from January 1 of year 1.
+    pub fn local_day(&self) -> Option<i64> {
+        let local = self.time_zone().local_date(self.utc_ticks()?)?;
         Some(local.ticks() / 864_000_000_000)
     }
 

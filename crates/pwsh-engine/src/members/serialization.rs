@@ -4,6 +4,7 @@ use super::binding::Param;
 use super::catalog::Operation as Op;
 use super::*;
 use crate::data;
+use crate::data::Argument as _;
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Output;
 use pwsh_runtime::SerializationField;
@@ -49,70 +50,43 @@ pub(super) fn add(
 pub(super) fn property(
     frame: &mut Frame<'_>,
     h: Handle,
-    key: &str,
+    key: Property,
     span: Span,
 ) -> Result<Output, Error> {
     let object = frame.inspect(h).map_err(invalid)?;
     let field=match object {
         Object::SerializationInfo(info)=>return Ok(Some(match key {
-            "MEMBERCOUNT"=>size(info.fields.len(), span)?,
-            "OBJECTTYPE"=>Value::Type(info.object_type.clone()),
-            "FULLTYPENAME"=>info.full_name.clone().map(Value::from).unwrap_or_else(||string(info.object_type.clone())),
-            "ASSEMBLYNAME"=> info.assembly.clone().map(Value::from).unwrap_or_else(||{
+            Property::MemberCount=>size(info.fields.len(), span)?,
+            Property::ObjectType=>Value::Type(info.object_type.clone()),
+            Property::FullTypeName=>info.full_name.clone().map(Value::from).unwrap_or_else(||string(info.object_type.clone())),
+            Property::AssemblyName=> info.assembly.clone().map(Value::from).unwrap_or_else(||{
                 let assembly=if info.object_type.starts_with("System.Management.Automation.") {catalog::AUTOMATION}
                 else if info.object_type.starts_with("System.Collections.Specialized.") {", System.Collections.Specialized, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"}
                 else {catalog::CORE};
                 string(assembly.trim_start_matches(", "))
             }),
-            "ISASSEMBLYNAMESETEXPLICIT"=>Value::Boolean(info.assembly.is_some()),
-            "ISFULLTYPENAMESETEXPLICIT"=>Value::Boolean(info.full_name.is_some()),
+            Property::IsAssemblyNameSetExplicit=>Value::Boolean(info.assembly.is_some()),
+            Property::IsFullTypeNameSetExplicit=>Value::Boolean(info.full_name.is_some()),
             _=>return Ok(None),
         })),
         Object::Context(ctx)=>return Ok(match key{
-            "STATE"=>Some(state(ctx.state)), "CONTEXT"=>Some(ctx.payload.clone()), _=>None,
+            Property::State=>Some(Value::from(ctx.state)), Property::Context=>Some(ctx.payload.clone()), _=>None,
         }),
-        Object::FieldCursor(c) if key=="CURRENT"=>return Ok(Some(
+        Object::FieldCursor(c) if key==Property::Current=>return Ok(Some(
             if c.current().is_some(){Value::Object(frame.current_field(h).map_err(invalid)?)}else{Value::Null})),
         Object::FieldCursor(c)=>match c.current(){
             Some(field)=>field,
-            None=>return Ok(matches!(key,"NAME"|"VALUE"|"OBJECTTYPE").then_some(Value::Null)),
+            None=>return Ok(matches!(key,Property::Name|Property::Value|Property::ObjectType).then_some(Value::Null)),
         },
         Object::Field(field)=>field.as_ref(),
         _=>return Ok(None),
     };
     Ok(match key {
-        "NAME" => Some(field.name.clone().into()),
-        "VALUE" => Some(field.value.clone()),
-        "OBJECTTYPE" => Some(Value::Type(field.declared.clone())),
+        Property::Name => Some(field.name.clone().into()),
+        Property::Value => Some(field.value.clone()),
+        Property::ObjectType => Some(Value::Type(field.declared.clone())),
         _ => None,
     })
-}
-
-pub(crate) const STATES: &str = "System.Runtime.Serialization.StreamingContextStates";
-pub(super) const FLAGS: &[&str] = &[
-    "CrossProcess",
-    "CrossMachine",
-    "File",
-    "Persistence",
-    "Remoting",
-    "Other",
-    "Clone",
-    "CrossAppDomain",
-];
-pub(super) fn state(bits: i32) -> Value {
-    Value::Enum(STATES, bits)
-}
-pub(crate) fn state_text(bits: i32) -> String {
-    match bits {
-        255 => "All".into(),
-        1..=254 => FLAGS
-            .iter()
-            .enumerate()
-            .filter_map(|(i, name)| (bits & (1 << i) != 0).then_some(*name))
-            .collect::<Vec<_>>()
-            .join(", "),
-        _ => bits.to_string(),
-    }
 }
 
 fn convert(
@@ -131,10 +105,7 @@ fn convert(
     }
     if matches!(call.method.operation, Op::ToString | Op::GetString)
         && v.scalar_type().is_none()
-        && !matches!(
-            v,
-            Value::MemberType(_) | Value::TypeCode(_) | Value::Enum(..) | Value::DateTime(_)
-        )
+        && !matches!(v, Value::Enum(..) | Value::DateTime(_))
     {
         // Convert.ToString(Object, provider) falls back to the virtual
         // ToString. Convert.ChangeType requires IConvertible even for Object.
@@ -143,12 +114,7 @@ fn convert(
     }
     let provider = Value::Culture("".into());
     let args = [Value::Type(target), provider];
-    if v.scalar_type().is_some()
-        || matches!(
-            v,
-            Value::DateTime(_) | Value::MemberType(_) | Value::Enum(..) | Value::TypeCode(_)
-        )
-    {
+    if v.scalar_type().is_some() || matches!(v, Value::DateTime(_) | Value::Enum(..)) {
         if let Value::Type(name) = &args[0]
             && matches!(name.as_ref(), "System.DBNull" | "System.Empty")
         {
@@ -160,7 +126,7 @@ fn convert(
         return scalars::invoke(
             frame,
             v,
-            "ToType",
+            crate::members::catalog::Operation::ToType,
             &args,
             call.span,
             call.exception,
@@ -184,19 +150,15 @@ fn converter(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Output, Error> {
         [Value::Null, Value::Null] => return Err(call.null("value")),
         [_, Value::Null] => return Err(call.null("conversionType")),
         [_, arg] if call.overload.params.last() == Some(&Param::TypeCode) => {
-            let code = match arg {
-                Value::TypeCode(n) => Some(*n),
-                _ => data::integer(arg).and_then(|n| u8::try_from(n).ok()),
-            };
-            let Some(name) = code.and_then(|n| types::enum_name("TypeCode", n.into())) else {
+            use pwsh_runtime::enums::NativeEnum;
+            use pwsh_runtime::enums::TypeCode;
+            let code = arg
+                .integer_as::<i32>()
+                .and_then(|n| TypeCode::try_from(n).ok());
+            let Some(name) = code.and_then(NativeEnum::name) else {
                 let text = diagnostic_text(frame, arg, call.span);
                 let param = if call.bound { "1" } else { "typeCode" };
-                let names = types::CODES
-                    .iter()
-                    .copied()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let names = TypeCode::NAMES.join(",");
                 return Err(Error::Invocation {
                     span: call.span,
                     id: "MethodArgumentConversionInvalidCastArgument",
@@ -208,7 +170,15 @@ fn converter(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Output, Error> {
             format!("System.{name}").into()
         }
         [_, arg] => call.type_argument(frame, arg, 1)?,
-        [_] => format!("System.{}", &call.method.name[2..]).into(),
+        [_] => format!(
+            "System.{}",
+            call.method
+                .operation
+                .conversion_target()
+                .and_then(pwsh_runtime::enums::NativeEnum::name)
+                .ok_or_else(|| call.missing())?
+        )
+        .into(),
         _ => return Err(call.missing()),
     };
     convert(frame, &call.args[0], target, call).map(Some)
@@ -228,8 +198,8 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
         }
         _ => {}
     }
-    if let Some(key) = call.method.name.strip_prefix("get_") {
-        return property(frame, h, &identifier(key), call.span);
+    if let Some(key) = Property::getter(call.method.operation) {
+        return property(frame, h, key, call.span);
     }
     match (op, call.args) {
         (Op::GetEnumerator, []) => {
@@ -275,7 +245,15 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
     }
     let target: Rc<str> = match rest {
         [ty] if op == Op::GetValue => call.type_argument(frame, ty, 1)?,
-        [] => format!("System.{}", &call.method.name[3..]).into(),
+        [] => format!(
+            "System.{}",
+            call.method
+                .operation
+                .conversion_target()
+                .and_then(pwsh_runtime::enums::NativeEnum::name)
+                .ok_or_else(|| call.missing())?
+        )
+        .into(),
         _ => return Err(call.missing()),
     };
     let Object::SerializationInfo(info) = frame.inspect(h).map_err(invalid)? else {
@@ -306,12 +284,7 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
             ));
         }
         // CLR unboxing an Int32-backed enum as Int32 yields its underlying value.
-        if op == Op::GetInt32
-            && matches!(
-                field.value,
-                Value::Enum(..) | Value::TypeCode(_) | Value::MemberType(_)
-            )
-        {
+        if op == Op::GetInt32 && matches!(field.value, Value::Enum(..)) {
             return Ok(data::integer(&field.value).map(|v| Value::Int32(v as i32)));
         }
         let source = type_name(frame, &field.value, call.span)?;

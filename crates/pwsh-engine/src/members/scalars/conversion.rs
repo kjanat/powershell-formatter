@@ -1,5 +1,8 @@
 use super::format::Culture;
 use super::*;
+use crate::members::catalog::Operation as Op;
+use pwsh_runtime::enums::NativeEnum;
+use pwsh_runtime::enums::TypeCode;
 
 fn overflow(call: &Call<'_>, name: &str) -> Error {
     let ty = match name {
@@ -40,14 +43,14 @@ pub(super) fn convert(
     call: &Call<'_>,
 ) -> Result<Value, Error> {
     let target;
-    let (to, provider) = match (call.method, args) {
-        ("ToType", [Value::Null, _]) => {
+    let (to, target_code, provider) = match (call.method, args) {
+        (Op::ToType, [Value::Null, _]) => {
             return Err((call.exception)(
                 "ArgumentNullException",
                 "Value cannot be null. (Parameter 'targetType')".into(),
             ));
         }
-        ("ToType", [ty, provider]) => {
+        (Op::ToType, [ty, provider]) => {
             let invalid = || wrong_type(frame, ty, call, "Type", 0, "conversionType");
             target = match ty {
                 Value::Type(t) => t.to_string(),
@@ -59,21 +62,33 @@ pub(super) fn convert(
                 Value::String(t) => format!("System.{}", data::type_name(t).ok_or_else(invalid)?),
                 _ => return Err(invalid()),
             };
-            (target.strip_prefix("System.").unwrap_or(&target), provider)
+            let to = target.strip_prefix("System.").unwrap_or(&target);
+            (
+                to,
+                Op::conversion_to(to).and_then(Op::conversion_target),
+                provider,
+            )
         }
-        (_, [provider]) => (&call.method[2..], provider),
+        (_, [provider]) => {
+            let code = call
+                .method
+                .conversion_target()
+                .ok_or_else(|| call.count_error(args.len()))?;
+            (code.name().expect("closed TypeCode"), Some(code), provider)
+        }
         _ => return Err(call.count_error(args.len())),
     };
-    let culture = Culture::for_provider(provider, to == "DateTime", 'N').ok_or_else(|| {
-        wrong_type(
-            frame,
-            provider,
-            call,
-            "IFormatProvider",
-            args.len() - 1,
-            "provider",
-        )
-    })?;
+    let culture = Culture::for_provider(provider, target_code == Some(TypeCode::DateTime), 'N')
+        .ok_or_else(|| {
+            wrong_type(
+                frame,
+                provider,
+                call,
+                "IFormatProvider",
+                args.len() - 1,
+                "provider",
+            )
+        })?;
     let from = if matches!(receiver, Value::DateTime(_)) {
         "DateTime"
     } else {
@@ -81,33 +96,14 @@ pub(super) fn convert(
     };
     if to == "Object"
         || from == to
-        || (matches!(receiver, Value::Enum(..) | Value::TypeCode(_))
+        || (matches!(receiver, Value::Enum(..))
             && type_name(frame, receiver, call.span)? == format!("System.{to}"))
         || (member(receiver).is_some()
             && matches!(to, "Management.Automation.PSMemberTypes" | "Enum"))
     {
         return Ok(receiver.clone());
     }
-    if to == "String" {
-        return format::to_string(frame, receiver, std::slice::from_ref(provider), call);
-    }
-    if !matches!(
-        to,
-        "Boolean"
-            | "Char"
-            | "Byte"
-            | "SByte"
-            | "Int16"
-            | "UInt16"
-            | "Int32"
-            | "UInt32"
-            | "Int64"
-            | "UInt64"
-            | "Decimal"
-            | "Single"
-            | "Double"
-            | "DateTime"
-    ) {
+    let Some(target_code) = target_code else {
         let name = type_name(frame, receiver, call.span)?;
         let message = if to == "Enum" {
             format!("Unable to cast object of type '{name}' to type 'System.Enum'.")
@@ -115,24 +111,39 @@ pub(super) fn convert(
             format!("Invalid cast from '{name}' to 'System.{to}'.")
         };
         return Err((call.exception)("InvalidCastException", message));
+    };
+    if target_code == TypeCode::String {
+        return format::to_string(frame, receiver, std::slice::from_ref(provider), call);
     }
     if let Value::Utf16(units) = receiver {
-        if to == "Char"
+        if target_code == TypeCode::Char
             && let [unit] = units.as_ref()
         {
             return Ok(Value::Char(*unit));
         }
-        return parse_string(frame, &String::from_utf16_lossy(units), to, &culture, call);
+        return parse_string(
+            frame,
+            &String::from_utf16_lossy(units),
+            target_code,
+            &culture,
+            call,
+        );
     }
     if let Value::String(text) = receiver {
-        return parse_string(frame, text, to, &culture, call);
+        return parse_string(frame, text, target_code, &culture, call);
     }
     if matches!(
-        (from, to),
-        (_, "DateTime")
-            | ("DateTime", _)
-            | ("Boolean" | "Single" | "Double" | "Decimal", "Char")
-            | ("Char", "Boolean" | "Single" | "Double" | "Decimal")
+        (code(receiver), target_code),
+        (_, TypeCode::DateTime)
+            | (Some(TypeCode::DateTime), _)
+            | (
+                Some(TypeCode::Boolean | TypeCode::Single | TypeCode::Double | TypeCode::Decimal),
+                TypeCode::Char
+            )
+            | (
+                Some(TypeCode::Char),
+                TypeCode::Boolean | TypeCode::Single | TypeCode::Double | TypeCode::Decimal
+            )
     ) {
         return Err((call.exception)(
             "InvalidCastException",
@@ -140,17 +151,17 @@ pub(super) fn convert(
         ));
     }
     let source = match receiver {
-        Value::Enum(_, bits) => Value::Int32(*bits),
-        Value::TypeCode(code) => Value::Int32(i32::from(*code)),
+        Value::Enum(bits) => Value::Int32(bits.bits()),
         _ if let Some(bits) = member(receiver) => Value::Int32(bits),
         _ => receiver.clone(),
     };
     // Small integer conversions from floating point first round to Int32.
     if matches!(source, Value::Single(_) | Value::Double(_))
-        && matches!(to, "Byte" | "SByte" | "Int16" | "UInt16")
-        && data::integer(&source)
-            .and_then(|n| i32::try_from(n).ok())
-            .is_none()
+        && matches!(
+            target_code,
+            TypeCode::Byte | TypeCode::SByte | TypeCode::Int16 | TypeCode::UInt16
+        )
+        && source.integer_as::<i32>().is_none()
     {
         return Err(overflow(call, "Int32"));
     }
@@ -160,10 +171,11 @@ pub(super) fn convert(
 fn parse_string(
     frame: &mut Frame<'_>,
     original: &str,
-    to: &str,
+    to: TypeCode,
     culture: &Culture,
     call: &Call<'_>,
 ) -> Result<Value, Error> {
+    let target = to.name().expect("closed TypeCode");
     let error = |msg| (call.exception)("FormatException", msg);
     let invalid = || {
         error(format!(
@@ -172,7 +184,7 @@ fn parse_string(
     };
     let text = original.trim();
     match to {
-        "Boolean" => {
+        TypeCode::Boolean => {
             return match text.trim_matches('\0').trim().to_ascii_lowercase().as_str() {
                 "true" => Ok(Value::Boolean(true)),
                 "false" => Ok(Value::Boolean(false)),
@@ -181,11 +193,11 @@ fn parse_string(
                 ))),
             };
         }
-        "Char" => {
-            return data::convert(frame, "Char", string(original), call.span)
+        TypeCode::Char => {
+            return data::convert(frame, target, string(original), call.span)
                 .map_err(|_| error("String must be exactly one character long.".into()));
         }
-        "DateTime" => {
+        TypeCode::DateTime => {
             let invalid_date = || {
                 error(if text.starts_with(char::is_alphabetic) {
                     format!(
@@ -219,9 +231,9 @@ fn parse_string(
         .replace(culture.sign(true), "-")
         .replace(culture.sign(false), "+");
     let text = signed.as_str();
-    if matches!(to, "Single" | "Double" | "Decimal") {
+    if matches!(to, TypeCode::Single | TypeCode::Double | TypeCode::Decimal) {
         let mut s = text.to_owned();
-        if to != "Decimal" {
+        if to != TypeCode::Decimal {
             let special = if text
                 .trim_start_matches(['+', '-'])
                 .eq_ignore_ascii_case(culture.nan())
@@ -238,7 +250,7 @@ fn parse_string(
                 None
             };
             if let Some(n) = special {
-                return Ok(if to == "Single" {
+                return Ok(if to == TypeCode::Single {
                     Value::Single(n as f32)
                 } else {
                     Value::Double(n)
@@ -274,14 +286,14 @@ fn parse_string(
             return Err(invalid());
         }
         return match to {
-            "Single" => normalized.parse().map(Value::Single).map_err(|_| invalid()),
-            "Double" => normalized.parse().map(Value::Double).map_err(|_| invalid()),
+            TypeCode::Single => normalized.parse().map(Value::Single).map_err(|_| invalid()),
+            TypeCode::Double => normalized.parse().map(Value::Double).map_err(|_| invalid()),
             _ => {
                 if normalized.contains(['e', 'E']) || normalized.parse::<f64>().is_err() {
                     return Err(invalid());
                 }
-                data::convert(frame, to, string(normalized), call.span)
-                    .map_err(|_| overflow(call, to))
+                data::convert(frame, target, string(normalized), call.span)
+                    .map_err(|_| overflow(call, target))
             }
         };
     }
@@ -291,13 +303,13 @@ fn parse_string(
     if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return Err(invalid());
     }
-    let n = text.parse::<i128>().map_err(|_| overflow(call, to))?;
+    let n = text.parse::<i128>().map_err(|_| overflow(call, target))?;
     let value = if let Ok(n) = i64::try_from(n) {
         Value::Int64(n)
     } else {
-        Value::UInt64(u64::try_from(n).map_err(|_| overflow(call, to))?)
+        Value::UInt64(u64::try_from(n).map_err(|_| overflow(call, target))?)
     };
-    data::convert(frame, to, value, call.span).map_err(|_| overflow(call, to))
+    data::convert(frame, target, value, call.span).map_err(|_| overflow(call, target))
 }
 
 // A zero offset is still a zone. ToDateTime converts zoned input to

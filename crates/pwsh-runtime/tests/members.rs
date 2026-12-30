@@ -2,19 +2,18 @@ use pwsh_runtime::BoundMember;
 use pwsh_runtime::Error;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Handle;
-use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
+use pwsh_runtime::Operation;
 use pwsh_runtime::Order;
 use pwsh_runtime::Session;
 use pwsh_runtime::Value;
 use pwsh_runtime::VariableKind;
 use pwsh_runtime::ViewKind;
 
-fn bind(frame: &mut Frame<'_>, receiver: Handle, name: &'static str) -> Result<Handle, Error> {
+fn bind(frame: &mut Frame<'_>, receiver: Handle, operation: Operation) -> Result<Handle, Error> {
     frame.bind(BoundMember {
         receiver: Value::Object(receiver),
-        name,
-        kind: MemberKind::Method,
+        operation,
     })
 }
 
@@ -27,7 +26,10 @@ fn captures_reject_stale_foreign_and_non_dictionary_view_handles() {
     let mut frame = session.frame();
     let array = frame.array(Vec::new()).unwrap();
     for invalid in [expired, foreign] {
-        assert_eq!(bind(&mut frame, invalid, "Add"), Err(Error::StaleHandle));
+        assert_eq!(
+            bind(&mut frame, invalid, Operation::Add),
+            Err(Error::StaleHandle)
+        );
         assert_eq!(frame.view(invalid, ViewKind::Keys), Err(Error::StaleHandle));
     }
     assert_eq!(
@@ -44,9 +46,9 @@ fn view_and_nested_bound_members_trace_the_same_graph_iteratively() {
         let mut frame = session.frame();
         let dict = frame.dictionary(Order::Unordered);
         let view = frame.view(dict, ViewKind::Values).unwrap();
-        let mut member = bind(&mut frame, view, "get_Count").unwrap();
+        let mut member = bind(&mut frame, view, Operation::ReadCount).unwrap();
         for _ in 0..10_000 {
-            member = bind(&mut frame, member, "Invoke").unwrap()
+            member = bind(&mut frame, member, Operation::Invoke).unwrap()
         }
         frame.set(dict, "cycle", Value::Object(member)).unwrap();
         frame.collect(&[Value::Object(member)]).unwrap();
@@ -135,4 +137,39 @@ fn reference_aliases_trace_the_cell_and_reclaim_cycles() {
     );
     frame.collect(&[]).unwrap();
     assert_eq!(frame.live_objects(), 0);
+}
+
+#[test]
+fn utf16_rune_cursor_boundaries_respect_pairs_and_lone_surrogates() {
+    use pwsh_runtime::CursorKind;
+    use pwsh_runtime::Enumerator;
+    let mut session = Session::default();
+    let mut frame = session.frame();
+    let mut state = Enumerator {
+        kind: CursorKind::Runes,
+        source: Value::Utf16([0xdfff, 0xd83d, 0xdca1, 0xd800].into()),
+        version: 0,
+        start: 0,
+        end: 4,
+        next: 1,
+        current: None,
+        finished: false,
+    };
+    let cursor = frame.enumerator(state.clone()).unwrap();
+    state.next = 2;
+    assert_eq!(
+        frame.update_enumerator(cursor, state.clone()),
+        Err(Error::InvalidElementType)
+    );
+    state.next = 3;
+    frame.update_enumerator(cursor, state.clone()).unwrap();
+    state.start = 2;
+    assert_eq!(
+        frame.enumerator(state.clone()),
+        Err(Error::InvalidElementType)
+    );
+    state.start = 0;
+    state.next = 1;
+    state.end = 2;
+    assert_eq!(frame.enumerator(state), Err(Error::InvalidElementType));
 }

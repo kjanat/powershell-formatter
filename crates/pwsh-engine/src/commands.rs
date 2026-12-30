@@ -1,5 +1,6 @@
 //! Built-in command binding and structured host records.
 use super::*;
+use crate::data::Argument as _;
 
 #[derive(Debug)]
 pub enum Event {
@@ -57,9 +58,7 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
         .transpose()?;
     let completed = switch(params.remove("COMPLETED"), span)?;
     let mut number = |key: &str, default| match params.remove(key) {
-        Some(v) => data::integer(&v)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(unsupported),
+        Some(v) => v.integer_as::<i32>().ok_or_else(unsupported),
         None => Ok(default),
     };
     let activity_id = number("ID", 0)?;
@@ -116,30 +115,40 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
     }))
 }
 
-pub(super) const ACTION_TYPE: &str = "System.Management.Automation.ActionPreference";
-pub(super) const ACTION_NAMES: &[&str] = &[
-    "SilentlyContinue",
-    "Stop",
-    "Continue",
-    "Inquire",
-    "Ignore",
-    "Suspend",
-    "Break",
-];
+use pwsh_runtime::enums::ActionPreference;
+use pwsh_runtime::enums::NativeEnum;
+const ACTION_TYPE: &str = ActionPreference::NAME;
+const ACTION_NAMES: &[&str] = ActionPreference::NAMES;
 
+// Valid bound actions exclude Suspend. It is legal as an enum value.
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
-    Silent = 0,
-    Stop = 1,
-    Continue = 2,
-    Inquire = 3,
-    Ignore = 4,
-    Break = 6,
+    SilentlyContinue,
+    Stop,
+    Continue,
+    Inquire,
+    Ignore,
+    Break,
+}
+
+impl From<Action> for ActionPreference {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::SilentlyContinue => Self::SilentlyContinue,
+            Action::Stop => Self::Stop,
+            Action::Continue => Self::Continue,
+            Action::Inquire => Self::Inquire,
+            Action::Ignore => Self::Ignore,
+            Action::Break => Self::Break,
+        }
+    }
 }
 
 fn default_action(name: &str) -> Option<Action> {
     match name {
-        "DEBUGPREFERENCE" | "VERBOSEPREFERENCE" | "INFORMATIONPREFERENCE" => Some(Action::Silent),
+        "DEBUGPREFERENCE" | "VERBOSEPREFERENCE" | "INFORMATIONPREFERENCE" => {
+            Some(Action::SilentlyContinue)
+        }
         "ERRORACTIONPREFERENCE" | "WARNINGPREFERENCE" | "PROGRESSPREFERENCE" => {
             Some(Action::Continue)
         }
@@ -148,7 +157,7 @@ fn default_action(name: &str) -> Option<Action> {
 }
 
 pub(super) fn default_preference(name: &str) -> Option<Value> {
-    default_action(name).map(|a| Value::Enum(ACTION_TYPE, a as i32))
+    default_action(name).map(|a| Value::from(ActionPreference::from(a)))
 }
 
 enum InvalidAction {
@@ -156,8 +165,8 @@ enum InvalidAction {
     Assignment(String),
 }
 
-fn action_code(value: &Value) -> Result<i32, (&'static str, String)> {
-    if let Value::Enum(ACTION_TYPE, code @ 0..=6) = value {
+fn action_code(value: &Value) -> Result<ActionPreference, (&'static str, String)> {
+    if let Value::Enum(pwsh_runtime::EnumValue::ActionPreference(code)) = value {
         return Ok(*code);
     }
     let text = data::scalar_string(value).unwrap_or_default();
@@ -197,16 +206,16 @@ fn action_code(value: &Value) -> Result<i32, (&'static str, String)> {
             code |= n;
             continue;
         }
-        let matches: Vec<_> = ACTION_NAMES
+        let matches: Vec<_> = ActionPreference::MEMBERS
             .iter()
-            .enumerate()
-            .filter(|(_, name)| {
+            .copied()
+            .filter(|(name, _)| {
                 name.get(..part.len())
                     .is_some_and(|p| p.eq_ignore_ascii_case(part))
             })
             .collect();
         match matches.as_slice() {
-            [(n, _)] => code |= *n as i32,
+            [(_, n)] => code |= *n,
             [] => {
                 return Err(invalid(format!(
                     "Unable to match the identifier name {part} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}",
@@ -216,7 +225,7 @@ fn action_code(value: &Value) -> Result<i32, (&'static str, String)> {
             _ => {
                 let names = matches
                     .iter()
-                    .map(|(_, n)| **n)
+                    .map(|(n, _)| *n)
                     .collect::<Vec<_>>()
                     .join(", ");
                 return Err(invalid(format!(
@@ -225,22 +234,21 @@ fn action_code(value: &Value) -> Result<i32, (&'static str, String)> {
             }
         }
     }
-    if !(0..=6).contains(&code) {
+    ActionPreference::try_from(code).map_err(|_| {
         let id = if matches!(value, Value::String(_)) {
             "EnumParseUndefined"
         } else {
             "UndefinedIntegerToEnum"
         };
-        return Err((id, invalid_number()));
-    }
-    Ok(code)
+        (id, invalid_number())
+    })
 }
 
 // Suspend is a named enum value. Only preference assignment and common
 // parameter binding reject it.
 pub(super) fn cast_action(value: &Value, span: Span) -> Result<Value, Error> {
     action_code(value)
-        .map(|code| Value::Enum(ACTION_TYPE, code))
+        .map(Value::from)
         .map_err(|(id, message)| Error::Invocation { span, id, message })
 }
 
@@ -250,17 +258,16 @@ fn parse_action(value: &Value) -> Result<Action, InvalidAction> {
         _ => InvalidAction::Conversion(message),
     })?;
     Ok(match code {
-        0 => Action::Silent,
-        1 => Action::Stop,
-        2 => Action::Continue,
-        3 => Action::Inquire,
-        4 => Action::Ignore,
-        5 => return Err(InvalidAction::Assignment(concat!(
+        ActionPreference::SilentlyContinue => Action::SilentlyContinue,
+        ActionPreference::Stop => Action::Stop,
+        ActionPreference::Continue => Action::Continue,
+        ActionPreference::Inquire => Action::Inquire,
+        ActionPreference::Ignore => Action::Ignore,
+        ActionPreference::Suspend => return Err(InvalidAction::Assignment(concat!(
             "The Suspend ActionPreference value is reserved for future use and is not supported at this time. ",
             r#"For more information about preference variables, see the Help topic, "about_Preference_Variables.""#,
         ).into())),
-        6 => Action::Break,
-        _ => unreachable!("action_code validates defined enum values"),
+        ActionPreference::Break => Action::Break,
     })
 }
 
@@ -271,7 +278,7 @@ pub(super) fn bind_preference(key: &str, value: Value, span: Span) -> Result<Val
         return Ok(value);
     }
     match parse_action(&value) {
-        Ok(a) => Ok(Value::Enum(ACTION_TYPE, a as i32)),
+        Ok(a) => Ok(Value::from(ActionPreference::from(a))),
         Err(InvalidAction::Conversion(message) | InvalidAction::Assignment(message)) => {
             Err(Error::Invocation {
                 span,
@@ -304,7 +311,7 @@ fn command_error(
     match action(scopes, frame, "ERRORACTIONPREFERENCE") {
         Action::Continue => Ok(Some(Event::Error(error))),
         Action::Stop | Action::Break => Err(error),
-        Action::Silent | Action::Ignore => Ok(None),
+        Action::SilentlyContinue | Action::Ignore => Ok(None),
         Action::Inquire => Err(Error::WriteError {
             id: "HostFunctionNotImplemented".into(),
             message: no_prompt(match &error {
@@ -344,7 +351,7 @@ pub(super) fn runtime_error(
             id: id.into(),
             message,
         }),
-        Action::Silent | Action::Ignore => Ok(None),
+        Action::SilentlyContinue | Action::Ignore => Ok(None),
     }
 }
 
@@ -454,7 +461,7 @@ pub(super) fn builtin(
         stream_action = if switch(Some(explicit), ast.span(id))? {
             Action::Continue
         } else {
-            Action::Silent
+            Action::SilentlyContinue
         };
     } else if let Some(explicit) = explicit_action {
         stream_action = explicit;
@@ -462,7 +469,7 @@ pub(super) fn builtin(
     let mut take = |key: &str| params.remove(key);
     let text = |v: &Value| data::scalar_string(v).ok_or_else(unsupported);
     let quiet = stream_action == Action::Ignore
-        || (stream_action == Action::Silent && cmd != "WRITE-INFORMATION");
+        || (stream_action == Action::SilentlyContinue && cmd != "WRITE-INFORMATION");
     let event = match cmd {
         "WRITE-INFORMATION" => {
             let value = take("MESSAGEDATA").ok_or_else(unsupported)?;

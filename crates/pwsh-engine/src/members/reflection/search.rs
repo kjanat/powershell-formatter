@@ -1,36 +1,49 @@
 //! Member selection follows the adapter's selected overload and CLR
 //! BindingFlags. A null result is distinct from an ambiguous lookup.
 use super::*;
+use crate::members::catalog::Operation as Op;
 
-pub(super) const IGNORE_CASE: i32 = 1;
-const DECLARED: i32 = 2;
-const INSTANCE: i32 = 4;
-pub(super) const STATIC: i32 = 8;
-const PUBLIC: i32 = 16;
-const NON_PUBLIC: i32 = 32;
-const FLATTEN: i32 = 64;
-pub(super) const DEFAULT: i32 = INSTANCE | STATIC | PUBLIC;
-const ALL_DECLARED: i32 = DEFAULT | NON_PUBLIC | DECLARED;
+use pwsh_runtime::enums::BindingFlags as Binding;
+use pwsh_runtime::enums::CallingConventions;
+use pwsh_runtime::enums::MemberTypes as MemberMask;
+use pwsh_runtime::enums::NativeEnum;
+pub(super) const DEFAULT: Binding = Binding::INSTANCE
+    .union(Binding::STATIC)
+    .union(Binding::PUBLIC);
+const ALL_DECLARED: Binding = DEFAULT
+    .union(Binding::NON_PUBLIC)
+    .union(Binding::DECLARED_ONLY);
 
-fn category(name: &str) -> Option<(i32, &'static str)> {
-    Some(match name {
-        "CONSTRUCTOR" => (1, "Reflection.ConstructorInfo"),
-        "EVENT" => (2, "Reflection.EventInfo"),
-        "FIELD" => (4, "Reflection.FieldInfo"),
-        "METHOD" => (8, "Reflection.MethodInfo"),
-        "PROPERTY" => (16, "Reflection.PropertyInfo"),
-        "NESTEDTYPE" => (128, "Type"),
-        "MEMBER" | "DEFAULTMEMBER" => (191, "Reflection.MemberInfo"),
-        _ => return None,
-    })
+#[derive(Clone, Copy)]
+enum Category {
+    Constructor,
+    Event,
+    Field,
+    Method,
+    Property,
+    NestedType,
+    Member,
+}
+impl Category {
+    fn metadata(self) -> (MemberMask, &'static str) {
+        match self {
+            Self::Constructor => (MemberMask::CONSTRUCTOR, "Reflection.ConstructorInfo"),
+            Self::Event => (MemberMask::EVENT, "Reflection.EventInfo"),
+            Self::Field => (MemberMask::FIELD, "Reflection.FieldInfo"),
+            Self::Method => (MemberMask::METHOD, "Reflection.MethodInfo"),
+            Self::Property => (MemberMask::PROPERTY, "Reflection.PropertyInfo"),
+            Self::NestedType => (MemberMask::NESTED_TYPE, "Type"),
+            Self::Member => (MemberMask::ALL, "Reflection.MemberInfo"),
+        }
+    }
 }
 
 // The CLR synthesizes accessors and constructors per array shape. These
 // members share a nil MethodDef token and are absent from System.Array.
 pub(super) const ARRAY_TOKEN: i32 = 0x06000000;
 struct Query<'a> {
-    kinds: i32,
-    flags: i32,
+    kinds: MemberMask,
+    flags: Binding,
     name: Option<&'a str>,
     types: Option<&'a [String]>,
     generic: Option<i32>,
@@ -52,7 +65,7 @@ impl Query<'_> {
         } else {
             name
         };
-        if self.flags & IGNORE_CASE != 0 {
+        if self.flags.contains(Binding::IGNORE_CASE) {
             actual.eq_ignore_ascii_case(request)
         } else {
             actual == request
@@ -61,13 +74,13 @@ impl Query<'_> {
     fn synthesized(&self, owner: &str, filter_attr: Option<i32>) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(rank) = rank(owner) else { return out };
-        if self.flags & (PUBLIC | INSTANCE) != PUBLIC | INSTANCE
+        if !self.flags.contains(Binding::PUBLIC | Binding::INSTANCE)
             || self.generic.is_some_and(|n| n != 0)
         {
             return out;
         }
         let inner = element(owner).unwrap();
-        let display = if const_flag(inner, "ISPRIMITIVE") == Some(true) {
+        let display = if const_flag(inner, Property::IsPrimitive) == Some(true) {
             simple(inner)
         } else {
             inner
@@ -78,7 +91,7 @@ impl Query<'_> {
             // CLR array accessors are public instance methods. The
             // constructors also carry MethodAttributes.RTSpecialName.
             let attributes = if ctor { 0x1006 } else { 6 };
-            if self.kinds & kind == 0
+            if self.kinds.bits() & kind == 0
                 || !self.matches(name)
                 || filter_attr.is_some_and(|bits| !attributes_match(kind, attributes, bits))
             {
@@ -131,7 +144,7 @@ impl Query<'_> {
 
 pub(super) fn array_member(owner: &str, name: &str) -> Option<Value> {
     Query {
-        kinds: 1 | 8,
+        kinds: MemberMask::CONSTRUCTOR | MemberMask::METHOD,
         flags: ALL_DECLARED,
         name: Some(name),
         types: None,
@@ -146,17 +159,20 @@ pub(super) fn array_member(owner: &str, name: &str) -> Option<Value> {
 pub(super) fn declared(
     frame: &mut Frame<'_>,
     name: &str,
-    plural: &str,
+    plural: Property,
     span: Span,
 ) -> Result<Value, Error> {
-    let Some((kind, element)) = category(
-        plural
-            .trim_end_matches('S')
-            .replace("PROPERTIE", "PROPERTY")
-            .as_str(),
-    ) else {
-        return Err(Error::Unsupported(span));
-    };
+    let (kind, element) = match plural {
+        Property::DeclaredConstructors => Category::Constructor,
+        Property::DeclaredEvents => Category::Event,
+        Property::DeclaredFields => Category::Field,
+        Property::DeclaredMethods => Category::Method,
+        Property::DeclaredProperties => Category::Property,
+        Property::DeclaredNestedTypes => Category::NestedType,
+        Property::DeclaredMembers => Category::Member,
+        _ => return Err(Error::Unsupported(span)),
+    }
+    .metadata();
     let mut entries = Query {
         kinds: kind,
         flags: ALL_DECLARED,
@@ -170,10 +186,10 @@ pub(super) fn declared(
         catalog::lookup(name)
             .into_iter()
             .flat_map(Type::members)
-            .filter(|m| m.kind & kind != 0 && m.declaring == name)
+            .filter(|m| m.kind & kind.bits() != 0 && m.declaring == name)
             .map(|m| member_value(name, m)),
     );
-    if kind == 128 {
+    if kind == MemberMask::NESTED_TYPE {
         sequence(frame, MetadataSequence::DeclaredNestedTypes, entries, span)
     } else {
         array(frame, element, entries, span)
@@ -201,18 +217,13 @@ pub(super) fn check_modifiers(
     }
 }
 
-pub(super) fn flags(value: &Value, ty: &str) -> Option<i32> {
+pub(super) fn flags<T: NativeEnum>(value: &Value) -> Option<T> {
     if let Value::String(s) = value
-        && let Some(n) = static_value(ty, s)
+        && let Some(n) = T::KIND.parse(s)
     {
-        return number(&n);
+        return T::try_from(n.bits()).ok();
     }
-    let bits = number(value)?;
-    let mask = catalog::lookup(ty)?
-        .variants
-        .iter()
-        .fold(0, |mask, (_, flag)| mask | flag);
-    (bits & !mask == 0).then_some(bits)
+    T::try_from(number(value)?).ok()
 }
 
 // MemberFilter.FilterAttribute checks access flags as an exact access
@@ -228,20 +239,20 @@ fn attributes_match(kind: i32, attributes: i32, requested: i32) -> bool {
         && attributes & requested & supported == requested & supported
 }
 
-pub(super) fn visible(m: &catalog::Member, name: &str, flags: i32) -> bool {
-    if flags & m.mask & (PUBLIC | NON_PUBLIC) == 0 {
+pub(super) fn visible(m: &catalog::Member, name: &str, flags: Binding) -> bool {
+    if flags.bits() & m.mask & (Binding::PUBLIC | Binding::NON_PUBLIC).bits() == 0 {
         return false;
     }
     if m.kind == 128 {
         return m.declaring == name;
     }
-    if flags & m.mask & (STATIC | INSTANCE) == 0 {
+    if flags.bits() & m.mask & (Binding::STATIC | Binding::INSTANCE).bits() == 0 {
         return false;
     }
     if m.declaring != name
-        && (flags & DECLARED != 0
+        && (flags.contains(Binding::DECLARED_ONLY)
             || m.mask & 128 != 0
-            || m.mask & STATIC != 0 && flags & FLATTEN == 0)
+            || m.mask & Binding::STATIC.bits() != 0 && !flags.contains(Binding::FLATTEN_HIERARCHY))
     {
         return false;
     }
@@ -255,24 +266,32 @@ pub(super) fn find(
 ) -> Result<Value, Error> {
     let name = call.name;
     let method = call.method;
-    let plural = method.ends_with('s');
-    let mut flags_mask = if method.starts_with("GetDeclared") {
-        ALL_DECLARED
-    } else {
-        DEFAULT
+    let (category, plural, declared) = match method {
+        Op::GetConstructor => (Category::Constructor, false, false),
+        Op::GetConstructors => (Category::Constructor, true, false),
+        Op::GetDeclaredEvent => (Category::Event, false, true),
+        Op::GetDeclaredField => (Category::Field, false, true),
+        Op::GetDeclaredMethod => (Category::Method, false, true),
+        Op::GetDeclaredMethods => (Category::Method, true, true),
+        Op::GetDeclaredNestedType => (Category::NestedType, false, true),
+        Op::GetDeclaredProperty => (Category::Property, false, true),
+        Op::GetEvent => (Category::Event, false, false),
+        Op::GetEvents => (Category::Event, true, false),
+        Op::GetField => (Category::Field, false, false),
+        Op::GetFields => (Category::Field, true, false),
+        Op::GetMember | Op::GetMembers | Op::FindMembers | Op::GetDefaultMembers => {
+            (Category::Member, true, false)
+        }
+        Op::GetMethod => (Category::Method, false, false),
+        Op::GetMethods => (Category::Method, true, false),
+        Op::GetNestedType => (Category::NestedType, false, false),
+        Op::GetNestedTypes => (Category::NestedType, true, false),
+        Op::GetProperties => (Category::Property, true, false),
+        Op::GetProperty => (Category::Property, false, false),
+        _ => return Err(call.missing()),
     };
-    let stem = method
-        .trim_start_matches("Get")
-        .trim_start_matches("Declared")
-        .trim_start_matches("Find")
-        .trim_end_matches('s');
-    let stem = if stem == "Propertie" {
-        "Property"
-    } else {
-        stem
-    };
-    let (mut kinds, element) =
-        category(&stem.to_ascii_uppercase()).ok_or_else(|| call.missing())?;
+    let mut flags_mask = if declared { ALL_DECLARED } else { DEFAULT };
+    let (mut kinds, element) = category.metadata();
     let mut requested = None;
     let mut filter_attr = None;
     let mut filter_name = None;
@@ -282,12 +301,12 @@ pub(super) fn find(
     for (param, v) in params.iter().zip(call.args) {
         match param {
             Param::BindingFlags => {
-                flags_mask = flags(v, "System.Reflection.BindingFlags").ok_or_else(|| {
+                flags_mask = flags::<Binding>(v).ok_or_else(|| {
                     call.conversion(frame, v, "bindingAttr", "System.Reflection.BindingFlags")
                 })?
             }
             Param::MemberTypes => {
-                kinds = flags(v, "System.Reflection.MemberTypes").ok_or_else(|| {
+                kinds = flags::<MemberMask>(v).ok_or_else(|| {
                     call.conversion(frame, v, "type", "System.Reflection.MemberTypes")
                 })?
             }
@@ -317,7 +336,7 @@ pub(super) fn find(
                 generic = Some(n)
             }
             Param::CallingConventions => {
-                flags(v, "System.Reflection.CallingConventions").ok_or_else(|| {
+                flags::<CallingConventions>(v).ok_or_else(|| {
                     call.conversion(
                         frame,
                         v,
@@ -366,16 +385,16 @@ pub(super) fn find(
     let query = Query {
         kinds,
         flags: match filter_name {
-            Some(true) => flags_mask | IGNORE_CASE,
-            Some(false) => flags_mask & !IGNORE_CASE,
+            Some(true) => flags_mask | Binding::IGNORE_CASE,
+            Some(false) => flags_mask.without(Binding::IGNORE_CASE),
             None => flags_mask,
         },
         name: requested.as_deref(),
         types: types.as_deref(),
         generic,
-        wildcard: method == "GetMember" || filter_name.is_some(),
+        wildcard: method == Op::GetMember || filter_name.is_some(),
     };
-    let mut generated = if method == "GetDefaultMembers" {
+    let mut generated = if method == Op::GetDefaultMembers {
         Vec::new()
     } else {
         query.synthesized(name, filter_attr)
@@ -383,11 +402,14 @@ pub(super) fn find(
     let mut best = usize::MAX;
     let mut found = Vec::new();
     let t = member_table(name);
-    for m in t.into_iter().flat_map(Type::members) {
-        if m.kind & kinds == 0
+    let exact = query
+        .name
+        .filter(|key| !query.wildcard || !key.ends_with('*'));
+    for m in t.into_iter().flat_map(|t| t.candidates(exact)) {
+        if m.kind & kinds.bits() == 0
             || filter_attr.is_some_and(|bits| !attributes_match(m.kind, m.attributes, bits))
             || !visible(m, name, flags_mask)
-            || method == "GetDefaultMembers" && m.mask & 64 == 0
+            || method == Op::GetDefaultMembers && m.mask & 64 == 0
             || generic.is_some_and(|n| m.generic != n)
             || expected.as_deref().is_some_and(|n| n != m.result)
         {
@@ -408,7 +430,7 @@ pub(super) fn find(
                     if input == target {
                         return true;
                     }
-                    if flags_mask & 65536 != 0 {
+                    if flags_mask.contains(Binding::EXACT_BINDING) {
                         return false;
                     }
                     if can_widen(input, target) {
@@ -431,7 +453,7 @@ pub(super) fn find(
         }
         found.push(m);
     }
-    if plural || method == "GetMember" {
+    if plural {
         // MemberInfo[] groups methods before constructors.
         let mut constructors = generated.split_off(generated.partition_point(
             |v| matches!(v,Value::Metadata(m) if m.name.as_deref()!=Some(".ctor")),
@@ -440,7 +462,7 @@ pub(super) fn find(
         generated.extend(found[..methods].iter().map(|m| member_value(name, m)));
         generated.append(&mut constructors);
         generated.extend(found[methods..].iter().map(|m| member_value(name, m)));
-        if method == "GetDeclaredMethods" {
+        if method == Op::GetDeclaredMethods {
             return sequence(
                 frame,
                 MetadataSequence::DeclaredMethods,

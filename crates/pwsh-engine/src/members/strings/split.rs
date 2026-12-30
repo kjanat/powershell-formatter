@@ -1,4 +1,6 @@
 use super::*;
+use crate::members::catalog::Operation as Op;
+use pwsh_runtime::enums::StringSplitOptions;
 
 fn whitespace(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
@@ -29,31 +31,39 @@ fn trim_slice<'a>(mut units: &'a [u16], left: bool, right: bool, chars: &[u16]) 
     units
 }
 
-enum Separators {
+enum Separators<'a> {
     Whitespace,
-    Chars(Vec<u16>),
-    Strings(Vec<Vec<u16>>),
+    Chars(Utf16<'a>),
+    Pattern(Utf16<'a>),
+    Strings(Vec<Utf16<'a>>),
 }
 
-impl Separators {
+impl Separators<'_> {
     fn width(&self, tail: &[u16]) -> usize {
         match self {
             Self::Whitespace => usize::from(whitespace(tail[0])),
             Self::Chars(chars) => usize::from(chars.contains(&tail[0])),
+            Self::Pattern(pattern) => {
+                if tail.starts_with(pattern) {
+                    pattern.len()
+                } else {
+                    0
+                }
+            }
             Self::Strings(strings) => strings
                 .iter()
                 .find(|s| !s.is_empty() && tail.starts_with(s))
-                .map_or(0, Vec::len),
+                .map_or(0, |s| s.len()),
         }
     }
 }
 
 impl Call<'_> {
     pub(super) fn trim(&self, frame: &Frame<'_>) -> Result<Value> {
-        let left = self.method != "TrimEnd";
-        let right = self.method != "TrimStart";
+        let left = self.method != Op::TrimEnd;
+        let right = self.method != Op::TrimStart;
         let chars = match self.args {
-            [] => vec![],
+            [] => Utf16::Borrowed(&[]),
             [_] if self.overload.params == [Param::Rune] => {
                 let c = self.rune(frame, 0, "trimRune")?;
                 let mut s = self.text;
@@ -74,7 +84,7 @@ impl Call<'_> {
             [_] if matches!(self.overload.params, [Param::CharArray | Param::ReadChars]) => {
                 self.char_array(frame, 0, "trimChars")?
             }
-            [v] => vec![self.unit(v, 0, "trimChar")?],
+            [v] => Utf16::unit(self.unit(v, 0, "trimChar")?),
             args => args
                 .iter()
                 .enumerate()
@@ -85,10 +95,13 @@ impl Call<'_> {
         from_units(trim_slice(units, left, right, &chars), self.span)
     }
 
-    fn split_args(&self, frame: &mut Frame<'_>) -> Result<(Separators, usize, i32)> {
+    fn split_args(
+        &self,
+        frame: &mut Frame<'_>,
+    ) -> Result<(Separators<'_>, usize, StringSplitOptions)> {
         let args = self.args;
         let mut count = usize::MAX;
-        let mut flags = 0;
+        let mut flags = StringSplitOptions::NONE;
         if args.is_empty() {
             return Ok((Separators::Whitespace, count, flags));
         }
@@ -104,12 +117,12 @@ impl Call<'_> {
         // text conversion. The String[] overload preserves each delimiter.
         let separator = match (self.overload.params.first(), &args[0]) {
             (_, Value::Null) => Separators::Whitespace,
-            (Some(Param::Rune), _) => Separators::Strings(vec![
-                self.rune(frame, 0, "separator")?
-                    .encode_utf16(&mut [0; 2])
-                    .to_vec(),
-            ]),
-            (Some(Param::Char), v) => Separators::Chars(vec![self.unit(v, 0, "separator")?]),
+            (Some(Param::Rune), _) => {
+                Separators::Pattern(Utf16::rune(self.rune(frame, 0, "separator")?))
+            }
+            (Some(Param::Char), v) => {
+                Separators::Chars(Utf16::unit(self.unit(v, 0, "separator")?))
+            }
             (Some(Param::CharArray | Param::ReadChars), _) => {
                 let chars = self.char_array(frame, 0, "separator")?;
                 if chars.is_empty() {
@@ -128,8 +141,8 @@ impl Call<'_> {
                     Separators::Strings(
                         a.iter()
                             .filter_map(|v| match v {
-                                Value::String(s) => Some(s.encode_utf16().collect()),
-                                Value::Utf16(u) => Some(u.to_vec()),
+                                Value::String(s) => Some(Utf16::encode(s)),
+                                Value::Utf16(u) => Some(Utf16::Shared(u.clone())),
                                 _ => None,
                             })
                             .collect(),
@@ -137,14 +150,14 @@ impl Call<'_> {
                 }
             }
             (_, Value::NullString) => Separators::Strings(Vec::new()),
-            _ => Separators::Strings(vec![self.string_arg(frame, 0)?]),
+            _ => Separators::Pattern(self.string_arg(frame, 0)?),
         };
         if args.len() == 2 && self.overload.params.get(1) == Some(&Param::StringSplitOptions) {
-            flags = self.enumeration(frame, 1, "StringSplitOptions")?;
+            flags = self.enumeration(frame, 1)?;
         } else if args.len() >= 2 {
             let n = self.int(1, "count")?;
             if args.len() == 3 && args[2] != Value::Null {
-                flags = self.enumeration(frame, 2, "StringSplitOptions")?
+                flags = self.enumeration(frame, 2)?
             }
             count = self.nonnegative(n, "count")?;
         }
@@ -153,8 +166,8 @@ impl Call<'_> {
 
     pub(super) fn split(&self, frame: &mut Frame<'_>) -> Result<Value> {
         let (separator, count, flags) = self.split_args(frame)?;
-        let remove_empty = flags & 1 != 0;
-        let trim = flags & 2 != 0;
+        let remove_empty = flags.contains(StringSplitOptions::REMOVE_EMPTY_ENTRIES);
+        let trim = flags.contains(StringSplitOptions::TRIM_ENTRIES);
         let units = self.text;
         let mut parts = Vec::new();
         let mut start = 0;

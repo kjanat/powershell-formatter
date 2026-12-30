@@ -76,7 +76,7 @@ impl Session {
 /// generation and write version. The identity is not an edge to the cell.
 #[derive(Debug)]
 pub struct StreamingContext {
-    pub state: i32,
+    pub state: enums::StreamingContextStates,
     pub payload: Value,
     pub(crate) origin: Option<(u64, u64)>,
 }
@@ -184,6 +184,20 @@ impl Frame<'_> {
                 s.len()
             }
             (Value::Utf16(s), CursorKind::Chars) => s.len(),
+            (Value::Utf16(s), CursorKind::Runes) => {
+                // Lone surrogates decode as one replacement character, but
+                // a rune cursor must never split a valid surrogate pair.
+                for i in [e.start, e.next, e.end] {
+                    if i > 0
+                        && i < s.len()
+                        && (0xd800..=0xdbff).contains(&s[i - 1])
+                        && (0xdc00..=0xdfff).contains(&s[i])
+                    {
+                        return Err(Error::InvalidElementType);
+                    }
+                }
+                s.len()
+            }
             (Value::Object(h), kind) => match (self.inspect(*h)?, kind) {
                 (Object::Array(a), CursorKind::Array) => a.len(),
                 (Object::Array(a), CursorKind::Chars) if a.has_type("Char[]") => a.len(),
@@ -311,7 +325,11 @@ impl Frame<'_> {
         let field = c.current().ok_or(Error::IndexOutOfBounds)?.clone();
         Ok(self.allocate(Object::Field(Box::new(field))))
     }
-    pub fn streaming_context(&mut self, state: i32, payload: Value) -> Result<Handle, Error> {
+    pub fn streaming_context(
+        &mut self,
+        state: enums::StreamingContextStates,
+        payload: Value,
+    ) -> Result<Handle, Error> {
         self.session.validate(&payload)?;
         Ok(self.allocate(Object::Context(Box::new(StreamingContext {
             state,
@@ -339,7 +357,11 @@ impl Frame<'_> {
         self.session.reference_value(h)
     }
 
-    pub fn streaming_context_from_cell(&mut self, state: i32, h: Handle) -> Result<Handle, Error> {
+    pub fn streaming_context_from_cell(
+        &mut self,
+        state: enums::StreamingContextStates,
+        h: Handle,
+    ) -> Result<Handle, Error> {
         let slot = self.session.slot(self.session.reference_cell(h)?)?;
         let snapshot = StreamingContext {
             state,

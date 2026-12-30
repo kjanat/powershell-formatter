@@ -1,23 +1,27 @@
 //! Type.InvokeMember uses the CLR default binder for the inner call. PowerShell
 //! argument conversion applies to the outer call only.
 use super::search::DEFAULT;
-use super::search::IGNORE_CASE;
-use super::search::STATIC;
 use super::search::flags;
 use super::search::visible;
 use super::*;
+use pwsh_runtime::enums::BindingFlags as Binding;
+use pwsh_runtime::enums::NativeEnum;
 
 mod statics;
 
-const INVOKE: i32 = 0x100;
-const CREATE: i32 = 0x200;
-const GET_FIELD: i32 = 0x400;
-const SET_FIELD: i32 = 0x800;
-const GET_PROPERTY: i32 = 0x1000;
-const SET_PROPERTY: i32 = 0x2000;
-const PUT_DISP: i32 = 0xc000;
-const ACCESS: i32 = 0xff00;
-const OPTIONAL: i32 = 0x40000;
+const PUT_DISP: Binding = Binding::PUT_DISP_PROPERTY.union(Binding::PUT_REF_DISP_PROPERTY);
+const ACCESS: Binding = PUT_DISP
+    .union(Binding::INVOKE_METHOD)
+    .union(Binding::CREATE_INSTANCE)
+    .union(Binding::GET_FIELD)
+    .union(Binding::SET_FIELD)
+    .union(Binding::GET_PROPERTY)
+    .union(Binding::SET_PROPERTY);
+const LOOKUP: Binding = DEFAULT
+    .union(Binding::NON_PUBLIC)
+    .union(Binding::DECLARED_ONLY)
+    .union(Binding::IGNORE_CASE)
+    .union(Binding::FLATTEN_HIERARCHY);
 
 impl Call<'_> {
     fn bad_flags(&self, message: &str) -> Error {
@@ -26,67 +30,69 @@ impl Call<'_> {
             format!("{message} (Parameter 'bindingFlags')"),
         )
     }
-    fn invocation_flags(&self, mode: &Value) -> Result<i32, Error> {
-        let mut f = flags(mode, "System.Reflection.BindingFlags").ok_or_else(|| {
+    fn invocation_flags(&self, mode: &Value) -> Result<Binding, Error> {
+        let mut f = flags::<Binding>(mode).ok_or_else(|| {
             invoke::conversion_error(
                 mode,
                 "Reflection.BindingFlags",
-                self.method,
+                self.method.name(),
                 "invokeAttr",
                 self.span,
             )
         })?;
-        if f & ACCESS == 0 {
+        if !f.intersects(ACCESS) {
             return Err(self.bad_flags("Must specify binding flags describing the invoke operation required (BindingFlags.InvokeMethod CreateInstance GetField SetField GetProperty SetProperty)."));
         }
-        if f & 0xff == 0 {
-            f |= if f & CREATE != 0 {
-                DEFAULT & !STATIC
+        if !f.intersects(LOOKUP) {
+            f = f | if f.contains(Binding::CREATE_INSTANCE) {
+                DEFAULT.without(Binding::STATIC)
             } else {
                 DEFAULT
             }
         }
-        if f & PUT_DISP != 0 {
-            f |= SET_PROPERTY
+        if f.intersects(PUT_DISP) {
+            f = f | Binding::SET_PROPERTY
         }
-        if f & CREATE != 0 && f & ACCESS != CREATE {
+        if f.contains(Binding::CREATE_INSTANCE)
+            && f.intersects(ACCESS.without(Binding::CREATE_INSTANCE))
+        {
             return Err(
                 self.bad_flags("Cannot specify both CreateInstance and another access type.")
             );
         }
         for (a, b, detail) in [
             (
-                GET_FIELD,
-                SET_FIELD,
+                Binding::GET_FIELD,
+                Binding::SET_FIELD,
                 "Cannot specify both Get and Set on a field.",
             ),
             (
-                GET_PROPERTY,
-                SET_PROPERTY,
+                Binding::GET_PROPERTY,
+                Binding::SET_PROPERTY,
                 "Cannot specify both Get and Set on a property.",
             ),
             (
-                GET_FIELD,
-                SET_PROPERTY,
+                Binding::GET_FIELD,
+                Binding::SET_PROPERTY,
                 "Cannot specify both GetField and SetProperty.",
             ),
             (
-                SET_FIELD,
-                GET_PROPERTY,
+                Binding::SET_FIELD,
+                Binding::GET_PROPERTY,
                 "Cannot specify both SetField and GetProperty.",
             ),
             (
-                SET_PROPERTY,
-                INVOKE,
+                Binding::SET_PROPERTY,
+                Binding::INVOKE_METHOD,
                 "Cannot specify Set on a property and Invoke on a method.",
             ),
             (
-                SET_FIELD,
-                INVOKE,
+                Binding::SET_FIELD,
+                Binding::INVOKE_METHOD,
                 "Cannot specify Set on a field and Invoke on a method.",
             ),
         ] {
-            if f & a != 0 && f & b != 0 {
+            if f.contains(a) && f.contains(b) {
                 return Err(self.bad_flags(detail));
             }
         }
@@ -111,15 +117,13 @@ impl Call<'_> {
             Value::String(s)
                 if s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) => {}
-            v if data::integer(v)
-                .and_then(|n| i32::try_from(n).ok())
-                .is_some_and(calendar::known_lcid) => {}
+            v if v.integer_as::<i32>().is_some_and(calendar::known_lcid) => {}
             v => {
                 let text = data::scalar_string(v).unwrap_or_default();
                 return Err(invoke::conversion_error(
                     &string(text),
                     "Globalization.CultureInfo",
-                    self.method,
+                    self.method.name(),
                     "culture",
                     self.span,
                 ));
@@ -205,14 +209,16 @@ impl<'a> Candidate<'a> {
         member: &'a catalog::Member,
         types: &[Option<String>],
         named: &[String],
-        flags: i32,
+        flags: Binding,
     ) -> Option<Self> {
         let count = types.len();
         let params: Vec<_> = parts(member.parameters).collect();
         if (member.variadic && count < params.len().saturating_sub(1))
             || count < member.required
             || (count > params.len() && !member.variadic)
-            || (count < params.len() && !member.variadic && flags & OPTIONAL == 0)
+            || (count < params.len()
+                && !member.variadic
+                && !flags.contains(Binding::OPTIONAL_PARAM_BINDING))
         {
             return None;
         }
@@ -322,7 +328,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     let named = call.named_parameters(frame, args.len())?;
     let owner = call.name;
     let ty = catalog::lookup(owner);
-    let create = flags & CREATE != 0;
+    let create = flags.contains(Binding::CREATE_INSTANCE);
     let request = data::scalar_string(request).ok_or_else(|| call.missing())?;
     let request = if create {
         ".ctor"
@@ -337,22 +343,22 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     let missing = || call.missing_member(request, create);
     let matches = |m: &catalog::Member| {
         visible(m, owner, flags)
-            && if flags & IGNORE_CASE != 0 {
+            && if flags.contains(Binding::IGNORE_CASE) {
                 m.name.eq_ignore_ascii_case(request)
             } else {
                 m.name == request
             }
     };
-    if flags & (GET_FIELD | SET_FIELD) != 0 {
-        if flags & SET_FIELD != 0 && *provided == Value::Null {
+    if flags.intersects(Binding::GET_FIELD | Binding::SET_FIELD) {
+        if flags.contains(Binding::SET_FIELD) && *provided == Value::Null {
             return Err(call.null("providedArgs"));
         }
         if let Some(field) = ty
             .into_iter()
-            .flat_map(Type::members)
+            .flat_map(|ty| ty.candidates(Some(request)))
             .find(|m| m.kind == 4 && matches(m))
         {
-            if flags & SET_FIELD != 0 {
+            if flags.contains(Binding::SET_FIELD) {
                 if args.len() != 1 {
                     return Err(call
                         .bad_flags("Only the field value can be specified to set a field value."));
@@ -362,7 +368,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
             if !args.is_empty() {
                 return Err(call.bad_flags("No arguments can be provided to Get a field value."));
             }
-            if field.mask & STATIC != 0 {
+            if field.mask & Binding::STATIC.bits() != 0 {
                 return statics::field(call, field).map(Some);
             }
             call.check_target(frame, target)?;
@@ -374,7 +380,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
                 call.span,
             );
         }
-        if flags & ACCESS & !(GET_FIELD | SET_FIELD) == 0 {
+        if !flags.intersects(ACCESS.without(Binding::GET_FIELD | Binding::SET_FIELD)) {
             return Err(call.error(
                 "MissingFieldException",
                 format!("Field '{owner}.{request}' not found."),
@@ -383,8 +389,8 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     }
     if create
         && args.is_empty()
-        && flags & (DEFAULT & !STATIC) == DEFAULT & !STATIC
-        && const_flag(owner, "ISVALUETYPE") == Some(true)
+        && flags.contains(DEFAULT.without(Binding::STATIC))
+        && const_flag(owner, Property::IsValueType) == Some(true)
     {
         if let Some(value) = Value::default_for(owner.strip_prefix("System.").unwrap_or(owner)) {
             return Ok(Some(value));
@@ -401,26 +407,21 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
             }
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let getter = format!("get_{request}");
-    let setter = format!("set_{request}");
-    let candidates = ty.into_iter().flat_map(Type::members).filter(|m| {
-        visible(m, owner, flags)
-            && if create {
-                m.kind == 1 && m.name == ".ctor"
-            } else if m.kind == 8 {
-                let eq = |s: &str| {
-                    if flags & IGNORE_CASE != 0 {
-                        m.name.eq_ignore_ascii_case(s)
-                    } else {
-                        m.name == s
-                    }
-                };
-                (flags & INVOKE != 0 && eq(request))
-                    || (flags & GET_PROPERTY != 0 && eq(&getter))
-                    || (flags & SET_PROPERTY != 0 && eq(&setter))
-            } else {
-                false
-            }
+    let getter = (flags.contains(Binding::GET_PROPERTY)).then(|| format!("get_{request}"));
+    let setter = (flags.contains(Binding::SET_PROPERTY)).then(|| format!("set_{request}"));
+    let names = [
+        (create || flags.contains(Binding::INVOKE_METHOD)).then_some(request),
+        getter.as_deref(),
+        setter.as_deref(),
+    ];
+    let candidates = names.into_iter().flatten().flat_map(|name| {
+        ty.into_iter()
+            .flat_map(move |ty| ty.candidates(Some(name)))
+            .filter(move |m| {
+                m.kind == if create { 1 } else { 8 }
+                    && visible(m, owner, flags)
+                    && (flags.contains(Binding::IGNORE_CASE) || m.name == name)
+            })
     });
     let mut viable = candidates.filter_map(|m| Candidate::bind(m, &inputs, &named, flags));
     let mut best = viable.next().ok_or_else(missing)?;
@@ -460,7 +461,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     let mut args = best.arguments(frame, &args, &inputs, call.span)?;
     let result = if create {
         statics::create(frame, call, &args)
-    } else if member.mask & STATIC != 0 {
+    } else if member.mask & Binding::STATIC.bits() != 0 {
         statics::invoke(frame, call, member, &args)
     } else {
         call.check_target(frame, target)?;
@@ -471,19 +472,19 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
                 *arg = Value::NullString
             }
         }
-        if let Some(key) = member.name.strip_prefix("get_")
+        if let catalog::Adapter::Getter(key) = member.adapter
             && args.is_empty()
             && let Some(value) =
                 super::super::property(frame, target, key, &identifier(key), call.span)?
         {
             return Ok(Some(value));
         }
-        if matches!(target, Value::Type(_)) && member.name == "InvokeMember" {
+        if matches!(target, Value::Type(_)) && member.adapter == catalog::Adapter::InvokeMember {
             return Err(missing());
         }
         let name = if lookup_method(frame, target, member.name).is_some() {
             member.name
-        } else if let Some(key) = member.name.strip_prefix("get_") {
+        } else if let catalog::Adapter::Getter(key) = member.adapter {
             key
         } else {
             return Err(missing());

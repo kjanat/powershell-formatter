@@ -243,40 +243,9 @@ impl Value {
         let value = match name {
             "Object" => Self::Null,
             name if reference_element(name) => Self::Null,
-            "TypeCode" => Self::TypeCode(0),
-            "StringComparison" => Self::Enum("StringComparison", 0),
-            "StringSplitOptions" => Self::Enum("StringSplitOptions", 0),
-            "DateTimeKind" => Self::Enum("DateTimeKind", 0),
-            "Text.NormalizationForm" => Self::Enum("NormalizationForm", 0),
-            "Management.Automation.PSMemberTypes" => {
-                Self::Enum("System.Management.Automation.PSMemberTypes", 0)
+            "Text.NormalizationForm" => {
+                Self::Enum(crate::EnumValue::UninitializedNormalizationForm)
             }
-            "Management.Automation.ActionPreference" => {
-                Self::Enum("System.Management.Automation.ActionPreference", 0)
-            }
-            "Runtime.Serialization.StreamingContextStates" => {
-                Self::Enum("System.Runtime.Serialization.StreamingContextStates", 0)
-            }
-            "DayOfWeek"
-            | "Reflection.BindingFlags"
-            | "Reflection.TypeAttributes"
-            | "Reflection.MemberTypes"
-            | "Reflection.CallingConventions" => Self::Metadata(
-                crate::Metadata {
-                    type_name: format!("System.{name}").into(),
-                    text: match name {
-                        "DayOfWeek" => "Sunday",
-                        "Reflection.BindingFlags" => "Default",
-                        "Reflection.TypeAttributes" => "NotPublic",
-                        _ => "0",
-                    }
-                    .into(),
-                    owner: None,
-                    name: None,
-                    token: 0,
-                }
-                .into(),
-            ),
             "Boolean" => Self::Boolean(false),
             "Byte" => Self::Byte(0),
             "SByte" => Self::SByte(0),
@@ -290,7 +259,7 @@ impl Value {
             "Single" => Self::Single(0.0),
             "Double" => Self::Double(0.0),
             "Decimal" => Self::Decimal(crate::Decimal::new([0; 3], false, 0)?),
-            _ => return None,
+            _ => Self::Enum(crate::enums::EnumKind::resolve(name)?.from_bits(0).ok()?),
         };
         Some(if array { Self::Null } else { value })
     }
@@ -366,10 +335,7 @@ impl Frame<'_> {
                 }
                 Value::Null => reference_element(element),
                 Value::Type(_) => reference_assignable("Reflection.TypeInfo", element),
-                Value::TypeCode(_) => element == "TypeCode",
-                Value::MemberType(_) => element == "Management.Automation.PSMemberTypes",
-                Value::Enum("NormalizationForm", _) => element == "Text.NormalizationForm",
-                Value::Enum(name, _) => element == name.strip_prefix("System.").unwrap_or(name),
+                Value::Enum(v) => v.type_name().strip_prefix("System.") == Some(element),
                 Value::Metadata(m) => m
                     .type_name
                     .strip_prefix("System.")

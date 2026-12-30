@@ -1,11 +1,12 @@
 //! Native static and constructor adapters for supported value families.
 use super::*;
+use catalog::Adapter;
 
 pub(super) fn field(call: &Call<'_>, m: &catalog::Member) -> Result<Value, Error> {
-    match (call.name, m.name) {
-        ("System.Boolean", "TrueString") => Ok(string("True")),
-        ("System.Boolean", "FalseString") => Ok(string("False")),
-        (ty, "MinValue") if data::type_name(ty).is_some() => Ok(match ty {
+    match (call.name, m.adapter) {
+        ("System.Boolean", Adapter::TrueString) => Ok(string("True")),
+        ("System.Boolean", Adapter::FalseString) => Ok(string("False")),
+        (ty, Adapter::MinValue) if data::type_name(ty).is_some() => Ok(match ty {
             "System.SByte" => Value::SByte(i8::MIN),
             "System.Int16" => Value::Int16(i16::MIN),
             "System.Int32" => Value::Int32(i32::MIN),
@@ -108,8 +109,8 @@ pub(super) fn invoke(
     args: &[Value],
 ) -> Result<Output, Error> {
     let unsupported = || Error::Unsupported(call.span);
-    let result = match (call.name, m.name, args) {
-        ("System.String", "Concat", values) => {
+    let result = match (call.name, m.adapter, args) {
+        ("System.String", Adapter::Concat, values) => {
             if let [v @ Value::Object(_)] = values
                 && m.parameters.ends_with("[]")
             {
@@ -119,7 +120,7 @@ pub(super) fn invoke(
                 concatenate(frame, values, &[], call.span)?
             }
         }
-        ("System.String", "Join", [sep, v, rest @ ..])
+        ("System.String", Adapter::Join, [sep, v, rest @ ..])
             if parts(m.parameters)
                 .nth(1)
                 .is_some_and(|p| p.ends_with("[]")) =>
@@ -146,26 +147,29 @@ pub(super) fn invoke(
             };
             concatenate(frame, slice, &separator, call.span)?
         }
-        ("System.String", "IsNullOrEmpty" | "IsNullOrWhiteSpace", [v]) => Value::Boolean(match v {
-            Value::Null => true,
-            Value::String(s) if m.name == "IsNullOrWhiteSpace" => s.trim().is_empty(),
-            Value::String(s) => s.is_empty(),
-            Value::Utf16(s) => s.is_empty(),
-            _ => false,
-        }),
-        ("System.String" | "System.Object" | "System.DateTime", "Equals", [a, b]) => {
+        ("System.String", Adapter::IsNullOrEmpty | Adapter::IsNullOrWhiteSpace, [v]) => {
+            Value::Boolean(match v {
+                Value::Null => true,
+                Value::String(s) if m.adapter == Adapter::IsNullOrWhiteSpace => s.trim().is_empty(),
+                Value::String(s) => s.is_empty(),
+                Value::Utf16(s) => s.is_empty(),
+                _ => false,
+            })
+        }
+        ("System.String" | "System.Object" | "System.DateTime", Adapter::Equals, [a, b]) => {
             Value::Boolean(frame.equals(a, b))
         }
         (
             "System.String",
-            method @ ("CompareOrdinal" | "Compare" | "Equals"),
+            method @ (Adapter::CompareOrdinal | Adapter::Compare | Adapter::Equals),
             [a, b, options @ ..],
         ) => {
+            use pwsh_runtime::enums::StringComparison;
             let mode = match options {
-                [] if method == "CompareOrdinal" => 4,
-                [] => 0,
-                [Value::Enum("StringComparison", mode)] => *mode,
-                [Value::Boolean(ignore)] => i32::from(*ignore),
+                [] if method == Adapter::CompareOrdinal => StringComparison::Ordinal,
+                [] | [Value::Boolean(false)] => StringComparison::CurrentCulture,
+                [Value::Enum(pwsh_runtime::EnumValue::StringComparison(mode))] => *mode,
+                [Value::Boolean(true)] => StringComparison::CurrentCultureIgnoreCase,
                 _ => return Err(unsupported()),
             };
             let comparison = match (a, b) {
@@ -174,29 +178,35 @@ pub(super) fn invoke(
                 (_, Value::Null) => 1,
                 _ => strings::compare_collection_strings(a, b, mode).ok_or_else(unsupported)?,
             };
-            if method == "Equals" {
+            if method == Adapter::Equals {
                 Value::Boolean(comparison == 0)
             } else {
                 Value::Int32(comparison)
             }
         }
-        (owner, method @ ("Min" | "Max"), [a, b]) if data::type_name(owner).is_some() => {
+        (owner, method @ (Adapter::Min | Adapter::Max), [a, b])
+            if data::type_name(owner).is_some() =>
+        {
             let first = match (a, b) {
                 (Value::Double(x), Value::Double(y)) => {
-                    return Ok(Some(Value::Double(float_extreme(*x, *y, method == "Max"))));
+                    return Ok(Some(Value::Double(float_extreme(
+                        *x,
+                        *y,
+                        method == Adapter::Max,
+                    ))));
                 }
                 (Value::Single(x), Value::Single(y)) => {
                     return Ok(Some(Value::Single(float_extreme(
                         f64::from(*x),
                         f64::from(*y),
-                        method == "Max",
+                        method == Adapter::Max,
                     ) as f32)));
                 }
                 (Value::Decimal(_), Value::Decimal(_)) => {
                     let Some(Value::Int32(cmp)) = scalars::invoke(
                         frame,
                         a,
-                        "CompareTo",
+                        crate::members::catalog::Operation::CompareTo,
                         std::slice::from_ref(b),
                         call.span,
                         call.exception,
@@ -212,13 +222,13 @@ pub(super) fn invoke(
                         > data::integer(b).ok_or_else(unsupported)?
                 }
             };
-            if first == (method == "Max") {
+            if first == (method == Adapter::Max) {
                 a.clone()
             } else {
                 b.clone()
             }
         }
-        (owner, "Abs", [v]) if data::type_name(owner).is_some() => {
+        (owner, Adapter::Abs, [v]) if data::type_name(owner).is_some() => {
             match v {
                 Value::Double(n) => Value::Double(n.abs()),
                 Value::Single(n) => Value::Single(n.abs()),
@@ -241,10 +251,10 @@ pub(super) fn invoke(
                 }
             }
         }
-        ("System.DateTime", "Compare", [Value::DateTime(a), Value::DateTime(b)]) => {
+        ("System.DateTime", Adapter::Compare, [Value::DateTime(a), Value::DateTime(b)]) => {
             Value::Int32(a.ticks().cmp(&b.ticks()) as i32)
         }
-        (owner, "Parse", [s, rest @ ..])
+        (owner, Adapter::Parse, [s, rest @ ..])
             if rest.len() <= 1
                 && (data::type_name(owner).is_some() || owner == "System.DateTime") =>
         {
@@ -255,17 +265,16 @@ pub(super) fn invoke(
             return scalars::invoke(
                 frame,
                 s,
-                &format!("To{}", simple(owner)),
+                crate::members::catalog::Operation::conversion_to(simple(owner))
+                    .ok_or_else(unsupported)?,
                 &[provider],
                 call.span,
                 call.exception,
                 false,
             );
         }
-        (owner, getter, []) if getter.starts_with("get_") => {
-            types::static_value(owner, &getter[4..], call.span)?
-        }
-        (owner, method, _) => types::construct(frame, owner, method, args, call.span)?,
+        (owner, Adapter::Getter(key), []) => types::static_value(owner, key, call.span)?,
+        (owner, _, _) => types::construct(frame, owner, m.name, args, call.span)?,
     };
     Ok(Some(result))
 }

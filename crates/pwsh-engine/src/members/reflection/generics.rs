@@ -2,12 +2,7 @@
 //! Catalogue constraints and variance flags belong to the generic definition.
 use super::*;
 
-const COVARIANT: i32 = 1;
-const CONTRAVARIANT: i32 = 2;
-const REFERENCE: i32 = 4;
-const NON_NULLABLE_VALUE: i32 = 8;
-const DEFAULT_CONSTRUCTOR: i32 = 16;
-const ALLOW_BY_REF_LIKE: i32 = 32;
+use pwsh_runtime::enums::GenericParameterAttributes as Attributes;
 
 // Split at commas outside nested argument lists and array ranks.
 fn arguments(text: &str) -> impl Iterator<Item = &str> {
@@ -57,24 +52,29 @@ fn constructed(definition: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 fn value_type(name: &str) -> bool {
-    const_flag(name, "ISVALUETYPE") == Some(true)
-        || parameter(name).is_some_and(|p| p.parameter.flags & NON_NULLABLE_VALUE != 0)
+    const_flag(name, Property::IsValueType) == Some(true)
+        || parameter(name)
+            .is_some_and(|p| p.parameter.flags.contains(Attributes::NON_NULLABLE_VALUE))
 }
 
 fn satisfies(param: &catalog::GenericParameter, arg: &str, definition: &str, result: &str) -> bool {
     let flags = param.flags;
-    if flags & ALLOW_BY_REF_LIKE == 0 && const_flag(arg, "ISBYREFLIKE") == Some(true) {
-        return false;
-    }
-    let value = value_type(arg);
-    if flags & REFERENCE != 0 && value
-        || flags & NON_NULLABLE_VALUE != 0 && (!value || generic(arg) == "System.Nullable`1")
+    if !flags.contains(Attributes::ALLOW_BY_REF_LIKE)
+        && const_flag(arg, Property::IsByRefLike) == Some(true)
     {
         return false;
     }
-    if flags & DEFAULT_CONSTRUCTOR != 0
+    let value = value_type(arg);
+    if flags.contains(Attributes::REFERENCE) && value
+        || flags.contains(Attributes::NON_NULLABLE_VALUE)
+            && (!value || generic(arg) == "System.Nullable`1")
+    {
+        return false;
+    }
+    if flags.contains(Attributes::DEFAULT_CONSTRUCTOR)
         && !value
-        && !parameter(arg).is_some_and(|p| p.parameter.flags & DEFAULT_CONSTRUCTOR != 0)
+        && !parameter(arg)
+            .is_some_and(|p| p.parameter.flags.contains(Attributes::DEFAULT_CONSTRUCTOR))
         && !member_table(arg).is_some_and(|t| {
             t.members()
                 .any(|m| m.name == ".ctor" && m.mask & 16 != 0 && m.parameters.is_empty())
@@ -120,7 +120,7 @@ pub(super) fn invoke(
     // A scalar enum or Char can bind to the Type[] length constructor.
     // Its elements are all null, so only the length is needed here.
     let null_count = match args {
-        [v @ (Value::TypeCode(_) | Value::Enum(..) | Value::Char(_))] => number(v),
+        [v @ (Value::Enum(..) | Value::Char(_))] => number(v),
         [Value::Metadata(m)]
             if catalog::lookup(&m.type_name).is_some_and(|t| t.underlying.is_some()) =>
         {
@@ -174,7 +174,7 @@ pub(super) fn make(def: &Type, args: &[String]) -> Result<String, String> {
         }
     }
     let result = constructed(def.name, args);
-    for (index, (arg, param)) in args.iter().zip(&def.parameters).enumerate() {
+    for (index, (arg, param)) in args.iter().zip(def.parameters).enumerate() {
         if !satisfies(param, arg, def.name, &result) {
             let names = parts(def.arguments).collect::<Vec<_>>().join(",");
             return Err(format!(
@@ -283,7 +283,7 @@ pub(super) fn variant(actual: &str, target: &str, vector: bool, choices: &mut Ve
         return false;
     }
     let mut checks = Checks::new();
-    for ((a, b), param) in a.into_iter().zip(b).zip(&def.parameters) {
+    for ((a, b), param) in a.into_iter().zip(b).zip(def.parameters) {
         // SZ arrays expose their signed/unsigned storage compatibility
         // through their generic interfaces. Generic values stay invariant.
         if a == b || vector && same_array_storage(a, b) {
@@ -292,9 +292,9 @@ pub(super) fn variant(actual: &str, target: &str, vector: bool, choices: &mut Ve
         if value_type(a) || value_type(b) {
             return false;
         }
-        let pair = match param.flags & (COVARIANT | CONTRAVARIANT) {
-            COVARIANT => (a, b),
-            CONTRAVARIANT => (b, a),
+        let pair = match param.flags.intersection(Attributes::VARIANCE_MASK) {
+            Attributes::COVARIANT => (a, b),
+            Attributes::CONTRAVARIANT => (b, a),
             // CLR SZ arrays additionally support reference covariance
             // through IList<T> and ICollection<T>. Ordinary lists do not.
             _ if vector => (a, b),

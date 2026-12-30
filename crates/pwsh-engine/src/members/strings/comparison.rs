@@ -1,9 +1,11 @@
 use super::*;
+use crate::members::catalog::Operation as Op;
 use icu_collator::Collator;
 use icu_collator::CollatorBorrowed;
 use icu_collator::options::CollatorOptions;
 use icu_collator::options::Strength;
 use icu_locale::Locale;
+use pwsh_runtime::enums::StringComparison;
 use std::cmp::Ordering;
 use std::hash::BuildHasher;
 use std::hash::Hash;
@@ -13,11 +15,8 @@ use std::ops::Range;
 use std::sync::LazyLock;
 use unicode_normalization::char::canonical_combining_class;
 
-pub(crate) fn compare_strings(left: &str, right: &str, comparison: i32) -> Ordering {
-    Mode::new(comparison, None).compare(
-        &left.encode_utf16().collect::<Vec<_>>(),
-        &right.encode_utf16().collect::<Vec<_>>(),
-    )
+pub(crate) fn compare_strings(left: &str, right: &str, comparison: StringComparison) -> Ordering {
+    Mode::new(comparison, None).compare(&Utf16::encode(left), &Utf16::encode(right))
 }
 
 // Structural array comparisons expose the actual difference between
@@ -25,24 +24,16 @@ pub(crate) fn compare_strings(left: &str, right: &str, comparison: i32) -> Order
 pub(crate) fn compare_collection_strings(
     left: &Value,
     right: &Value,
-    comparison: i32,
+    comparison: StringComparison,
 ) -> Option<i32> {
-    use std::borrow::Cow;
-    fn units(value: &Value) -> Option<Cow<'_, [u16]>> {
-        match value {
-            Value::String(s) => Some(Cow::Owned(s.encode_utf16().collect())),
-            Value::Utf16(s) => Some(Cow::Borrowed(s)),
-            _ => None,
-        }
-    }
     fn ordinal(left: &[u16], right: &[u16]) -> i32 {
         left.iter()
             .zip(right)
             .find_map(|(&a, &b)| (a != b).then(|| i32::from(a) - i32::from(b)))
             .unwrap_or_else(|| left.len() as i32 - right.len() as i32)
     }
-    let left = units(left)?;
-    let right = units(right)?;
+    let left = Utf16::string(left)?;
+    let right = Utf16::string(right)?;
     Some(match Mode::new(comparison, None) {
         Mode::Ordinal => ordinal(&left, &right),
         Mode::Folded => ordinal(&fold(&left), &fold(&right)),
@@ -65,8 +56,8 @@ fn ignorable(collator: &CollatorBorrowed<'_>, c: char) -> bool {
             .is_eq()
 }
 
-fn fold(units: &[u16]) -> Vec<u16> {
-    let mut result = Vec::with_capacity(units.len());
+fn fold(units: &[u16]) -> Buffer {
+    let mut result = Buffer::with_capacity(units.len());
     for code in char::decode_utf16(units.iter().copied()) {
         match code {
             Ok(c) => result
@@ -78,21 +69,21 @@ fn fold(units: &[u16]) -> Vec<u16> {
 }
 
 impl Mode {
-    fn new(comparison: i32, culture: Option<&str>) -> Self {
-        if comparison == 4 {
+    fn new(comparison: StringComparison, culture: Option<&str>) -> Self {
+        if comparison == StringComparison::Ordinal {
             return Self::Ordinal;
         }
-        if comparison == 5 {
+        if comparison == StringComparison::OrdinalIgnoreCase {
             return Self::Folded;
         }
         let mut options = CollatorOptions::default();
-        options.strength = Some(if comparison & 1 == 1 {
+        options.strength = Some(if comparison.ignore_case() {
             Strength::Secondary
         } else {
             Strength::Tertiary
         });
         let locale = culture
-            .unwrap_or(if comparison < 2 { "en-US" } else { "und" })
+            .unwrap_or(if comparison.current() { "en-US" } else { "und" })
             .replace('_', "-")
             .parse::<Locale>()
             .unwrap_or(Locale::UNKNOWN);
@@ -263,13 +254,17 @@ impl Mode {
 }
 
 impl Call<'_> {
-    fn mode(&self, frame: &mut Frame<'_>, at: usize, default: i32) -> Result<Mode> {
+    fn mode(&self, frame: &mut Frame<'_>, at: usize, default: StringComparison) -> Result<Mode> {
         let trailing = &self.args[at..];
         Ok(match trailing {
             [] => Mode::new(default, None),
-            [_] => Mode::new(self.enumeration(frame, at, "StringComparison")?, None),
+            [_] => Mode::new(self.enumeration::<StringComparison>(frame, at)?, None),
             [_, _] => Mode::new(
-                i32::from(self.boolean(frame, at)?),
+                if self.boolean(frame, at)? {
+                    StringComparison::CurrentCultureIgnoreCase
+                } else {
+                    StringComparison::CurrentCulture
+                },
                 Some(&self.culture(at + 1)?),
             ),
             _ => return Err(self.no_overload()),
@@ -279,11 +274,13 @@ impl Call<'_> {
     pub(super) fn compare(&self, frame: &mut Frame<'_>) -> Result<Value> {
         let text = self.text;
         match self.method {
-            "CompareTo" => {
+            Op::CompareTo => {
                 return Ok(Value::Int32(match &self.args[0] {
                     Value::Null | Value::NullString => 1,
                     Value::String(_) | Value::Utf16(_) => {
-                        Mode::new(0, None).compare(text, &self.string_arg(frame, 0)?) as i32
+                        Mode::new(StringComparison::CurrentCulture, None)
+                            .compare(text, &self.string_arg(frame, 0)?)
+                            as i32
                     }
                     _ => {
                         return Err((self.exception)(
@@ -293,27 +290,32 @@ impl Call<'_> {
                     }
                 }));
             }
-            "GetHashCode" => return Ok(Value::Int32(self.mode(frame, 0, 4)?.hash(self.text))),
-            "Equals" if self.args.len() == 1 => {
-                return Ok(Value::Boolean(
-                    matches!(&self.args[0], Value::String(_) | Value::Utf16(_))
-                        && self.string_arg(frame, 0)? == text,
+            Op::GetHashCode => {
+                return Ok(Value::Int32(
+                    self.mode(frame, 0, StringComparison::Ordinal)?
+                        .hash(self.text),
                 ));
             }
-            "Equals" => {
+            Op::Equals if self.args.len() == 1 => {
+                return Ok(Value::Boolean(
+                    matches!(&self.args[0], Value::String(_) | Value::Utf16(_))
+                        && &*self.string_arg(frame, 0)? == text,
+                ));
+            }
+            Op::Equals => {
                 // The two-argument overload binds String. PowerShell converts
                 // $null to "", but NullString.Value passes a real CLR null.
-                let mode = self.mode(frame, 1, 4)?;
+                let mode = self.mode(frame, 1, StringComparison::Ordinal)?;
                 if self.args[0] == Value::NullString {
                     return Ok(Value::Boolean(false));
                 }
                 let rhs = self.string_arg(frame, 0)?;
                 return Ok(Value::Boolean(mode.compare(text, &rhs).is_eq()));
             }
-            "Replace" => return self.replace(frame, text),
+            Op::Replace => return self.replace(frame, text),
             _ => {}
         }
-        let any = self.method.ends_with("Any");
+        let any = matches!(self.method, Op::IndexOfAny | Op::LastIndexOfAny);
         let character = matches!(
             self.overload.params.first(),
             Some(Param::Char | Param::Rune)
@@ -328,31 +330,30 @@ impl Call<'_> {
                 }
                 self.char_array(frame, 0, "anyOf")
             } else if self.overload.params.first() == Some(&Param::Rune) {
-                Ok(self
-                    .rune(frame, 0, "value")?
-                    .encode_utf16(&mut [0; 2])
-                    .to_vec())
+                Ok(Utf16::rune(self.rune(frame, 0, "value")?))
             } else if character {
-                Ok(vec![self.unit(&self.args[0], 0, "value")?])
+                Ok(Utf16::unit(self.unit(&self.args[0], 0, "value")?))
             } else {
                 self.string_arg(frame, 0)
             }
         };
-        if matches!(self.method, "StartsWith" | "EndsWith" | "Contains") {
-            let default = if character || self.method == "Contains" {
-                4
+        if matches!(self.method, Op::StartsWith | Op::EndsWith | Op::Contains) {
+            let default = if character || self.method == Op::Contains {
+                StringComparison::Ordinal
             } else {
-                0
+                StringComparison::CurrentCulture
             };
             let mode = self.mode(frame, 1, default)?;
-            let found = mode.find(text, &query(frame)?, self.method == "EndsWith")?;
+            let found = mode.find(text, &query(frame)?, self.method == Op::EndsWith)?;
             return Ok(Value::Boolean(match self.method {
-                "StartsWith" => found.is_some_and(|r| mode.compare(&text[..r.start], &[]).is_eq()),
-                "EndsWith" => found.is_some_and(|r| mode.compare(&text[r.end..], &[]).is_eq()),
+                Op::StartsWith => {
+                    found.is_some_and(|r| mode.compare(&text[..r.start], &[]).is_eq())
+                }
+                Op::EndsWith => found.is_some_and(|r| mode.compare(&text[r.end..], &[]).is_eq()),
                 _ => found.is_some(),
             }));
         }
-        let reverse = self.method.starts_with("Last");
+        let reverse = matches!(self.method, Op::LastIndexOf | Op::LastIndexOfAny);
         let has_mode = self.overload.params.last() == Some(&Param::StringComparison);
         let params = self.args.len() - usize::from(has_mode);
         let start = if params >= 2 {
@@ -367,7 +368,15 @@ impl Call<'_> {
         } else {
             None
         };
-        let mode = self.mode(frame, params, if character || any { 4 } else { 0 })?;
+        let mode = self.mode(
+            frame,
+            params,
+            if character || any {
+                StringComparison::Ordinal
+            } else {
+                StringComparison::CurrentCulture
+            },
+        )?;
         let query = query(frame)?;
         let char_only = any || (character && !has_mode);
         if reverse && char_only && text.is_empty() {
@@ -423,19 +432,15 @@ impl Call<'_> {
     }
 
     fn replace(&self, frame: &mut Frame<'_>, text: &[u16]) -> Result<Value> {
-        let mode = self.mode(frame, 2, 4)?;
+        let mode = self.mode(frame, 2, StringComparison::Ordinal)?;
         let (old, new) = match self.args {
             [_, _] if self.overload.params == [Param::Rune, Param::Rune] => (
-                self.rune(frame, 0, "oldRune")?
-                    .encode_utf16(&mut [0; 2])
-                    .to_vec(),
-                self.rune(frame, 1, "newRune")?
-                    .encode_utf16(&mut [0; 2])
-                    .to_vec(),
+                Utf16::rune(self.rune(frame, 0, "oldRune")?),
+                Utf16::rune(self.rune(frame, 1, "newRune")?),
             ),
             [a, b] if self.overload.params == [Param::Char, Param::Char] => (
-                vec![self.unit(a, 0, "oldChar")?],
-                vec![self.unit(b, 1, "newChar")?],
+                Utf16::unit(self.unit(a, 0, "oldChar")?),
+                Utf16::unit(self.unit(b, 1, "newChar")?),
             ),
             _ => {
                 if self.args[0] == Value::NullString {
@@ -443,7 +448,7 @@ impl Call<'_> {
                 }
                 let old = self.string_arg(frame, 0)?;
                 let new = if self.args[1] == Value::NullString {
-                    Vec::new()
+                    Utf16::Borrowed(&[])
                 } else {
                     self.string_arg(frame, 1)?
                 };
@@ -456,7 +461,7 @@ impl Call<'_> {
                 "The value cannot be an empty string. (Parameter 'oldValue')".into(),
             ));
         }
-        let mut result = Vec::new();
+        let mut result = Buffer::with_capacity(text.len());
         let mut start = 0;
         mode.visit_matches(text, &old, |found| {
             if found.start < start {

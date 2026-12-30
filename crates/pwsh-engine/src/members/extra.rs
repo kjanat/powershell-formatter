@@ -11,14 +11,14 @@ pub(super) fn invoke(
     receiver: &Value,
     call: &Call<'_>,
 ) -> Result<Output, Error> {
-    let method = call.method.name;
+    let method = call.method.operation.name();
     let value = match (receiver, call.method.operation, call.args) {
         (Value::Rune(c), Op::CompareTo, [other]) => {
             // IComparable.CompareTo(object) is an explicit interface member.
             // PowerShell can call only the public CompareTo(Rune) overload.
             let rhs = auxiliary::rune_argument(
                 other,
-                method,
+                call.method.operation,
                 call.span,
                 if call.bound { "0" } else { "other" },
                 call.args.len(),
@@ -33,8 +33,8 @@ pub(super) fn invoke(
         ) => {
             return buffers::invoke(frame, receiver, call);
         }
-        (Value::Rune(_), _, []) if let Some(name) = method.strip_prefix("get_") => {
-            auxiliary::property(receiver, &identifier(name)).ok_or_else(|| call.missing())?
+        (Value::Rune(_), _, []) if let Some(name) = Property::getter(call.method.operation) => {
+            auxiliary::property(receiver, name).ok_or_else(|| call.missing())?
         }
         (Value::Comparer(_), Op::Create, [alternate]) => {
             if !call.bound
@@ -64,7 +64,7 @@ pub(super) fn invoke(
             } else {
                 (left, right)
             };
-            let result = collections::compare(left, right, Some(mode)).ok_or_else(|| {
+            let result = collections::compare(left, right, Some(*mode)).ok_or_else(|| {
                 let ty = match left {
                     Value::Rune(_) => Some("Rune"),
                     Value::DateTime(_) => Some("DateTime"),

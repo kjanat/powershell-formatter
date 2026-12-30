@@ -2,6 +2,8 @@
 //! CLR names stored in the heap, independent of aliases in the script.
 use crate::Error;
 use crate::expressions::enumerable;
+use crate::utf16::Buffer;
+use crate::utf16::Utf16;
 use pwsh_ast::Constant;
 use pwsh_ast::Nested;
 use pwsh_ast::Node;
@@ -165,14 +167,55 @@ fn hex_integer(name: &str, text: &str) -> Option<Value> {
     })
 }
 
+/// Checked parameter conversions shared by casts and member adapters.
+/// Each adapter adds the relevant parameter name and invocation diagnostics.
+pub(crate) trait Argument {
+    fn integer_as<T: TryFrom<i128>>(&self) -> Option<T>;
+    fn code_unit(&self) -> Result<u16, String>;
+    fn boolean(&self, frame: &mut Frame<'_>, span: Span) -> Result<bool, Error>;
+}
+
+impl Argument for Value {
+    fn integer_as<T: TryFrom<i128>>(&self) -> Option<T> {
+        T::try_from(integer(self)?).ok()
+    }
+
+    fn code_unit(&self) -> Result<u16, String> {
+        const LENGTH: &str = "String must be exactly one character long.";
+        match self {
+            Value::Boolean(_) | Value::Decimal(_) | Value::Double(_) | Value::Single(_) => {
+                Err(format!(
+                    "Invalid cast from '{}' to 'Char'.",
+                    self.scalar_type().unwrap()
+                ))
+            }
+            Value::String(s) => {
+                let mut units = s.encode_utf16();
+                units
+                    .next()
+                    .filter(|_| units.next().is_none())
+                    .ok_or_else(|| LENGTH.into())
+            }
+            Value::Utf16(u) => match u.as_ref() {
+                [unit] => Ok(*unit),
+                _ => Err(LENGTH.into()),
+            },
+            _ => self
+                .integer_as()
+                .ok_or_else(|| "Value was either too large or too small for a character.".into()),
+        }
+    }
+
+    fn boolean(&self, frame: &mut Frame<'_>, span: Span) -> Result<bool, Error> {
+        truthy(frame, self, span)
+    }
+}
+
 pub(super) fn integer(value: &Value) -> Option<i128> {
     Some(match value {
         Value::Null | Value::AutomationNull => 0,
         Value::Boolean(b) => i128::from(*b),
-        Value::Enum(_, n) => i128::from(*n),
-        Value::TypeCode(n) => i128::from(*n),
-        Value::MemberType(pwsh_runtime::MemberKind::Method) => 64,
-        Value::MemberType(pwsh_runtime::MemberKind::ParameterizedProperty) => 512,
+        Value::Enum(n) => i128::from(n.bits()),
         Value::Char(n) | Value::UInt16(n) => i128::from(*n),
         Value::Byte(n) => i128::from(*n),
         Value::SByte(n) => i128::from(*n),
@@ -230,14 +273,7 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         Value::Boolean(false) => "False".into(),
         Value::String(s) => s.to_string(),
         Value::Utf16(units) => String::from_utf16(units).ok()?,
-        Value::TypeCode(code) => types::enum_name("TypeCode", i32::from(*code))?.into(),
-        Value::Enum(crate::members::serialization::STATES, n) => {
-            crate::members::serialization::state_text(*n)
-        }
-        Value::Enum(name, n) => types::enum_name(name, *n)
-            .map(str::to_owned)
-            .or_else(|| types::member_string(value))?,
-        Value::MemberType(_) => types::member_string(value)?,
+        Value::Enum(n) => n.to_string(),
         Value::Type(name) => types::type_text(name),
         Value::Metadata(info) => info.text.to_string(),
         Value::DateTime(date) => types::date_string(*date)?,
@@ -267,34 +303,48 @@ pub(super) fn join_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> O
 // String parameters accept every CLR code unit. Only callers requiring
 // Rust text (e.g. diagnostic strings) should use join_string.
 pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<ClrString> {
+    Some(match value {
+        Value::NullString => ClrString::Null,
+        Value::String(s) => ClrString::Text(s.clone()),
+        Value::Utf16(s) => ClrString::Utf16(s.clone()),
+        Value::Char(c @ 0xd800..=0xdfff) => ClrString::Utf16([*c].into()),
+        Value::Object(_) => ClrString::from_utf16(&bind_utf16(frame, value, span)?),
+        _ => scalar_string(value)?.into(),
+    })
+}
+
+/// Bind a non-null method argument without converting aggregate output to a
+/// persistent CLR string and immediately encoding it again.
+pub(super) fn bind_utf16<'a>(
+    frame: &mut Frame<'_>,
+    value: &'a Value,
+    span: Span,
+) -> Option<Utf16<'a>> {
     let h = match value {
-        Value::NullString => return Some(ClrString::Null),
-        Value::String(s) => return Some(ClrString::Text(s.clone())),
-        Value::Utf16(s) => return Some(ClrString::Utf16(s.clone())),
-        Value::Char(c @ 0xd800..=0xdfff) => return Some(ClrString::Utf16([*c].into())),
+        Value::NullString => return None,
+        Value::String(_) | Value::Utf16(_) => return Utf16::string(value),
+        Value::Char(c) => return Some(Utf16::unit(*c)),
+        Value::Rune(c) => return Some(Utf16::rune(*c)),
         Value::Object(h) => *h,
-        _ => return scalar_string(value).map(Into::into),
+        _ => return Some(Utf16::encode(&scalar_string(value)?)),
     };
     match frame.inspect(h).ok()? {
         Object::Dictionary(_) => {
-            return crate::members::type_name(frame, value, span)
-                .ok()
-                .map(Into::into);
+            return Some(Utf16::encode(
+                &crate::members::type_name(frame, value, span).ok()?,
+            ));
         }
-        Object::Member(_) => return members_string(frame, value, span).map(Into::into),
+        Object::Member(_) => return Some(Utf16::encode(&members_string(frame, value, span)?)),
         _ => {}
     }
     // A cast joins the top-level elements using the output field
     // separator. Nested containers use ToString(), even for self-references.
-    let mut units = Vec::new();
     let items = enumerable(frame, value.clone(), span).ok()?;
+    let mut units = Buffer::with_capacity(items.len());
     let field_separator = frame.output_field_separator.clone();
-    let separator: std::borrow::Cow<'_, [u16]> = match &field_separator {
-        Some(ClrString::Text(s)) => s.encode_utf16().collect::<Vec<_>>().into(),
-        Some(ClrString::Utf16(s)) => s.as_ref().into(),
-        Some(ClrString::Null) => std::borrow::Cow::Borrowed(&[]),
-        None => std::borrow::Cow::Borrowed(&[32]),
-    };
+    let separator = field_separator
+        .as_ref()
+        .map_or(Utf16::Borrowed(&[32]), Utf16::clr);
     for (i, item) in items.iter().enumerate() {
         if i != 0 {
             units.extend_from_slice(&separator);
@@ -311,9 +361,9 @@ pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> O
     // When the separator's ToString returned CLR null, PowerShell can
     // return an empty join but falls back to ToString for nonempty output.
     if !units.is_empty() && matches!(field_separator, Some(ClrString::Null)) {
-        return members_string(frame, value, span).map(Into::into);
+        return Some(Utf16::encode(&members_string(frame, value, span)?));
     }
-    Some(ClrString::from_utf16(&units))
+    Some(Utf16::Encoded(units))
 }
 
 fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Error> {
@@ -328,8 +378,7 @@ fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Erro
                 Value::String(s) => !s.is_empty(),
                 Value::Utf16(s) => !s.is_empty(),
                 Value::Decimal(d) => d.magnitude() != 0,
-                Value::TypeCode(n) => *n != 0,
-                Value::Enum(_, n) => *n != 0,
+                Value::Enum(n) => n.bits() != 0,
                 Value::Null | Value::AutomationNull => false,
                 v if v.scalar_type().is_some() => real(v).ok_or(Error::Unsupported(span))? != 0.0,
                 _ => true,
@@ -479,29 +528,14 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     }
     Some(match name {
         "String" => bind_string(frame, &value, span)?.into(),
-        "Boolean" => Value::Boolean(truthy(frame, &value, span).ok()?),
+        "Boolean" => Value::Boolean(value.boolean(frame, span).ok()?),
         "Single" => Value::Single(real(&value)? as f32),
         "Double" => Value::Double(real(&value)?),
         "Decimal" => Value::Decimal(match &value {
             Value::Single(_) | Value::Double(_) => float_decimal(real(&value)?)?,
             _ => decimal(&integer(&value)?.to_string())?,
         }),
-        "Char"
-            if matches!(
-                value,
-                Value::Boolean(_) | Value::Single(_) | Value::Double(_) | Value::Decimal(_)
-            ) =>
-        {
-            return None;
-        }
-        "Char" if let Value::String(s) = &value => {
-            let mut chars = s.encode_utf16();
-            let c = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            Value::Char(c)
-        }
+        "Char" => Value::Char(value.code_unit().ok()?),
         _ => integral(name, integer(&value)?)?,
     })
 }
@@ -536,7 +570,7 @@ pub(super) fn convert(
         match step {
             Work::Cast(name, value) => {
                 if name == "Boolean" {
-                    results.push(Value::Boolean(truthy(frame, &value, span)?));
+                    results.push(Value::Boolean(value.boolean(frame, span)?));
                     continue;
                 }
                 let Some((element, rank)) = split_array_type(name) else {
@@ -664,7 +698,7 @@ pub(super) fn new_array(
         let (lengths, rest) = dims.split_at_checked(rank).ok_or_else(unsupported)?;
         let lengths = lengths
             .iter()
-            .map(|v| usize::try_from(i32::try_from(integer(v)?).ok()?).ok())
+            .map(|v| usize::try_from(v.integer_as::<i32>()?).ok())
             .collect::<Option<Vec<_>>>()
             .ok_or_else(unsupported)?;
         let len = lengths
@@ -707,7 +741,7 @@ fn subscript(index: &Value) -> Option<i32> {
     if *index == Value::Null {
         return None;
     }
-    integer(index)?.try_into().ok()
+    index.integer_as()
 }
 
 fn position(length: usize, n: i32) -> Option<usize> {
@@ -793,11 +827,7 @@ pub(super) fn index(
             .map(Value::Object)
             .map_err(|_| unsupported());
     }
-    let text = match target {
-        Value::Utf16(s) => Some(s.to_vec()),
-        Value::String(s) => Some(s.encode_utf16().collect::<Vec<_>>()),
-        _ => None,
-    };
+    let text = Utf16::string(target);
     let mut output = Vec::new();
     if let Some(Object::Array(array)) = object
         && array.dimensions().len() > 1
@@ -962,5 +992,22 @@ fn members_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<St
     match crate::members::invoke(frame, value.clone(), "ToString", &[], span).ok()?? {
         Value::String(s) => Some(s.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn checked_arguments_round_before_narrowing_and_preserve_raw_chars() {
+        assert_eq!(Value::Double(254.5).integer_as::<u8>(), Some(254));
+        assert_eq!(Value::Double(255.5).integer_as::<u8>(), None);
+        assert_eq!(Value::Int32(-1).integer_as::<u32>(), None);
+        assert_eq!(Value::UInt64(u64::MAX).integer_as::<i64>(), None);
+        assert_eq!(Value::UInt64(u64::MAX).integer_as::<u64>(), Some(u64::MAX));
+        assert_eq!(Value::Utf16([0xdfff].into()).code_unit(), Ok(0xdfff));
+        assert!(Value::String("💡".into()).code_unit().is_err());
+        assert!(Value::Double(65.0).code_unit().is_err());
     }
 }

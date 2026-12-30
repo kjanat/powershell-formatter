@@ -1,7 +1,8 @@
 //! Enumerators keep the source alive, observe array writes and check collection
 //! versions on MoveNext and Reset. Current survives collection independently.
 use super::*;
-use crate::data;
+use crate::data::Argument as _;
+use crate::members::catalog::Operation as Op;
 use pwsh_runtime::Enumerator;
 use pwsh_runtime::Output;
 type Exception<'a> = &'a dyn Fn(&'static str, String) -> Error;
@@ -72,7 +73,7 @@ fn info(frame: &Frame<'_>, source: &Value) -> Option<(CursorKind, usize, u64)> {
 pub(super) fn create(
     frame: &mut Frame<'_>,
     source: &Value,
-    method: &str,
+    method: Op,
     args: &[Value],
     span: Span,
     exception: Exception<'_>,
@@ -81,7 +82,7 @@ pub(super) fn create(
     let invalid = || Error::Invocation {
         span,
         id: "MethodCountCouldNotFindBest",
-        message: invoke::count_error(method, args.len()),
+        message: invoke::count_error(method.name(), args.len()),
     };
     let mut list = None;
     let (mut kind, len, mut version) = match source {
@@ -94,38 +95,22 @@ pub(super) fn create(
             };
             (kind, frame.list_window_count(*h).map_err(|_| invalid())?, 0)
         }
-        Value::String(s) if method == "EnumerateRunes" => (Runes, s.len(), 0),
+        Value::String(s) if method == Op::EnumerateRunes => (Runes, s.len(), 0),
         Value::String(s) => {
-            let array = frame
-                .typed_array(
-                    "Char",
-                    vec![s.encode_utf16().count()],
-                    s.encode_utf16().map(Value::Char).collect(),
-                )
-                .map_err(|_| invalid())?;
+            // The cursor escapes the call. Keep one compact immutable slice
+            // instead of an arena array of boxed character values.
+            let units = crate::utf16::Utf16::encode(s);
             return cursor(
                 frame,
-                Value::Object(array),
+                Value::Utf16(units[..].into()),
                 Chars,
                 0,
-                s.encode_utf16().count(),
+                units.len(),
                 0,
             );
         }
-        Value::Utf16(s) => {
-            if method == "EnumerateRunes" {
-                return create(
-                    frame,
-                    &string(String::from_utf16_lossy(s)),
-                    method,
-                    args,
-                    span,
-                    exception,
-                    bound,
-                );
-            }
-            (Chars, s.len(), 0)
-        }
+        Value::Utf16(s) if method == Op::EnumerateRunes => (Runes, s.len(), 0),
+        Value::Utf16(s) => (Chars, s.len(), 0),
         Value::Object(h) if let Ok(Object::Enumerator(e)) = frame.inspect(*h) => {
             let state = *e.clone();
             return Ok(Some(Value::Object(
@@ -136,18 +121,16 @@ pub(super) fn create(
     };
     let (start, end) = if let [first, count] = args {
         let n = |v: &Value, name: &str| {
-            let v = data::integer(v)
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| {
-                    let param = if !bound {
-                        name
-                    } else if name == "index" {
-                        "0"
-                    } else {
-                        "1"
-                    };
-                    invoke::conversion_error(v, "Int32", method, param, span)
-                })?;
+            let v = v.integer_as::<i32>().ok_or_else(|| {
+                let param = if !bound {
+                    name
+                } else if name == "index" {
+                    "0"
+                } else {
+                    "1"
+                };
+                invoke::conversion_error(v, "Int32", method.name(), param, span)
+            })?;
             usize::try_from(v).map_err(|_|exception("ArgumentOutOfRangeException",format!("{name} ('{v}') must be a non-negative value. (Parameter '{name}')\nActual value was {v}.")))
         };
         let start = n(first, "index")?;
@@ -191,15 +174,18 @@ fn cursor(
     )))
 }
 
-pub(super) fn property(frame: &mut Frame<'_>, e: &Enumerator, key: &str) -> Option<Value> {
-    if !matches!(key, "CURRENT" | "KEY" | "VALUE" | "ENTRY") {
+pub(super) fn property(frame: &mut Frame<'_>, e: &Enumerator, key: Property) -> Option<Value> {
+    if !matches!(
+        key,
+        Property::Current | Property::Key | Property::Value | Property::Entry
+    ) {
         return None;
     }
-    if e.kind == Runes && key == "CURRENT" {
+    if e.kind == Runes && key == Property::Current {
         return Some(e.current.clone().unwrap_or(Value::Rune('\0')));
     }
     if e.kind == Array
-        && key == "CURRENT"
+        && key == Property::Current
         && e.current.is_some()
         && let Value::Object(h) = e.source
         && let Ok(Object::Array(a)) = frame.inspect(h)
@@ -213,21 +199,21 @@ pub(super) fn property(frame: &mut Frame<'_>, e: &Enumerator, key: &str) -> Opti
         && let Value::Object(h) = value
         && let Ok(Object::Entry(pair)) = frame.inspect(*h)
     {
-        let key = if key == "CURRENT"
+        let key = if key == Property::Current
             && let Value::Object(h) = e.source
             && let Ok(Object::View(view)) = frame.inspect(h)
         {
             match view.kind {
-                ViewKind::Keys => "KEY",
-                ViewKind::Values => "VALUE",
-                ViewKind::Entries => "ENTRY",
+                ViewKind::Keys => Property::Key,
+                ViewKind::Values => Property::Value,
+                ViewKind::Entries => Property::Entry,
             }
         } else {
             key
         };
         return Some(match key {
-            "KEY" => pair.0.clone(),
-            "VALUE" => pair.1.clone(),
+            Property::Key => pair.0.clone(),
+            Property::Value => pair.1.clone(),
             _ => Value::Object(frame.entry(pair.0.clone(), pair.1.clone()).ok()?),
         });
     }
@@ -235,7 +221,7 @@ pub(super) fn property(frame: &mut Frame<'_>, e: &Enumerator, key: &str) -> Opti
     if e.kind == Ordered {
         return Some(Value::Null);
     }
-    (key == "CURRENT").then(|| value.clone())
+    (key == Property::Current).then(|| value.clone())
 }
 
 fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
@@ -253,6 +239,14 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
                 .and_then(|s| s.chars().next())
                 .ok_or_else(invalid)?;
             e.next += c.len_utf8() - 1;
+            Value::Rune(c)
+        }
+        Value::Utf16(s) if e.kind == Runes => {
+            let c = char::decode_utf16(s.get(i..).ok_or_else(invalid)?.iter().copied())
+                .next()
+                .ok_or_else(invalid)?
+                .unwrap_or(char::REPLACEMENT_CHARACTER);
+            e.next += c.len_utf16() - 1;
             Value::Rune(c)
         }
         Value::Utf16(s) => Value::Char(*s.get(i).ok_or_else(invalid)?),
@@ -296,7 +290,7 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
 pub(super) fn invoke(
     frame: &mut Frame<'_>,
     h: Handle,
-    name: &str,
+    name: Op,
     span: Span,
     exception: Exception<'_>,
 ) -> Result<Output, Error> {
@@ -305,16 +299,17 @@ pub(super) fn invoke(
         return Err(Error::InvalidArgumentHandle);
     };
     let mut e = *state.clone();
-    if e.kind == Chars && e.source == Value::Null && matches!(name, "get_Current" | "MoveNext") {
+    if e.kind == Chars && e.source == Value::Null && matches!(name, Op::ReadCurrent | Op::MoveNext)
+    {
         return Err(exception(
             "NullReferenceException",
             "Object reference not set to an instance of an object.".into(),
         ));
     }
-    if let Some(key) = name.strip_prefix("get_") {
+    if let Some(key) = Property::getter(name) {
         if e.current.is_none() && !matches!(e.kind, Runes | Strings) {
             let reason = match e.kind {
-                Hashtable if key == "Key" => "Enumeration has not started. Call MoveNext.",
+                Hashtable if name == Op::ReadKey => "Enumeration has not started. Call MoveNext.",
                 Hashtable => "Enumeration has either not started or has already finished.",
                 _ if e.finished => "Enumeration already finished.",
                 _ => "Enumeration has not started. Call MoveNext.",
@@ -339,17 +334,17 @@ pub(super) fn invoke(
                 ),
             ));
         }
-        return Ok(property(frame, &e, &identifier(key)));
+        return Ok(property(frame, &e, key));
     }
-    if name == "Clone" {
+    if name == Op::Clone {
         return Ok(Some(Value::Object(
             frame.clone_enumerator(h).map_err(runtime)?,
         )));
     }
-    if name == "Dispose" && e.kind != Chars {
+    if name == Op::Dispose && e.kind != Chars {
         return Ok(None);
     }
-    if name != "Dispose"
+    if name != Op::Dispose
         && !matches!(e.kind, Array | Chars | Runes)
         && info(frame, &e.source).is_none_or(|(_, _, version)| version != e.version)
     {
@@ -359,7 +354,7 @@ pub(super) fn invoke(
         ));
     }
     let result = match name {
-        "Dispose" => {
+        Op::Dispose => {
             if e.kind == Chars {
                 e.source = Value::Null;
                 e.current = None;
@@ -370,18 +365,18 @@ pub(super) fn invoke(
             }
             None
         }
-        "Reset" => {
+        Op::Reset => {
             e.next = e.start;
             e.finished = false;
             e.current = None;
             None
         }
-        "MoveNext" => Some(Value::Boolean(advance(frame, &mut e)?)),
+        Op::MoveNext => Some(Value::Boolean(advance(frame, &mut e)?)),
         _ => {
             return Err(Error::Invocation {
                 span,
                 id: "MethodCountCouldNotFindBest",
-                message: invoke::count_error(name, 0),
+                message: invoke::count_error(name.name(), 0),
             });
         }
     };
@@ -399,7 +394,15 @@ pub(crate) fn start(frame: &mut Frame<'_>, source: &Value, span: Span) -> Result
             r#"The following exception occurred while trying to enumerate the collection: "{detail}"."#
         ),
     };
-    match create(frame, source, "GetEnumerator", &[], span, &error, false)? {
+    match create(
+        frame,
+        source,
+        crate::members::catalog::Operation::GetEnumerator,
+        &[],
+        span,
+        &error,
+        false,
+    )? {
         Some(Value::Object(h)) => Ok(h),
         _ => Err(Error::InvalidArgumentHandle),
     }
@@ -424,8 +427,15 @@ pub(crate) fn next(frame: &mut Frame<'_>, h: Handle, span: Span) -> Result<Optio
         id: "BadEnumeration",
         message: format!("An error occurred while enumerating through a collection: {detail}."),
     };
-    if invoke(frame, h, "MoveNext", span, &error)? != Some(Value::Boolean(true)) {
+    if invoke(
+        frame,
+        h,
+        crate::members::catalog::Operation::MoveNext,
+        span,
+        &error,
+    )? != Some(Value::Boolean(true))
+    {
         return Ok(None);
     }
-    invoke(frame, h, "get_Current", span, &error)
+    invoke(frame, h, Op::ReadCurrent, span, &error)
 }

@@ -5,6 +5,7 @@ use super::binding::Param;
 use super::catalog::Operation as Op;
 use super::*;
 use crate::data;
+use crate::utf16::Utf16;
 use pwsh_runtime::Output;
 
 fn reference(frame: &Frame<'_>, v: &Value, i: usize, span: Span) -> Result<Handle, Error> {
@@ -56,7 +57,7 @@ pub(super) fn read_chars(frame: &Frame<'_>, value: &Value) -> Option<Value> {
                     Value::Char(c) => *c,
                     _ => unreachable!("typed char array"),
                 })
-                .collect::<Vec<_>>();
+                .collect::<Utf16<'_>>();
             Some(Value::from_utf16(&units))
         }
         _ => None,
@@ -74,7 +75,7 @@ pub(super) fn invoke(
     call: &Call<'_>,
 ) -> Result<Output, Error> {
     let (method, args, span, exception, bound) = (
-        call.method.name,
+        call.method.operation.name(),
         call.args,
         call.span,
         call.exception,
@@ -156,25 +157,23 @@ pub(super) fn invoke(
             span,
         ));
     };
-    let units: Vec<Value> = if let Value::Rune(c) = receiver {
-        if !bytes {
-            c.encode_utf16(&mut [0; 2])
-                .iter()
-                .copied()
-                .map(Value::Char)
-                .collect()
+    // Retain the backing value for the whole copy. A failed length check
+    // leaves the destination untouched, without first staging a Vec<Value>.
+    enum Units<'a> {
+        Chars(Utf16<'a>),
+        Bytes(&'a [u8]),
+    }
+    let mut rune = [0; 4];
+    let result;
+    let encoded;
+    let units = if let Value::Rune(c) = receiver {
+        if bytes {
+            Units::Bytes(c.encode_utf8(&mut rune).as_bytes())
         } else {
-            c.encode_utf8(&mut [0; 4])
-                .bytes()
-                .map(Value::Byte)
-                .collect()
+            Units::Chars(Utf16::rune(*c))
         }
     } else if copying {
-        match receiver {
-            Value::String(s) => s.encode_utf16().map(Value::Char).collect(),
-            Value::Utf16(s) => s.iter().copied().map(Value::Char).collect(),
-            _ => return Err(missing()),
-        }
+        Units::Chars(Utf16::string(receiver).ok_or_else(missing)?)
     } else if formatting {
         let mut format_args = vec![];
         if let Some(fmt) = args.get(2) {
@@ -207,10 +206,10 @@ pub(super) fn invoke(
             }
             format_args.push(provider.clone())
         }
-        let result = scalars::invoke(
+        result = scalars::invoke(
             frame,
             receiver,
-            "ToString",
+            crate::members::catalog::Operation::ToString,
             &format_args,
             span,
             exception,
@@ -237,27 +236,31 @@ pub(super) fn invoke(
                 "Specified argument was out of the range of valid values. (Parameter 'ch')".into(),
             )
         };
-        match result {
+        match &result {
             Some(Value::String(s)) if bytes && s.chars().any(|c| c.len_utf16() == 2) => {
                 return Err(invalid_unit());
             }
-            Some(Value::String(s)) if bytes => s.bytes().map(Value::Byte).collect(),
-            Some(Value::String(s)) => s.encode_utf16().map(Value::Char).collect(),
-            Some(Value::Utf16(s)) if !bytes => s.iter().copied().map(Value::Char).collect(),
-            Some(Value::Utf16(_)) => return Err(invalid_unit()),
-            _ => return Err(missing()),
+            Some(Value::String(s)) if bytes => Units::Bytes(s.as_bytes()),
+            Some(Value::Utf16(_)) if bytes => return Err(invalid_unit()),
+            Some(v) => Units::Chars(Utf16::string(v).ok_or_else(missing)?),
+            None => return Err(missing()),
         }
     } else {
-        scalars::write_bytes(receiver, method)
-            .ok_or_else(missing)?
-            .into_iter()
-            .map(Value::Byte)
-            .collect()
+        encoded = scalars::write_bytes(receiver, operation).ok_or_else(missing)?;
+        Units::Bytes(&encoded)
     };
-    let fits = units.len() <= len;
-    let count = if fits { units.len() } else { 0 };
+    let needed = match &units {
+        Units::Bytes(b) => b.len(),
+        Units::Chars(c) => c.len(),
+    };
+    let fits = needed <= len;
+    let count = if fits { needed } else { 0 };
     if fits {
-        for (i, v) in units.into_iter().enumerate() {
+        for i in 0..count {
+            let v = match &units {
+                Units::Bytes(b) => Value::Byte(b[i]),
+                Units::Chars(c) => Value::Char(c[i]),
+            };
             frame.replace(h, i, v).map_err(runtime)?
         }
     } else if operation == Op::CopyTo || encode_count {
