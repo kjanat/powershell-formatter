@@ -484,15 +484,21 @@ pub(super) fn invoke(
                 format!("The type '{element}' may not be used as a type argument."),
             ));
         }
-        (Op::GetInterfaces, []) => types_array(frame, &interfaces(name), span)?,
+        (Op::GetInterfaces, []) => {
+            let items = parts(&interfaces(name))
+                .map(|i| generics::interface(receiver, i))
+                .collect();
+            array(frame, "Type", items, span)?
+        }
         (Op::GetInterface, [Value::String(request), ..]) => {
             let ignore = boolean(frame, 1);
             let list = interfaces(name);
             let mut candidates = parts(&list).filter(|s| {
+                let family = s.split_once('[').map_or(*s, |(family, _)| family);
                 let actual = if request.contains('.') {
-                    generic(s)
+                    family
                 } else {
-                    simple(s)
+                    simple(family)
                 };
                 if ignore {
                     actual.eq_ignore_ascii_case(request)
@@ -507,7 +513,7 @@ pub(super) fn invoke(
                     format!("Ambiguous match found for '{name}'."),
                 ));
             }
-            first.map_or(Value::Null, ty)
+            first.map_or(Value::Null, |i| generics::interface(receiver, i))
         }
         (Op::GetInterfaceMap, [_]) => {
             let target = arg().ok_or_else(|| call.null("interfaceType"))?;

@@ -859,3 +859,84 @@ fn vectors_implement_interfaces_closed_over_shared_elements() {
         [true, true, false, false, true, false].map(boolean)
     );
 }
+
+#[test]
+fn shared_generic_interfaces_preserve_closed_arguments() {
+    assert_eq!(
+        events(
+            r#"
+        $arg=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $interfaces=$t.GetInterfaces()
+        $interfaces.Length
+        $interfaces[0].GetGenericArguments()[0].Equals($arg)
+        $interfaces[2].ContainsGenericParameters
+        $t.GetInterface('IEnumerable`1').Equals($interfaces[2])
+        $t.GetInterface('System.Collections.Generic.IList`1').Equals($interfaces[0])
+        $t.GetInterface('ienumerable`1',$true).GetGenericArguments()[0].Equals($arg)
+        $t.MakeArrayType().GetInterface('IList`1').GetGenericArguments()[0].Equals($t)
+        "#
+        ),
+        [
+            number(8),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+        ]
+    );
+}
+
+#[test]
+fn shared_generic_assignability_includes_implemented_interfaces() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $i=[Collections.Generic.IEnumerable[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        [Collections.IEnumerable].IsAssignableFrom($t)
+        $t.IsAssignableTo([Collections.IEnumerable])
+        $i.IsAssignableFrom($t)
+        $t.IsAssignableTo($i)
+        [Collections.Generic.IEnumerable[object]].IsAssignableFrom($t)
+        [Collections.Generic.IList[object]].IsAssignableFrom($t)
+        $i.GetGenericTypeDefinition().IsAssignableFrom($t)
+        $t.IsSubclassOf([Collections.IEnumerable])
+        $t.IsAssignableFrom($i)
+        $i.MakePointerType().IsAssignableFrom($t.MakePointerType())
+        $i.MakeArrayType().IsAssignableFrom($t.MakeArrayType())
+        "#
+        ),
+        [
+            true, true, true, true, true, false, false, false, false, true, true
+        ]
+        .map(boolean)
+    );
+}
+
+#[test]
+fn reflecting_interfaces_keeps_deep_argument_graphs_shared() {
+    let source = format!(
+        "$d=[Collections.Generic.IAlternateEqualityComparer[string,string]].GetGenericTypeDefinition(); $arg=[string]; {}
+         $t=[Collections.Generic.List[string]].GetGenericTypeDefinition().MakeGenericType($arg);
+         $i=$t.GetInterface('IEnumerable`1');
+         $i.GetGenericArguments()[0].Equals($arg); $i.IsAssignableFrom($t); $t.GetInterfaces()[2].Equals($i)",
+        "$arg=$d.MakeGenericType($arg,$arg);".repeat(14)
+    );
+    let mut session = Session::default();
+    session.set_execution_limits(pwsh_engine::ExecutionLimits {
+        heap_bytes: Some(32_768),
+        string_units: Some(1024),
+        ..Default::default()
+    });
+    let mut results = Vec::new();
+    let flow = pwsh_engine::run(&mut session, &source, |record| {
+        results.push(record.value().clone());
+        Continue(())
+    })
+    .unwrap();
+    assert_eq!(flow, Continue(()));
+    assert_eq!(results, [true; 3].map(Value::Boolean));
+}

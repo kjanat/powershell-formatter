@@ -163,6 +163,41 @@ pub(super) fn shared(name: &str) -> Option<Value> {
     values.pop()
 }
 
+// Interface templates come from the catalogue. Their arguments are
+// definition parameters or concrete types, e.g. TSelf,TSelf,System.Boolean.
+// Substitute the actual values directly so shared children stay shared.
+fn inherited(s: &pwsh_runtime::TypeSignature, template: &str) -> Option<Value> {
+    let (family, params) = template.strip_suffix(']')?.split_once('[')?;
+    if let Some(element) = s.suffix().strip_suffix("[]") {
+        return signature(
+            family,
+            vec![Value::TypeSignature(s.with_suffix(element))],
+            "",
+        );
+    }
+    let def = catalog::lookup(s.definition()?)?;
+    let args = arguments(params)
+        .map(|name| {
+            def.parameters
+                .iter()
+                .position(|p| p.name == name)
+                .and_then(|i| s.parameters().get(i))
+                .cloned()
+                .unwrap_or_else(|| ty(name))
+        })
+        .collect();
+    signature(family, args, "")
+}
+
+pub(super) fn interface(receiver: &Value, template: &str) -> Value {
+    if let Value::TypeSignature(s) = receiver
+        && let Some(value) = inherited(s, template)
+    {
+        return value;
+    }
+    ty(template)
+}
+
 // Peel only the array shape. Expanding the underlying signature here
 // would duplicate shared generic arguments just to compare ranks.
 fn named_target(s: &pwsh_runtime::TypeSignature, mut target: &str) -> bool {
@@ -182,8 +217,12 @@ fn named_target(s: &pwsh_runtime::TypeSignature, mut target: &str) -> bool {
         }
     }
     suffix.is_empty()
-        && s.definition()
-            .is_some_and(|d| !value_type(d) && subtype(d, target))
+        && s.definition().is_some_and(|d| {
+            (s.suffix().is_empty() || !value_type(d))
+                && (subtype(d, target)
+                    || catalog::lookup(d)
+                        .is_some_and(|def| parts(def.interfaces).any(|i| i == target)))
+        })
 }
 
 fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
@@ -205,6 +244,23 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
         match (&source, &target) {
             (Value::Type(a), Value::Type(b)) if assignable(&encode(a), &encode(b)) => {}
             (Value::TypeSignature(s), Value::Type(t)) if named_target(s, &encode(t)) => {}
+            // A named target such as IEnumerable<object> can be variant
+            // with an interface closed over a shared argument.
+            (Value::TypeSignature(_), Value::Type(t)) => {
+                let name = encode(t);
+                let inner = root(&name);
+                if generic(inner) == inner {
+                    return false;
+                }
+                let Some(closed) = signature(
+                    generic(inner),
+                    generic_arguments(inner),
+                    &name[inner.len()..],
+                ) else {
+                    return false;
+                };
+                pending.push((source, closed));
+            }
             (Value::TypeSignature(a), Value::TypeSignature(b))
                 if b.suffix().is_empty()
                     && b.definition()
@@ -218,8 +274,7 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
                 ));
             }
             (Value::TypeSignature(a), Value::TypeSignature(b))
-                if a.definition() == b.definition()
-                    && matching_modifiers(a.suffix(), b.suffix()) =>
+                if matching_modifiers(a.suffix(), b.suffix()) =>
             {
                 if a.with_suffix("") == b.with_suffix("") {
                     continue;
@@ -227,6 +282,19 @@ pub(super) fn signature_assignable(source: &Value, target: &Value) -> bool {
                 let Some(def) = a.definition().and_then(catalog::lookup) else {
                     return false;
                 };
+                if a.definition() != b.definition() {
+                    let Some(interface) = parts(def.interfaces)
+                        .find(|i| {
+                            i.split_once('[')
+                                .is_some_and(|(family, _)| Some(family) == b.definition())
+                        })
+                        .and_then(|i| inherited(&a.with_suffix(""), i))
+                    else {
+                        return false;
+                    };
+                    pending.push((interface, Value::TypeSignature(b.with_suffix(""))));
+                    continue;
+                }
                 if a.parameters().len() != def.parameters.len()
                     || b.parameters().len() != def.parameters.len()
                 {
