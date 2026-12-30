@@ -13,23 +13,6 @@ fn relation(out: &mut Vec<u16>, left: u16, right: u16, equal: bool) {
     out.extend([left, if equal { b'=' } else { b'<' } as u16, right]);
 }
 
-fn width_pairs() -> impl Iterator<Item = (u16, u16)> {
-    let latin = (0x21..=0x7e)
-        .filter(|c| *c != 0x5c)
-        .map(|c| (c, c + 0xfee0));
-    let currency = "¢£¬¯¦¥₩".encode_utf16().zip(0xffe0..);
-    let kana = "。「」、・ヲァィゥェォャュョッアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン"
-        .encode_utf16().zip((0xff61..=0xff9d).filter(|c| *c != 0xff70));
-    let hangul = std::iter::once(0x3164).chain(0x3131..=0x3163).zip(
-        (0xffa0..=0xffbe)
-            .chain(0xffc2..=0xffc7)
-            .chain(0xffca..=0xffcf)
-            .chain(0xffd2..=0xffd7)
-            .chain(0xffda..=0xffdc),
-    );
-    latin.chain(currency).chain(kana).chain(hangul)
-}
-
 pub(crate) fn tailoring(options: &Options) -> Vec<u16> {
     let reduced = options.strength != Strength::Tertiary;
     let mut rules = Vec::new();
@@ -47,7 +30,7 @@ pub(crate) fn tailoring(options: &Options) -> Vec<u16> {
         }
     }
     if options.ignore_width != reduced {
-        for (left, right) in width_pairs() {
+        for (left, right) in crate::width_pairs() {
             if options.ignore_symbols
                 && !options.ignore_width
                 && (matches!(right, 0xff61..=0xff65 | 0xffe0..=0xffe6)

@@ -35,12 +35,9 @@ impl Collator {
             return None;
         }
         let ignore_case = flags.contains(CompareOptions::IGNORE_CASE);
-        let mut options = CollatorOptions::default();
         let strength = if flags.contains(CompareOptions::IGNORE_NON_SPACE) {
             Strength::Primary
-        } else if ignore_case
-            || flags.intersects(CompareOptions::IGNORE_WIDTH | CompareOptions::IGNORE_KANA_TYPE)
-        {
+        } else if ignore_case {
             Strength::Secondary
         } else {
             Strength::Tertiary
@@ -53,7 +50,7 @@ impl Collator {
                 ignore_kana: flags.contains(CompareOptions::IGNORE_KANA_TYPE),
                 strength: match strength {
                     Strength::Primary => pwsh_icu::Strength::Primary,
-                    Strength::Secondary if ignore_case => pwsh_icu::Strength::Secondary,
+                    Strength::Secondary => pwsh_icu::Strength::Secondary,
                     _ => pwsh_icu::Strength::Tertiary,
                 },
                 case_level: !ignore_case && strength == Strength::Primary,
@@ -63,6 +60,12 @@ impl Collator {
         ) {
             return Some(Self(Backend::Native(c), flags));
         }
+        Self::portable(name, flags, strength)
+    }
+
+    fn portable(name: &str, flags: CompareOptions, strength: Strength) -> Option<Self> {
+        let mut options = CollatorOptions::default();
+        let ignore_case = flags.contains(CompareOptions::IGNORE_CASE);
         options.strength = Some(strength);
         if !ignore_case && strength != Strength::Tertiary {
             options.case_level = Some(CaseLevel::On);
@@ -82,6 +85,38 @@ impl Collator {
         let c = icu_collator::Collator::try_new(preferences, options).ok()?;
         Some(Self(Backend::Portable(Box::new(c)), flags))
     }
+    // ICU4X cannot install ICU rule strings. Fold only the requested pairs
+    // before both comparison and key generation, leaving ligatures alone.
+    fn portable_units<'a>(&self, text: &'a [u16]) -> std::borrow::Cow<'a, [u16]> {
+        use std::borrow::Cow;
+        use std::sync::LazyLock;
+        static WIDTH: LazyLock<[u16; 256]> = LazyLock::new(|| {
+            let mut table = std::array::from_fn(|i| 0xff00 | i as u16);
+            for (normal, variant) in pwsh_icu::width_pairs() {
+                table[(variant - 0xff00) as usize] = normal;
+            }
+            table
+        });
+        let width = self.1.contains(CompareOptions::IGNORE_WIDTH);
+        let kana = self.1.contains(CompareOptions::IGNORE_KANA_TYPE);
+        let mut output = Cow::Borrowed(text);
+        if width || kana {
+            for (i, &original) in text.iter().enumerate() {
+                let mut unit = original;
+                if width && unit >= 0xff00 {
+                    unit = WIDTH[(unit - 0xff00) as usize];
+                }
+                if kana && matches!(unit, 0x30a1..=0x30f6 | 0x30fd..=0x30fe) {
+                    unit -= 0x60;
+                }
+                if unit != original {
+                    output.to_mut()[i] = unit;
+                }
+            }
+        }
+        output
+    }
+
     fn compare(&self, left: &[u16], right: &[u16]) -> Ordering {
         match &self.0 {
             #[cfg(target_os = "linux")]
@@ -95,6 +130,9 @@ impl Collator {
         if let Backend::Native(c) = &self.0 {
             return c.compare(left, right);
         }
+        let a_units = self.portable_units(left);
+        let b_units = self.portable_units(right);
+        let (left, right) = (a_units.as_ref(), b_units.as_ref());
         self.compare(left, right).then_with(|| {
             // IgnoreCase retains width and kana distinctions. Locate marks
             // by equivalent preceding text, since collation can equate
@@ -110,6 +148,13 @@ impl Collator {
                     let kind = match code {
                         Err(ref e) => e.unpaired_surrogate(),
                         Ok('\u{fffd}') => 0xfffd,
+                        Ok(_)
+                            if !collator.1.intersects(
+                                CompareOptions::IGNORE_CASE | CompareOptions::IGNORE_NON_SPACE,
+                            ) =>
+                        {
+                            return None;
+                        }
                         Ok('\u{3000}' | '\u{ff01}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}') => 1,
                         Ok('\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}') => 2,
                         Ok('\u{30a1}'..='\u{30fa}' | '\u{30fd}'..='\u{30ff}') => 3,
@@ -163,9 +208,49 @@ impl Collator {
             Backend::Native(c) => c.sort_key(units),
             Backend::Portable(c) => {
                 let mut key = Vec::new();
-                let Ok(()) = c.write_sort_key_utf16_to(units, &mut key);
+                let Ok(()) = c.write_sort_key_utf16_to(&self.portable_units(units), &mut key);
                 key
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_comparison_and_index_keys_use_the_same_width_and_kana_rules() {
+        for (locale, flags, width, kana) in [
+            ("ja-JP", CompareOptions::NONE, true, true),
+            ("en-US", CompareOptions::IGNORE_WIDTH, true, false),
+            ("en-US", CompareOptions::IGNORE_KANA_TYPE, false, true),
+            (
+                "en-US",
+                CompareOptions::IGNORE_WIDTH | CompareOptions::IGNORE_KANA_TYPE,
+                true,
+                true,
+            ),
+        ] {
+            let c = Collator::portable(locale, flags, Strength::Tertiary).unwrap();
+            for (a, b, equal) in [
+                ("Ａ", "A", width),
+                ("か", "カ", kana),
+                ("ﬀ", "ff", false),
+                ("a", "A", false),
+            ] {
+                let a: Vec<_> = a.encode_utf16().collect();
+                let b: Vec<_> = b.encode_utf16().collect();
+                assert_eq!(
+                    c.compare_utf16(&a, &b).is_eq(),
+                    equal,
+                    "{locale} {flags:?} {a:?} {b:?}"
+                );
+                if equal {
+                    assert_eq!(c.sort_key(&a), c.sort_key(&b));
+                }
+            }
+            assert!(!c.compare_utf16(&[0xd800], &[0xfffd]).is_eq());
         }
     }
 }
