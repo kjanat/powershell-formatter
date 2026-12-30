@@ -505,7 +505,7 @@ pub(crate) fn invoke_expression(
         _ => {}
     }
     let result = match (op, args) {
-        (Op::GetType, []) => Value::Type(type_name(frame, &receiver, span)?.into()),
+        (Op::GetType, []) => runtime_type(frame, &receiver, span)?.into(),
         (Op::GetEnumerator | Op::EnumerateRunes, _) => return cursors::create(frame, &receiver, op, args, span, &exception, bound),
         _ if op == Op::Deconstruct || matches!(overload.params.first(), Some(Param::CharSpan | Param::ByteSpan)) => {
             return buffers::invoke(frame, &receiver, &call);
@@ -772,7 +772,9 @@ pub(crate) fn invoke_expression(
                         // The synthesized Set takes a typed parameter. SetValue
                         // and IList.set_Item accept Object and let the CLR perform
                         // only primitive widening or a reference assignment.
-                        let value = if op == Op::Set {
+                        let value = if a.element_signature().is_some() {
+                            value.clone()
+                        } else if op == Op::Set {
                             data::convert(frame, &element, value.clone(), span)
                                 .map_err(|error| match error {
                                     Error::ResourceLimit { .. } => error,
@@ -809,6 +811,10 @@ pub(crate) fn invoke_expression(
                         Some(i) => size(i, span)?,
                         None => Value::Int32(-1),
                     },
+                    (Op::Clone, []) if let Some(element) = a.element_signature() => {
+                        check_signature_array(frame, element.signature(), a.len(), span)?;
+                        Value::Object(frame.signature_array(element.clone(), a.to_vec()).map_err(runtime)?)
+                    }
                     (Op::Clone, []) => {
                         crate::limits::typed_array(frame,a.element_type(),a.dimensions().len(),a.len(),span)?;
                         let (element, dimensions, items) = (a.element_type().to_owned(), a.dimensions().to_vec(), a.to_vec());

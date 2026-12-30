@@ -224,6 +224,7 @@ pub(super) fn repeat(
         return Ok(left.clone());
     }
     let mut items = Vec::new();
+    let mut signature = None;
     if let Some(name) = &element {
         let Object::Array(array) = frame
             .inspect(*h)
@@ -232,7 +233,12 @@ pub(super) fn repeat(
             unreachable!()
         };
         let len = array.len().saturating_mul(count);
-        limits::typed_array(frame, name, 1, len, span)?;
+        if let Some(ty) = array.element_signature() {
+            members::check_signature_array(frame, ty.signature(), len, span)?;
+            signature = Some(ty.clone());
+        } else {
+            limits::typed_array(frame, name, 1, len, span)?;
+        }
         items
             .try_reserve_exact(len)
             .map_err(|_| Error::Unsupported(span))?;
@@ -259,8 +265,10 @@ pub(super) fn repeat(
     while items.len() < len {
         items.extend_from_within(..items.len().min(len - items.len()));
     }
-    frame
-        .typed_array(element.as_deref().unwrap_or("Object"), vec![len], items)
-        .map(Value::Object)
-        .map_err(|_| Error::InvalidArgumentHandle)
+    match signature {
+        Some(ty) => frame.signature_array(ty, items),
+        None => frame.typed_array(element.as_deref().unwrap_or("Object"), vec![len], items),
+    }
+    .map(Value::Object)
+    .map_err(|_| Error::InvalidArgumentHandle)
 }

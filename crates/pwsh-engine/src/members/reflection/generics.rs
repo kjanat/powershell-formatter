@@ -60,6 +60,15 @@ fn value_type(name: &str) -> bool {
             .is_some_and(|p| p.parameter.flags.contains(Attributes::NON_NULLABLE_VALUE))
 }
 
+// A struct may be boxed when assigned directly to object or an interface.
+// Variance requires a reference conversion, even through a shared signature.
+fn value_type_ref(ty: &TypeRef) -> bool {
+    match ty {
+        TypeRef::Named(name) => value_type(name),
+        TypeRef::Signature(s) => s.suffix().is_empty() && s.definition().is_some_and(value_type),
+    }
+}
+
 fn satisfies(param: &catalog::GenericParameter, arg: &str, definition: &str, result: &str) -> bool {
     let flags = param.flags;
     if !flags.contains(Attributes::ALLOW_BY_REF_LIKE)
@@ -235,13 +244,17 @@ fn matching_modifiers(mut source: &str, mut target: &str) -> bool {
     true
 }
 
-pub(super) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
+pub(in crate::members) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
     let mut pending = vec![(source, target)];
     while let Some((source, target)) = pending.pop() {
         if source == target {
             continue;
         }
         match (&source, &target) {
+            (_, TypeRef::Signature(b))
+                if b.definition() == Some("System.Nullable`1")
+                    && b.suffix().is_empty()
+                    && b.parameter(0) == Some(&source) => {}
             (TypeRef::Named(a), TypeRef::Named(b)) if assignable(&encode(a), &encode(b)) => {}
             (TypeRef::Signature(s), TypeRef::Named(t)) if named_target(s, &encode(t)) => {}
             // A named target such as IEnumerable<object> can be variant
@@ -266,16 +279,25 @@ pub(super) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
                     && let Some(parameter) = b.parameter(0)
                     && let Some(element) = a.suffix().strip_suffix("[]") =>
             {
-                pending.push((
-                    TypeRef::Signature(a.with_suffix(element)),
-                    parameter.clone(),
-                ));
+                let element = TypeRef::Signature(a.with_suffix(element));
+                if &element == parameter {
+                    continue;
+                }
+                if value_type_ref(&element) || value_type_ref(parameter) {
+                    return false;
+                }
+                pending.push((element, parameter.clone()));
             }
             (TypeRef::Signature(a), TypeRef::Signature(b))
                 if matching_modifiers(a.suffix(), b.suffix()) =>
             {
                 if a.with_suffix("") == b.with_suffix("") {
                     continue;
+                }
+                // Matching array ranks do not permit boxing the innermost
+                // element to one of its implemented interfaces.
+                if !a.suffix().is_empty() && a.definition().is_some_and(value_type) {
+                    return false;
                 }
                 let Some(def) = a.definition().and_then(catalog::lookup) else {
                     return false;
@@ -302,10 +324,7 @@ pub(super) fn type_assignable(source: TypeRef, target: TypeRef) -> bool {
                     if left == right {
                         continue;
                     }
-                    if [left, right]
-                        .iter()
-                        .any(|v| matches!(v, TypeRef::Named(name) if value_type(name)))
-                    {
+                    if value_type_ref(left) || value_type_ref(right) {
                         return false;
                     }
                     match p.flags.intersection(Attributes::VARIANCE_MASK) {

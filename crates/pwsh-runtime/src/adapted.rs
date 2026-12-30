@@ -83,7 +83,7 @@ pub struct StreamingContext {
 
 #[derive(Debug)]
 pub struct SerializationInfo {
-    pub object_type: Rc<str>,
+    pub object_type: TypeRef,
     pub fields: Rc<Vec<SerializationField>>,
     positions: std::collections::HashMap<ClrString, usize>,
     pub assembly: Option<ClrString>,
@@ -93,7 +93,7 @@ pub struct SerializationInfo {
 impl SerializationField {
     pub(super) fn account(&self, usage: &mut HeapUsage) {
         usage.clr(&self.name);
-        usage.text(&self.declared);
+        self.declared.account(usage);
         usage.value(&self.value);
     }
 }
@@ -109,7 +109,7 @@ fn account_fields(usage: &mut HeapUsage, fields: &Rc<Vec<SerializationField>>) {
 
 impl SerializationInfo {
     pub(super) fn account(&self, usage: &mut HeapUsage) {
-        usage.text(&self.object_type);
+        self.object_type.account(usage);
         account_fields(usage, &self.fields);
         usage.add_items::<(ClrString, usize)>(self.positions.capacity());
         for name in self.positions.keys() {
@@ -158,7 +158,7 @@ impl SerializationInfo {
 pub struct SerializationField {
     pub name: ClrString,
     pub value: Value,
-    pub declared: Rc<str>,
+    pub declared: TypeRef,
 }
 
 #[derive(Debug)]
@@ -333,7 +333,7 @@ impl Frame<'_> {
         **e = state;
         Ok(())
     }
-    pub fn serialization_info(&mut self, object_type: Rc<str>) -> Handle {
+    pub fn serialization_info(&mut self, object_type: TypeRef) -> Handle {
         self.allocate(Object::SerializationInfo(Box::new(SerializationInfo {
             object_type,
             fields: Rc::default(),
@@ -360,7 +360,7 @@ impl Frame<'_> {
         Rc::make_mut(&mut info.fields).push(field);
         Ok(true)
     }
-    pub fn set_serialization_type(&mut self, h: Handle, ty: Rc<str>) -> Result<(), Error> {
+    pub fn set_serialization_type(&mut self, h: Handle, ty: TypeRef) -> Result<(), Error> {
         let Object::SerializationInfo(info) = &mut self.slot_mut(h)?.object else {
             return Err(Error::InvalidElementType);
         };

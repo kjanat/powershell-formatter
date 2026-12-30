@@ -319,8 +319,11 @@ impl Call<'_> {
             }
             (Op::Initialize, []) => Ok(None), // CLR value types with user constructors are not representable here.
             (Op::Clear, []) => {
-                let default =
-                    Value::default_for(a.element_type()).ok_or(Error::Unsupported(self.span))?;
+                let default = if a.element_signature().is_some_and(|ty| ty.accepts_null()) {
+                    Value::Null
+                } else {
+                    Value::default_for(a.element_type()).ok_or(Error::Unsupported(self.span))?
+                };
                 for i in 0..a.len() {
                     frame
                         .replace(self.h, i, default.clone())

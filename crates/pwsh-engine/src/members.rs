@@ -248,6 +248,22 @@ fn size(count: usize, span: Span) -> Result<Value, Error> {
         .map_err(|_| Error::Unsupported(span))
 }
 
+pub(super) fn check_signature_array(
+    frame: &Frame<'_>,
+    element: &pwsh_runtime::TypeSignature,
+    count: usize,
+    span: Span,
+) -> Result<(), Error> {
+    crate::limits::collection(frame, count, span)?;
+    if frame.execution_limits().heap_bytes.is_some() {
+        let mut usage = frame.heap_usage();
+        usage.value(&Value::TypeSignature(element.clone()));
+        usage.add_bytes(pwsh_runtime::Array::signature_allocation_bytes(count));
+        crate::limits::heap_total(frame, usage.bytes(), span)?;
+    }
+    Ok(())
+}
+
 pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec<Value> {
     if view.kind == ViewKind::Entries {
         let h = frame
@@ -699,6 +715,22 @@ pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> Str
         .unwrap_or_default()
 }
 
+// Keep the runtime type intact for GetType and serialization. Display
+// names can be exponentially larger and omit calling conventions.
+fn runtime_type(
+    frame: &Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<pwsh_runtime::TypeRef, Error> {
+    if let Value::Object(h) = value
+        && let Ok(Object::Array(array)) = frame.inspect(*h)
+        && let Some(signature) = array.type_signature()
+    {
+        return Ok(pwsh_runtime::TypeRef::Signature(signature));
+    }
+    Ok(type_name(frame, value, span)?.into())
+}
+
 pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
     Ok(match value {
         Value::Object(h) => match frame.inspect(*h).map_err(|_| Error::Unsupported(span))? {
@@ -707,6 +739,10 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 catalog::CORE
             ),
             Object::Array(a) if let Some(kind)=a.sequence()=>reflection::sequence_type(kind),
+            Object::Array(a) if let Some(sig) = a.type_signature() => {
+                crate::limits::materialized_string(frame, sig.full_name_units(), span)?;
+                sig.full_name()
+            }
             Object::Array(a) => format!(
                 "System.{}[{}]",
                 a.element_type(),

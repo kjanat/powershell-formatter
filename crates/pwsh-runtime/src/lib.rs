@@ -59,6 +59,7 @@ mod ordinal;
 
 pub use array::Array;
 pub use array::MetadataSequence;
+pub use array::SignatureElement;
 pub use array::split_array_type;
 pub use collections::DictionaryComparer;
 pub use collections::Key;
@@ -857,7 +858,7 @@ impl Frame<'_> {
         if items.sequence().is_some() {
             return Err(Error::ReadOnly);
         }
-        self.validate_element(items.element_type(), &value)?;
+        self.validate_array_item(items, &value)?;
         let Object::Array(items) = &mut self.slot_mut(array)?.object else {
             unreachable!()
         };

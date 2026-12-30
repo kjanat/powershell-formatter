@@ -60,6 +60,12 @@ uses `NamedType::with_parameters` to preserve the canonical identity alongside
 the displayed parameter names. The signature derives its open state from
 its children.
 
+`SerializationInfo::object_type` and `SerializationField::declared` retain
+`TypeRef` directly. For a vector with a constructed element type, use
+`Array::element_signature()` to inspect the element and `Array::type_signature()`
+to obtain the array type. The short name from `Array::element_type()` alone
+cannot distinguish generic arguments or function pointer calling conventions.
+
 ```rust
 use pwsh_runtime::{TypeRef, TypeSignature, Value};
 

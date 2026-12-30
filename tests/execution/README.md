@@ -101,9 +101,11 @@ changed. The matrix still counts the original mismatch. See
 
 Use `pwsh_engine::execute` for success, diagnostic and progress events.
 Returning `ControlFlow::Break(())` cancels suspended producers as well as the
-current consumer. Ranges stream one item at a time. Materializing a range,
-collecting a command assignment or constructing a typed array has a budget
-of 1,048,576 items. Input to a process block consists of strings in host order.
+current consumer. Ranges stream one item at a time. Collection budgets are
+opt-in. To limit materialized ranges, command assignments and typed arrays,
+set `ExecutionLimits::collection_items` through `Session::set_execution_limits`.
+CLR array size limits still apply. Input to a process block consists of
+strings in host order.
 
 A bound member captures its receiver. A host may keep the returned
 `Retained` and pass it to `pwsh_engine::invoke_bound` with arguments from

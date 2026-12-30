@@ -2,6 +2,8 @@ use crate::Error;
 use crate::Frame;
 use crate::Handle;
 use crate::Object;
+use crate::TypeRef;
+use crate::TypeSignature;
 use crate::Value;
 use std::ops::Deref;
 
@@ -19,6 +21,39 @@ enum Shape {
     Vector([usize; 1]),
     Sequence(MetadataSequence, [usize; 1]),
     Typed(Box<TypedShape>),
+    Signature(Box<SignatureVector>),
+}
+
+#[derive(Debug)]
+struct SignatureVector {
+    element: SignatureElement,
+    dimensions: [usize; 1],
+}
+
+/// The reflection catalogue determines whether an array can store null
+/// and whether its elements participate in reference covariance.
+#[derive(Clone, Debug)]
+pub enum SignatureElement {
+    Reference {
+        element: TypeSignature,
+        /// Apply the engine's catalogue rules on each store, including
+        /// writes through aliases and clones. This captures no session.
+        assignable: fn(TypeRef, TypeRef) -> bool,
+    },
+    Value(TypeSignature),
+}
+
+impl SignatureElement {
+    pub fn signature(&self) -> &TypeSignature {
+        match self {
+            Self::Reference { element, .. } | Self::Value(element) => element,
+        }
+    }
+
+    pub fn accepts_null(&self) -> bool {
+        matches!(self, Self::Reference { .. })
+            || self.signature().definition() == Some("System.Nullable`1")
+    }
 }
 
 /// A read-only reflection result. Sequences reuse the same contiguous
@@ -108,6 +143,11 @@ impl Array {
         bytes
     }
 
+    /// Vector storage, excluding the separately shared element signature.
+    pub fn signature_allocation_bytes(len: usize) -> usize {
+        Self::allocation_bytes("Object", 1, len).saturating_add(size_of::<SignatureVector>())
+    }
+
     pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
         usage.boxed(self.items.as_ref());
         usage.values(&self.items);
@@ -115,6 +155,9 @@ impl Array {
             usage.boxed(shape.as_ref());
             usage.boxed(shape.element.as_ref());
             usage.boxed(shape.dimensions.as_ref());
+        } else if let Shape::Signature(shape) = &self.shape {
+            usage.boxed(shape.as_ref());
+            shape.element.signature().account(usage);
         }
     }
 
@@ -122,16 +165,35 @@ impl Array {
         match &self.shape {
             Shape::Vector(dims) | Shape::Sequence(_, dims) => dims,
             Shape::Typed(shape) => &shape.dimensions,
+            Shape::Signature(shape) => &shape.dimensions,
         }
     }
 
-    /// The short CLR name, e.g. Int32 or Int32[].
+    /// The short CLR name, e.g. Int32 or Int32[]. For shared elements this
+    /// reports the definition. Use [Self::element_signature] for identity.
     pub fn element_type(&self) -> &str {
         match &self.shape {
             Shape::Vector(_) => "Object",
             Shape::Sequence(kind, _) => kind.element(),
             Shape::Typed(shape) => &shape.element,
+            Shape::Signature(shape) => {
+                let sig = shape.element.signature();
+                let name = sig.definition().unwrap_or_else(|| sig.suffix());
+                name.strip_prefix("System.").unwrap_or(name)
+            }
         }
+    }
+
+    pub fn element_signature(&self) -> Option<&SignatureElement> {
+        match &self.shape {
+            Shape::Signature(shape) => Some(&shape.element),
+            _ => None,
+        }
+    }
+
+    pub fn type_signature(&self) -> Option<TypeSignature> {
+        let element = self.element_signature()?.signature();
+        Some(element.with_suffix(&format!("{}[]", element.suffix())))
     }
 
     pub fn sequence(&self) -> Option<MetadataSequence> {
@@ -143,6 +205,7 @@ impl Array {
 
     pub fn has_type(&self, name: &str) -> bool {
         self.sequence().is_none()
+            && self.element_signature().is_none()
             && split_array_type(name) == Some((self.element_type(), self.dimensions().len()))
     }
 
@@ -173,6 +236,10 @@ impl Array {
         };
         if self.sequence().is_some() || self.dimensions().len() != rank {
             return false;
+        }
+        if let Shape::Signature(shape) = &self.shape {
+            return expected == "Object"
+                && matches!(shape.element, SignatureElement::Reference { .. });
         }
         let mut actual = self.element_type();
         while actual != expected {
@@ -292,6 +359,50 @@ impl Value {
 }
 
 impl Frame<'_> {
+    /// Create a vector without expanding its element type into a CLR name.
+    pub fn signature_array(
+        &mut self,
+        element: SignatureElement,
+        items: Vec<Value>,
+    ) -> Result<Handle, Error> {
+        if items.len() > Array::MAX_LENGTH {
+            return Err(Error::InvalidArrayShape);
+        }
+        let array = Array {
+            shape: Shape::Signature(Box::new(SignatureVector {
+                element,
+                dimensions: [items.len()],
+            })),
+            items: items.into_boxed_slice(),
+        };
+        for value in &array {
+            self.validate_array_item(&array, value)?;
+        }
+        Ok(self.allocate(Object::Array(array)))
+    }
+
+    pub(super) fn validate_array_item(&self, array: &Array, value: &Value) -> Result<(), Error> {
+        let Shape::Signature(shape) = &array.shape else {
+            return self.validate_element(array.element_type(), value);
+        };
+        let valid = match (&shape.element, value) {
+            (_, Value::Null) => shape.element.accepts_null(),
+            (
+                SignatureElement::Reference {
+                    element,
+                    assignable,
+                },
+                Value::Object(h),
+            ) => {
+                matches!(self.inspect(*h)?, Object::Array(a)
+                    if a.type_signature().is_some_and(|actual|
+                        assignable(TypeRef::Signature(actual), TypeRef::Signature(element.clone()))))
+            }
+            _ => false,
+        };
+        valid.then_some(()).ok_or(Error::InvalidElementType)
+    }
+
     pub fn array(&mut self, items: Vec<Value>) -> Result<Handle, Error> {
         if items.len() > Array::MAX_LENGTH {
             return Err(Error::InvalidArrayShape);

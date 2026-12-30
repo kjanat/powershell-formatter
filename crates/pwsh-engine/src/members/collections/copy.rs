@@ -237,10 +237,54 @@ impl Call<'_> {
         frame: &mut Frame<'_>,
         items: Vec<Value>,
     ) -> Result<Output, Error> {
+        let converted;
+        let args = if let [arg @ Value::String(_)] = self.args
+            && let Some(pwsh_runtime::TypeRef::Signature(sig)) =
+                reflection::type_operand(arg, self.span)
+        {
+            converted = Value::TypeSignature(sig);
+            std::slice::from_ref(&converted)
+        } else {
+            self.args
+        };
         let name;
-        let ty = match self.args {
+        let ty = match args {
             [] => "Object",
             [Value::Null] => return Err(self.null("type")),
+            [arg @ Value::TypeSignature(element)] => {
+                if element.open() {
+                    return Err(self.fail(
+                        "NotSupportedException",
+                        "Cannot create arrays of open type.",
+                    ));
+                }
+                if element.suffix().ends_with('&') {
+                    return Err(self.fail("NotSupportedException", "Type is not supported."));
+                }
+                if element.suffix().ends_with('*')
+                    || (element.definition().is_none() && element.suffix().is_empty())
+                {
+                    return Err(self.fail(
+                        "ArrayTypeMismatchException",
+                        "Source array type cannot be assigned to destination array type.",
+                    ));
+                }
+                check_signature_array(frame, element, items.len(), self.span)?;
+                let kind = if reflection::property(frame, arg, Property::IsValueType, self.span)?
+                    == Some(Value::Boolean(true))
+                {
+                    pwsh_runtime::SignatureElement::Value(element.clone())
+                } else {
+                    pwsh_runtime::SignatureElement::Reference {
+                        element: element.clone(),
+                        assignable: reflection::type_assignable,
+                    }
+                };
+                let h = frame
+                    .signature_array(kind, items)
+                    .map_err(|e| self.runtime(e))?;
+                return Ok(Some(Value::Object(h)));
+            }
             [Value::Type(name)] => name.strip_prefix("System.").unwrap_or(name),
             [arg] => {
                 let text = data::scalar_string(arg)

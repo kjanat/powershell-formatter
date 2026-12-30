@@ -600,10 +600,12 @@ pub(crate) fn construct_with_capture(
         ("runtime.serialization.formatterconverter", []) if new => {
             Ok(Value::Object(frame.formatter_converter()))
         }
-        ("runtime.serialization.serializationinfo", [Value::Type(t), Value::Object(h)])
-            if new && matches!(frame.inspect(*h), Ok(Object::FormatterConverter)) =>
+        ("runtime.serialization.serializationinfo", [ty, Value::Object(h)])
+            if new
+                && matches!(frame.inspect(*h), Ok(Object::FormatterConverter))
+                && let Ok(ty) = pwsh_runtime::TypeRef::try_from(ty) =>
         {
-            Ok(Value::Object(frame.serialization_info(t.clone())))
+            Ok(Value::Object(frame.serialization_info(ty)))
         }
         ("ref", [v]) if new => frame
             .reference(v.clone())
@@ -629,7 +631,12 @@ pub(crate) fn signature_text(
         };
     }
     fn base(s: &TypeSignature) -> &str {
-        s.definition().unwrap().split('`').next().unwrap()
+        // List`1+Enumerator retains its declaring type's arity. Only an
+        // arity suffix on the final component is replaced by [arguments].
+        let name = s.definition().unwrap();
+        name.rsplit_once('`')
+            .filter(|(_, arity)| !arity.is_empty() && arity.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(name, |(base, _)| base)
     }
     use pwsh_runtime::TypeRef;
     // Cached structural hashes make lookup independent of expanded size.

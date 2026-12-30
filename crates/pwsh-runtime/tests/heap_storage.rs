@@ -130,7 +130,7 @@ fn string_vector_and_copy_on_write_field_growth() {
             panic!()
         };
         let mut usage = frame.heap_usage();
-        usage.text(&declared);
+        usage.value(&Value::Type(declared.clone()));
         let expected = usage.bytes() + fields.field_growth_bytes();
         assert!(
             frame
@@ -138,7 +138,7 @@ fn string_vector_and_copy_on_write_field_growth() {
                     info,
                     SerializationField {
                         name: key,
-                        declared: declared.clone(),
+                        declared: pwsh_runtime::TypeRef::Named(declared.clone().into()),
                         value: Value::Object(strings)
                     }
                 )

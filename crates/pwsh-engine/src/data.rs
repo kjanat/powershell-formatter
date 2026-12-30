@@ -549,6 +549,9 @@ fn encode_argument<'a>(
                 check(frame, units.len().saturating_add(signature.units()))?;
                 Utf16::encode(&signature.to_string())
             }
+            Value::Metadata(m) if m.closed_owner.is_some() => {
+                Utf16::encode(&crate::members::metadata_text(frame, m, span)?)
+            }
             other => {
                 let text = if matches!(other, Value::Object(_)) {
                     members_string(frame, other, span)?
@@ -1266,6 +1269,15 @@ pub(super) fn set_index(
                 coordinates(coords, rank, span)?
             };
             let index = array.offset(&coords).ok_or_else(unsupported)?;
+            if array.element_signature().is_some() {
+                return frame
+                    .replace(*h, index, value)
+                    .map_err(|_| Error::Invocation {
+                        span,
+                        id: "InvalidCastException",
+                        message: "Object cannot be stored in an array of this type.".into(),
+                    });
+            }
             let element = array.element_type().to_owned();
             let value = convert(frame, &element, value, span)?;
             frame.replace(*h, index, value).map_err(|_| unsupported())

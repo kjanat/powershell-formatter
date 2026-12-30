@@ -17,12 +17,14 @@ mod catalog;
 mod generics;
 use catalog::Type;
 pub(super) use generics::generic_display;
+pub(super) use generics::type_assignable;
 #[cfg(test)]
 pub(super) mod coverage;
 mod invoke_member;
 mod search;
 mod shape;
 mod substitution;
+pub(super) use shape::assembly;
 pub(super) use shape::assignable;
 pub(super) use shape::parameter_name;
 use shape::*;
@@ -269,7 +271,7 @@ fn signature_child(ty: TypeRef) -> TypeRef {
     }
 }
 
-fn type_operand(v: &Value, span: Span) -> Option<TypeRef> {
+pub(super) fn type_operand(v: &Value, span: Span) -> Option<TypeRef> {
     match v {
         Value::String(s) => types::literal(s, span).ok()?.try_into().ok(),
         _ => v.try_into().ok(),
@@ -823,9 +825,11 @@ pub(super) fn invoke(
         (Op::GetNullableUnderlyingType, [])
             if generic(name) == "System.Nullable`1" && element(name).is_none() =>
         {
-            generics::type_arguments(name)
-                .first()
-                .map_or(Value::Null, |s| ty(s))
+            match receiver {
+                Value::TypeSignature(s) => s.parameter(0).cloned().map(Value::from),
+                _ => generic_arguments(name).into_iter().next(),
+            }
+            .unwrap_or(Value::Null)
         }
         (Op::GetNullableUnderlyingType, []) => Value::Null,
         (Op::MakeGenericType, _) => generics::invoke(
@@ -864,8 +868,8 @@ pub(super) fn invoke(
             };
             let receiver = TypeRef::try_from(receiver).map_err(|_| call.missing())?;
             let matches = match method {
-                Op::IsAssignableFrom => generics::type_assignable(other, receiver),
-                Op::IsAssignableTo => generics::type_assignable(receiver, other),
+                Op::IsAssignableFrom => type_assignable(other, receiver),
+                Op::IsAssignableTo => type_assignable(receiver, other),
                 _ => receiver == other,
             };
             Value::Boolean(matches)
@@ -889,8 +893,11 @@ pub(super) fn invoke(
         }
         (Op::IsAssignableFrom, [_]) => Value::Boolean(arg().is_some_and(|s| assignable(&s, name))),
         (Op::IsAssignableTo, [_]) => Value::Boolean(arg().is_some_and(|s| assignable(name, &s))),
+        (Op::IsInstanceOfType, [Value::Null | Value::AutomationNull]) => Value::Boolean(false),
         (Op::IsInstanceOfType, [v]) => {
-            Value::Boolean(type_name(frame, v, span).is_ok_and(|s| assignable(&encode(&s), name)))
+            let actual = runtime_type(frame, v, span)?;
+            let target = TypeRef::try_from(receiver).map_err(|_| call.missing())?;
+            Value::Boolean(type_assignable(actual, target))
         }
         (Op::IsEquivalentTo, [_]) => Value::Boolean(arg().as_deref() == Some(name)),
         (Op::HasSameMetadataDefinitionAs, [Value::Null]) => return Err(call.null("other")),

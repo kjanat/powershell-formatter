@@ -314,7 +314,7 @@ fn ordinal_serialization_preflights_the_type_before_mutating_the_record() {
     let pwsh_runtime::Object::SerializationInfo(original) = session.inspect(h).unwrap() else {
         panic!()
     };
-    assert_eq!(original.object_type.as_ref(), "System.Int32");
+    assert_eq!(original.object_type, "System.Int32".into());
     assert!(original.fields.is_empty());
 
     session.set_execution_limits(budget(before + 4096));
@@ -322,7 +322,7 @@ fn ordinal_serialization_preflights_the_type_before_mutating_the_record() {
     let pwsh_runtime::Object::SerializationInfo(updated) = session.inspect(h).unwrap() else {
         panic!()
     };
-    assert_eq!(updated.object_type.as_ref(), "System.OrdinalComparer");
+    assert_eq!(updated.object_type, "System.OrdinalComparer".into());
     assert_eq!(updated.fields.len(), 1);
     assert_eq!(updated.fields[0].value, Value::Boolean(false));
 }

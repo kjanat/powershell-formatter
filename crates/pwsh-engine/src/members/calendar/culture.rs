@@ -557,18 +557,15 @@ impl Call<'_> {
             }
             (Op::GetFormat, [Value::Null]) => Value::Null,
             (Op::GetFormat, [v]) => {
-                let ty = match v {
-                    Value::Type(t) => t.clone(),
-                    Value::String(t) if let Ok(Value::Type(ty)) = types::literal(t, self.span) => {
-                        ty
-                    }
-                    _ => {
-                        let text = data::scalar_string(v).unwrap_or_default();
-                        let reason = format!(
-                            r#"Cannot convert the "{text}" value of type "System.String" to type "System.Type"."#
-                        );
-                        return Err(self.invalid("formatType", &text, "Type", &reason));
-                    }
+                let Some(ty) = reflection::type_operand(v, self.span) else {
+                    let text = data::scalar_string(v).unwrap_or_default();
+                    let reason = format!(
+                        r#"Cannot convert the "{text}" value of type "System.String" to type "System.Type"."#
+                    );
+                    return Err(self.invalid("formatType", &text, "Type", &reason));
+                };
+                let pwsh_runtime::TypeRef::Named(ty) = ty else {
+                    return Ok(Some(Value::Null));
                 };
                 match ty.as_ref() {
                     "System.Globalization.DateTimeFormatInfo" => {

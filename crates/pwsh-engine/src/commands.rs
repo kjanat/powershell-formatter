@@ -66,7 +66,8 @@ fn argument_text(
     // Converted fields live together until the whole event is handed off.
     // The decimal preflight is a lower bound. Charge the exact result here.
     if frame.execution_limits().heap_bytes.is_some()
-        && matches!(value, Value::BigInteger(_) | Value::TypeSignature(_))
+        && (matches!(value, Value::BigInteger(_) | Value::TypeSignature(_))
+            || matches!(value, Value::Metadata(m) if m.closed_owner.is_some()))
     {
         *rendered = rendered.saturating_add(
             limits::text_bytes(text.encode_utf16().count())

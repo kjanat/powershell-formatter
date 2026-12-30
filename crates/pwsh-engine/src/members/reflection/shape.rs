@@ -263,6 +263,13 @@ fn direct_match(
         if candidate.ends_with(['*', '&', ')']) {
             return candidate == target;
         }
+        // A boxed T also satisfies Nullable<T>. This conversion does not
+        // extend to arrays or to the arguments of variant interfaces.
+        if generic(target) == "System.Nullable`1"
+            && generics::type_arguments(target).as_slice() == [candidate]
+        {
+            return true;
+        }
         if subtype(candidate, target)
             || generics::variant(candidate, target, false, choices)
             || parts(&interfaces(candidate))
@@ -362,7 +369,7 @@ pub(super) fn const_flag(name: &str, key: Property) -> Option<bool> {
         _ => false,
     })
 }
-pub(super) fn assembly(name: &str) -> &'static str {
+pub(in crate::members) fn assembly(name: &str) -> &'static str {
     defining_type(name).map_or_else(
         || {
             if root(name).starts_with("System.Management.Automation.") {

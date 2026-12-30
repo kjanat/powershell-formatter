@@ -13,6 +13,8 @@
 
 ### pwsh-runtime
 
+- **Breaking change** — `SerializationInfo::object_type`, `SerializationField::declared` and the corresponding frame APIs use `TypeRef` to preserve constructed types and calling conventions.
+
 - **Breaking change** — `TypeSignature` constructors take `TypeRef` children and return a signature directly. Pass a `GenericArgument` for each type and assembly pair. Use `return_type()` for function pointers, `definition()` for generics and `parameters()` to iterate over typed arguments.
 
 - Add per-session `ExecutionLimits` for aggregate native heap bytes, collection growth, string length, BigInteger magnitude, function depth and dispatch steps. Native budgets default to unlimited.

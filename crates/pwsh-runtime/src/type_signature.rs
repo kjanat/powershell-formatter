@@ -144,7 +144,26 @@ pub enum TypeRef {
     Signature(TypeSignature),
 }
 
+impl From<&str> for TypeRef {
+    fn from(name: &str) -> Self {
+        Self::Named(name.into())
+    }
+}
+impl From<String> for TypeRef {
+    fn from(name: String) -> Self {
+        Self::Named(name.into())
+    }
+}
+
 impl TypeRef {
+    /// Account for shared type metadata once per allocation.
+    pub fn account(&self, usage: &mut crate::HeapUsage) {
+        match self {
+            Self::Named(n) => n.account(usage),
+            Self::Signature(s) => s.account(usage),
+        }
+    }
+
     /// Name used for assembly lookup. A function pointer belongs to the
     /// assembly of its return type, which can itself be a function pointer.
     pub fn defining_name(&self) -> &str {
