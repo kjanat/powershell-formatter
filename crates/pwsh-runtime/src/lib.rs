@@ -31,6 +31,12 @@ pub fn invariant_lowercase(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
+    if c == 'İ' {
+        return c;
+    }
+    if let Some(mapped) = pwsh_icu::lower(c) {
+        return mapped;
+    }
     let code = u32::from(c);
     let i = lowercase::LOWER.partition_point(|&(_, last, _, _)| last < code);
     if let Some(&(first, _, step, mapped)) = lowercase::LOWER.get(i)
@@ -50,12 +56,23 @@ mod ordinal;
 pub use array::Array;
 pub use array::MetadataSequence;
 pub use array::split_array_type;
+pub use collections::DictionaryComparer;
 pub use collections::Key;
 pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
 pub use float::powershell_single;
-pub use ordinal::ordinal_uppercase;
+mod collation;
+pub use collation::Collator;
+mod globalization;
+pub use globalization::StringComparer;
+pub use globalization::current_culture;
+pub use globalization::current_culture_info;
+pub use globalization::host_culture;
+pub use globalization::icu_version;
+pub use globalization::invariant_culture_info;
+pub use globalization::ordinal_uppercase;
+pub use pwsh_icu::short_dates as icu_short_dates;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::atomic::AtomicU64;
@@ -65,7 +82,7 @@ use std::sync::atomic::Ordering;
 pub type Output = Option<Value>;
 
 /// A timestamp with a validated count of 100 ns ticks since 0001-01-01.
-/// The execution host defaults to UTC. The kind still matters
+/// Linux sessions inherit the host time zone. The kind matters
 /// when formatting round-trip strings and reading the Kind property.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DateTime {
@@ -140,7 +157,7 @@ pub enum Value {
     Culture(CultureInfo),
     CultureComponent(Rc<CultureComponent>),
     Enum(EnumValue),
-    Comparer(enums::StringComparison),
+    Comparer(StringComparer),
     Null,
     Boolean(bool),
     Byte(u8),
@@ -448,7 +465,8 @@ struct Slot {
 /// including retained ones. Slots are reused with a fresh process-wide ID.
 #[derive(Default)]
 pub struct Session {
-    time_zone: TimeZone,
+    culture: globalization::Culture,
+    time_zone: Option<TimeZone>,
     clock: Option<std::time::SystemTime>,
     cached_cultures: std::collections::HashMap<String, CultureInfo>,
     slots: Vec<Option<Slot>>,
@@ -654,12 +672,7 @@ impl Frame<'_> {
     }
 
     pub fn dictionary(&mut self, order: Order) -> Handle {
-        self.allocate(Object::Dictionary(Dictionary {
-            entries: Box::default(),
-            version: 0,
-            hash_size: 3,
-            ordered: (order == Order::Ordered).then(Box::default),
-        }))
+        self.dictionary_with_comparer(order, DictionaryComparer::OrdinalIgnoreCase)
     }
 
     pub fn string_collection(&mut self, values: Vec<String>) -> Handle {

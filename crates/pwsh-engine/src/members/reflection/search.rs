@@ -183,10 +183,10 @@ pub(super) fn declared(
     }
     .synthesized(name, None);
     entries.extend(
-        catalog::lookup(name)
+        member_table(name)
             .into_iter()
             .flat_map(Type::members)
-            .filter(|m| m.kind & kind.bits() != 0 && m.declaring == name)
+            .filter(|m| m.kind & kind.bits() != 0 && declared_on(m, name))
             .map(|m| member_value(name, m)),
     );
     if kind == MemberMask::NESTED_TYPE {
@@ -244,12 +244,12 @@ pub(super) fn visible(m: &catalog::Member, name: &str, flags: Binding) -> bool {
         return false;
     }
     if m.kind == 128 {
-        return m.declaring == name;
+        return declared_on(m, name);
     }
     if flags.bits() & m.mask & (Binding::STATIC | Binding::INSTANCE).bits() == 0 {
         return false;
     }
-    if m.declaring != name
+    if !declared_on(m, name)
         && (flags.contains(Binding::DECLARED_ONLY)
             || m.mask & 128 != 0
             || m.mask & Binding::STATIC.bits() != 0 && !flags.contains(Binding::FLATTEN_HIERARCHY))
@@ -402,6 +402,7 @@ pub(super) fn find(
     let mut best = usize::MAX;
     let mut found = Vec::new();
     let t = member_table(name);
+    let substitution = Substitution::new(name);
     let exact = query
         .name
         .filter(|key| !query.wildcard || !key.ends_with('*'));
@@ -411,7 +412,9 @@ pub(super) fn find(
             || !visible(m, name, flags_mask)
             || method == Op::GetDefaultMembers && m.mask & 64 == 0
             || generic.is_some_and(|n| m.generic != n)
-            || expected.as_deref().is_some_and(|n| n != m.result)
+            || expected
+                .as_deref()
+                .is_some_and(|n| n != substitution.result(m))
         {
             continue;
         }
@@ -419,30 +422,28 @@ pub(super) fn find(
             continue;
         }
         if let Some(types) = &types {
-            if parts(m.parameters).count() != types.len() {
+            let parameters = substitution.parameters(m);
+            if parts(&parameters).count() != types.len() {
                 continue;
             }
             let mut score = 0;
-            let good = types
-                .iter()
-                .zip(parts(m.parameters))
-                .all(|(input, target)| {
-                    if input == target {
-                        return true;
-                    }
-                    if flags_mask.contains(Binding::EXACT_BINDING) {
-                        return false;
-                    }
-                    if can_widen(input, target) {
-                        score += 1;
-                        true
-                    } else if assignable(input, target) {
-                        score += if target == "System.Object" { 3 } else { 2 };
-                        true
-                    } else {
-                        false
-                    }
-                });
+            let good = types.iter().zip(parts(&parameters)).all(|(input, target)| {
+                if input == target {
+                    return true;
+                }
+                if flags_mask.contains(Binding::EXACT_BINDING) {
+                    return false;
+                }
+                if can_widen(input, target) {
+                    score += 1;
+                    true
+                } else if assignable(input, target) {
+                    score += if target == "System.Object" { 3 } else { 2 };
+                    true
+                } else {
+                    false
+                }
+            });
             if !good || score > best {
                 continue;
             }
@@ -488,7 +489,12 @@ pub(super) fn find(
             "AmbiguousMatchException",
             format!(
                 "Ambiguous match found for '{} {}'.",
-                first.declaring, first.text
+                if declared_on(first, name) {
+                    display_type(&expand_type(name))
+                } else {
+                    first.declaring.to_owned()
+                },
+                substitution.signature(first)
             ),
         )),
     }

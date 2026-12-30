@@ -112,7 +112,7 @@ fn clock(args: &[Value]) -> Option<i64> {
 fn kind(v: &Value) -> Option<DateTimeKind> {
     let index = match v {
         Value::Enum(pwsh_runtime::EnumValue::DateTimeKind(kind)) => return Some(*kind),
-        Value::Null | Value::Boolean(_) => return None,
+        Value::Null | Value::Boolean(_) | Value::Char(_) => return None,
         _ => {
             let text = data::scalar_string(v)?;
             let key = text.trim().to_ascii_lowercase();
@@ -252,21 +252,24 @@ pub(in crate::members) fn constructor_error(args: &[Value], span: Span) -> Error
             "microsecond",
         ][..]
     };
-    if let [ticks, v] = args
-        && as_i64(ticks).is_some()
-        && kind(v).is_none()
-    {
+    let kind_arg = match args {
+        [ticks, v] if as_i64(ticks).is_some() => Some(v),
+        [Value::DateOnly(_), Value::TimeOnly(_), v] => Some(v),
+        _ => None,
+    };
+    if let Some(v) = kind_arg.filter(|v| kind(v).is_none()) {
         if v == &Value::Null {
             return Error::Invocation {
                 span,
                 id: "MethodCountCouldNotFindBest",
-                message: invoke::count_error("new", 2),
+                message: invoke::count_error("new", count),
             };
         }
         let text = data::scalar_string(v).unwrap_or_default();
-        let reason = if matches!(v, Value::Boolean(_)) {
+        let reason = if matches!(v, Value::Boolean(_) | Value::Char(_)) {
+            let ty = v.scalar_type().expect("Boolean and Char are scalar types");
             format!(
-                r#"Cannot convert value "{text}" to type "System.DateTimeKind". Error: "Invalid cast from 'System.Boolean' to 'System.DateTimeKind'.""#
+                r#"Cannot convert value "{text}" to type "System.DateTimeKind". Error: "Invalid cast from 'System.{ty}' to 'System.DateTimeKind'.""#
             )
         } else if text.trim().eq_ignore_ascii_case("u") {
             format!(

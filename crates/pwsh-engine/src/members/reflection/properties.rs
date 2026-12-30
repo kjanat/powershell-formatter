@@ -89,11 +89,19 @@ pub(in crate::members) fn property(
             Property::MetadataToken | Property::EnumValue => Value::Int32(m.token),
             Property::AttributeType | Property::ReflectedType | Property::TargetType => ty(owner),
             Property::InterfaceType => ty(m.name.as_deref().unwrap_or("")),
-            Property::DeclaringType => ty(member.map_or("", |m| m.declaring)),
+            Property::DeclaringType => ty(member.map_or("", |m| {
+                if declared_on(m, owner) {
+                    owner
+                } else {
+                    m.declaring
+                }
+            })),
             Property::FieldType
             | Property::ReflectedPropertyType
             | Property::ReturnType
-            | Property::EventHandlerType => ty(member.map_or("", |m| m.result)),
+            | Property::EventHandlerType => {
+                member.map_or(Value::Null, |m| ty(&Substitution::new(owner).result(m)))
+            }
             Property::MemberType => Value::from(
                 MemberTypes::try_from(member.map_or(0, |m| m.kind))
                     .map_err(|_| Error::Unsupported(span))?,
@@ -155,6 +163,24 @@ pub(in crate::members) fn property(
     if let Some(flag) = const_flag(name, key) {
         return Ok(Some(Value::Boolean(flag)));
     }
+    if let Some(p) = method_parameter(name) {
+        let value = match key {
+            Property::Name => Some(string(p.name)),
+            Property::FullName | Property::AssemblyQualifiedName => Some(Value::Null),
+            Property::GenericParameterPosition => Some(Value::Int32(p.index as i32)),
+            Property::DeclaringType | Property::ReflectedType => Some(ty(p.member.declaring)),
+            Property::DeclaringMethod => Some(member_value(p.member.declaring, p.member)),
+            Property::Namespace => Some(
+                generic(p.member.declaring)
+                    .rsplit_once('.')
+                    .map_or(Value::Null, |(ns, _)| string(ns)),
+            ),
+            _ => None,
+        };
+        if value.is_some() {
+            return Ok(value);
+        }
+    }
     if let Some(p) = parameter(name) {
         let result =
             match key {
@@ -188,6 +214,12 @@ pub(in crate::members) fn property(
         Property::Name if function => string(""),
         Property::Name => string(simple_name(name)),
         Property::FullName | Property::AssemblyQualifiedName | Property::Namespace if function => {
+            Value::Null
+        }
+        Property::FullName | Property::AssemblyQualifiedName
+            if contains_parameters(name)
+                && !catalog::lookup(root(name)).is_some_and(|d| d.definition == d.name) =>
+        {
             Value::Null
         }
         Property::FullName => string(expand_type(name)),

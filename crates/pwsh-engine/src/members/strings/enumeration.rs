@@ -8,7 +8,7 @@ use pwsh_runtime::enums::NormalizationForm;
 use pwsh_runtime::enums::StringComparison;
 use pwsh_runtime::enums::StringSplitOptions;
 
-pub(super) trait StringEnum: NativeEnum {
+pub(in crate::members) trait StringEnum: NativeEnum {
     const PARAMETER: &'static str;
     const ERROR: &'static str;
 }
@@ -27,158 +27,175 @@ impl StringEnum for NormalizationForm {
 
 impl Call<'_> {
     pub(super) fn enumeration<T: StringEnum>(&self, frame: &Frame<'_>, i: usize) -> Result<T> {
-        let (param, full) = (T::PARAMETER, T::NAME);
-        // A property bag or zero-initialized array bypasses normal conversion.
-        let check_domain = |raw| {
-            T::try_from(raw).map_err(|_| {
-                (self.exception)(
-                    "ArgumentException",
-                    format!("{} (Parameter '{param}')", T::ERROR),
-                )
-            })
+        enum_argument(
+            frame,
+            &self.args[i],
+            self.span,
+            self.method.name(),
+            &self.parameter(i, T::PARAMETER),
+            self.exception,
+            || self.no_overload(),
+        )
+    }
+}
+
+pub(in crate::members) fn enum_argument<T: StringEnum>(
+    frame: &Frame<'_>,
+    v: &Value,
+    span: Span,
+    method: &str,
+    parameter: &str,
+    exception: &dyn Fn(&'static str, String) -> Error,
+    no_overload: impl Fn() -> Error,
+) -> Result<T> {
+    let (param, full) = (T::PARAMETER, T::NAME);
+    // A property bag or zero-initialized array bypasses normal conversion.
+    let check_domain = |raw| {
+        T::try_from(raw).map_err(|_| {
+            exception(
+                "ArgumentException",
+                format!("{} (Parameter '{param}')", T::ERROR),
+            )
+        })
+    };
+    if let Value::Enum(n) = v
+        && n.kind() == T::KIND
+    {
+        return check_domain(n.bits());
+    }
+    let fail = |detail: String| {
+        let source = if *v == Value::NullString {
+            String::new()
+        } else {
+            diagnostic_text(frame, v, span)
         };
-        let v = &self.args[i];
-        if let Value::Enum(n) = v
-            && n.kind() == T::KIND
-        {
-            return check_domain(n.bits());
+        Error::Invocation {
+            span,
+            id: "MethodArgumentConversionInvalidCastArgument",
+            message: format!(
+                r#"Cannot convert argument "{parameter}", with value: "{source}", for "{method}" to type "{full}": "{detail}""#
+            ),
         }
-        let fail = |detail: String| {
-            let parameter = self.parameter(i, param);
-            let method = self.method;
-            let source = if *v == Value::NullString {
-                String::new()
-            } else {
-                diagnostic_text(frame, v, self.span)
-            };
-            Error::Invocation {
-                span: self.span,
-                id: "MethodArgumentConversionInvalidCastArgument",
-                message: format!(
-                    r#"Cannot convert argument "{parameter}", with value: "{source}", for "{method}" to type "{full}": "{detail}""#
-                ),
-            }
+    };
+    let validate = |n: i32, text: &str| {
+        if let Ok(valid) = T::try_from(n) {
+            Ok(valid)
+        } else {
+            Err(fail(format!(
+                r#"Cannot convert value "{text}" to type "{full}" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}"."#,
+                T::NAMES.join(",")
+            )))
+        }
+    };
+    let parse = |text: &str| {
+        let error = |reason: String| {
+            fail(format!(
+                r#"Cannot convert value "{text}" to type "{full}". Error: "{reason}""#
+            ))
         };
-        let validate = |n: i32, text: &str| {
-            if let Ok(valid) = T::try_from(n) {
-                Ok(valid)
-            } else {
+        if let Ok(n) = text.trim().parse::<i32>() {
+            return validate(n, text);
+        }
+        let mut bits = 0;
+        for token in text.split(',').map(str::trim) {
+            if let Some(variant) = T::named(token) {
+                bits |= variant.bits();
+                continue;
+            }
+            let mut candidates = T::MEMBERS
+                .iter()
+                .copied()
+                .filter(|(name, _)| {
+                    name.get(..token.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(token))
+                })
+                .peekable();
+            let Some((name, value)) = candidates.next() else {
+                return Err(error(format!(
+                    "Unable to match the identifier name {text} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}",
+                    T::NAMES.join(", ")
+                )));
+            };
+            if candidates.peek().is_some() {
+                let matches = std::iter::once(name)
+                    .chain(candidates.map(|(name, _)| name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(error(format!(
+                    "The identifier name {text} cannot be processed because it is either too similar or identical to the following enumerator names: {matches}. Use a more specific identifier name."
+                )));
+            }
+            bits |= value;
+        }
+        validate(bits, text)
+    };
+    let convert = |arg: &Value| {
+        let text = diagnostic_text(frame, arg, span);
+        match arg {
+            Value::Null | Value::AutomationNull => Err(no_overload()),
+            Value::NullString => Err(fail(format!(
+                r#"Cannot convert the "" value of type "System.Management.Automation.Language.NullString" to type "{full}"."#
+            ))),
+            Value::Char(_) | Value::Boolean(_) => {
+                let source = type_name(frame, arg, span)?;
                 Err(fail(format!(
-                    r#"Cannot convert value "{text}" to type "{full}" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}"."#,
-                    T::NAMES.join(",")
+                    r#"Cannot convert value "{text}" to type "{full}". Error: "Invalid cast from '{source}' to '{full}'.""#
                 )))
             }
-        };
-        let parse = |text: &str| {
-            let error = |reason: String| {
-                fail(format!(
-                    r#"Cannot convert value "{text}" to type "{full}". Error: "{reason}""#
-                ))
-            };
-            if let Ok(n) = text.trim().parse::<i32>() {
-                return validate(n, text);
-            }
-            let mut bits = 0;
-            for token in text.split(',').map(str::trim) {
-                if let Some(variant) = T::named(token) {
-                    bits |= variant.bits();
-                    continue;
-                }
-                let mut candidates = T::MEMBERS
-                    .iter()
-                    .copied()
-                    .filter(|(name, _)| {
-                        name.get(..token.len())
-                            .is_some_and(|s| s.eq_ignore_ascii_case(token))
-                    })
-                    .peekable();
-                let Some((name, value)) = candidates.next() else {
-                    return Err(error(format!(
-                        "Unable to match the identifier name {text} to a valid enumerator name. Specify one of the following enumerator names and try again:\n{}",
-                        T::NAMES.join(", ")
-                    )));
-                };
-                if candidates.peek().is_some() {
-                    let matches = std::iter::once(name)
-                        .chain(candidates.map(|(name, _)| name))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    return Err(error(format!(
-                        "The identifier name {text} cannot be processed because it is either too similar or identical to the following enumerator names: {matches}. Use a more specific identifier name."
-                    )));
-                }
-                bits |= value;
-            }
-            validate(bits, text)
-        };
-        let convert = |arg: &Value| {
-            let text = diagnostic_text(frame, arg, self.span);
-            match arg {
-                Value::Null | Value::AutomationNull => Err(self.no_overload()),
-                Value::NullString => Err(fail(format!(
-                    r#"Cannot convert the "" value of type "System.Management.Automation.Language.NullString" to type "{full}"."#
-                ))),
-                Value::Char(_) | Value::Boolean(_) => {
-                    let source = type_name(frame, arg, self.span)?;
-                    Err(fail(format!(
-                        r#"Cannot convert value "{text}" to type "{full}". Error: "Invalid cast from '{source}' to '{full}'.""#
-                    )))
-                }
-                Value::Enum(n) => validate(n.bits(), &text),
-                _ => parse(&text),
-            }
-        };
-        match v {
-            Value::Object(h) if let Ok(Object::Array(array)) = frame.inspect(*h) => {
-                if array
-                    .iter()
-                    .all(|arg| matches!(arg, Value::String(_) | Value::Utf16(_)))
-                {
-                    let text = array
-                        .iter()
-                        .map(|arg| diagnostic_text(frame, arg, self.span))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    return parse(&text);
-                }
-                let mut bits = 0;
-                for arg in array.iter() {
-                    bits |= convert(arg)?.bits();
-                }
-                if let Ok(valid) = T::try_from(bits) {
-                    return Ok(valid);
-                }
+            Value::Enum(n) => validate(n.bits(), &text),
+            _ => parse(&text),
+        }
+    };
+    match v {
+        Value::Object(h) if let Ok(Object::Array(array)) = frame.inspect(*h) => {
+            if array
+                .iter()
+                .all(|arg| matches!(arg, Value::String(_) | Value::Utf16(_)))
+            {
                 let text = array
                     .iter()
-                    .map(|arg| {
-                        convert(arg)
-                            .ok()
-                            .map(|n| n.into().to_string())
-                            .unwrap_or_default()
-                    })
+                    .map(|arg| diagnostic_text(frame, arg, span))
                     .collect::<Vec<_>>()
                     .join(",");
-                validate(bits, &text)
+                return parse(&text);
             }
-            Value::Object(h) if let Ok(Object::Dictionary(d)) = frame.inspect(*h) => {
-                // A property bag initializes the enum's underlying field
-                // directly. Its numeric domain is checked by the CLR method.
-                let mut raw = 0;
-                for (key, value) in d.entries() {
-                    let key = diagnostic_text(frame, key, self.span);
-                    if !key.eq_ignore_ascii_case("value__") {
-                        return Err(fail(format!(
-                            r#"Cannot create object of type "{full}". The property '{key}' was not found for the '{full}' object. The settable properties are: [value__ <System.Int32>]."#
-                        )));
-                    }
-                    raw=value.integer_as::<i32>().ok_or_else(||{
-                        let text=diagnostic_text(frame,value,self.span);
+            let mut bits = 0;
+            for arg in array.iter() {
+                bits |= convert(arg)?.bits();
+            }
+            if let Ok(valid) = T::try_from(bits) {
+                return Ok(valid);
+            }
+            let text = array
+                .iter()
+                .map(|arg| {
+                    convert(arg)
+                        .ok()
+                        .map(|n| n.into().to_string())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            validate(bits, &text)
+        }
+        Value::Object(h) if let Ok(Object::Dictionary(d)) = frame.inspect(*h) => {
+            // A property bag initializes the enum's underlying field
+            // directly. Its numeric domain is checked by the CLR method.
+            let mut raw = 0;
+            for (key, value) in d.entries() {
+                let key = diagnostic_text(frame, key, span);
+                if !key.eq_ignore_ascii_case("value__") {
+                    return Err(fail(format!(
+                        r#"Cannot create object of type "{full}". The property '{key}' was not found for the '{full}' object. The settable properties are: [value__ <System.Int32>]."#
+                    )));
+                }
+                raw=value.integer_as::<i32>().ok_or_else(||{
+                        let text=diagnostic_text(frame,value,span);
                         fail(format!(r#"Cannot create object of type "{full}". Cannot convert value "{text}" to type "System.Int32". Error: "The input string '{text}' was not in a correct format.""#))
                     })?;
-                }
-                check_domain(raw)
             }
-            _ => convert(v),
+            check_domain(raw)
         }
+        _ => convert(v),
     }
 }

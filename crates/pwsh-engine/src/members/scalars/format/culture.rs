@@ -25,7 +25,7 @@ pub(in crate::members) struct Culture {
     pub calendar: &'static Calendar,
     pub two_digit_max: i64,
     pub era: &'static str,
-    pub date: &'static [&'static str; 10],
+    pub date: [&'static str; 10],
     months: [&'static [&'static str; 12]; 4],
     weekdays: [&'static [&'static str; 7]; 2],
 }
@@ -216,17 +216,16 @@ impl Culture {
     }
     pub fn for_provider(provider: &Value, date: bool, kind: char) -> Option<Self> {
         match provider {
-            Value::Null => Self::lookup("en-US", kind),
+            Value::Null => Self::lookup(&pwsh_runtime::current_culture(), kind),
             Value::Culture(c) => Self::lookup(&c.format_name(date), kind),
             Value::CultureComponent(c)
                 if matches!(c.type_name, "NumberFormatInfo" | "DateTimeFormatInfo") =>
             {
-                let name = if date == (c.type_name == "DateTimeFormatInfo") {
-                    &c.name
+                if date == (c.type_name == "DateTimeFormatInfo") {
+                    Self::lookup(&c.name, kind)
                 } else {
-                    "en-US"
-                };
-                Self::lookup(name, kind)
+                    Self::lookup(&pwsh_runtime::current_culture(), kind)
+                }
             }
             _ => None,
         }
@@ -238,7 +237,11 @@ impl Culture {
             _ => TABLE.names.get(key),
         };
         let row = lookup(&name)
-            .or_else(|| lookup(name.split_once('-')?.0))
+            .or_else(|| lookup(name.split_once(['-', '_'])?.0))
+            .or_else(|| {
+                lookup(&pwsh_runtime::host_culture().to_ascii_lowercase())
+                    .filter(|_| !pwsh_runtime::host_culture().is_empty())
+            })
             .or_else(|| lookup("en-us"))?;
         let date = &TABLE.dates[row[4]];
         let style = &TABLE.styles[row[match kind {
@@ -251,7 +254,14 @@ impl Culture {
             group: style.group,
             style,
             symbols: &TABLE.symbols[row[0]],
-            date: &date.patterns,
+            date: {
+                let mut patterns = date.patterns;
+                if let Some((pattern, separator)) = crate::members::calendar::short_date(&name) {
+                    patterns[0] = pattern;
+                    patterns[4] = separator;
+                }
+                patterns
+            },
             era: date.era,
             two_digit_max: date.two_digit_max,
             calendar: &TABLE.calendars[date.calendar],

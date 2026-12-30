@@ -81,7 +81,7 @@ pub(super) fn date_text(
         pm,
         md,
         ym,
-    ] = *profile.date;
+    ] = profile.date;
     let pattern = if let Some(spec) = spec {
         let pattern: Cow<'_, str> = match spec {
             'G' => format!("{short} {long_time}").into(),

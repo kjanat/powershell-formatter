@@ -19,8 +19,8 @@
       "tzdataPackage": "2026b-0+deb12u1",
       "tzdataSha256": "0edb49f4dffe0d5608069f7e4ba4d69544d3b9e86fc314dd8b75e9958d8e5e98"
     },
-    "environment.py": "e9fcc57d2180b28c",
-    "require-version.ps1": "090d0d8dce214a58"
+    "environment.py": "78e26aaaa9ccc18e",
+    "require-version.ps1": "917e5409f2dd0a06"
   },
   "culture": "en-US",
   "cases": {

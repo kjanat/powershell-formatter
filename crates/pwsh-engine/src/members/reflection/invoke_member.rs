@@ -183,6 +183,7 @@ impl Call<'_> {
 
 struct Candidate<'a> {
     member: &'a catalog::Member,
+    parameters: Cow<'static, str>,
     // Source argument index for each parameter in declaration order.
     order: Vec<usize>,
     score: usize,
@@ -207,12 +208,14 @@ fn rank_argument(input: Option<&str>, target: &str) -> Option<usize> {
 impl<'a> Candidate<'a> {
     fn bind(
         member: &'a catalog::Member,
+        substitution: &Substitution<'_>,
         types: &[Option<String>],
         named: &[String],
         flags: Binding,
     ) -> Option<Self> {
         let count = types.len();
-        let params: Vec<_> = parts(member.parameters).collect();
+        let parameters = substitution.parameters(member);
+        let params: Vec<_> = parts(&parameters).collect();
         if (member.variadic && count < params.len().saturating_sub(1))
             || count < member.required
             || (count > params.len() && !member.variadic)
@@ -262,6 +265,7 @@ impl<'a> Candidate<'a> {
         }
         Some(Self {
             member,
+            parameters,
             order,
             score,
             expanded,
@@ -275,7 +279,7 @@ impl<'a> Candidate<'a> {
         span: Span,
     ) -> Result<Vec<Value>, Error> {
         let mut args = Vec::with_capacity(values.len());
-        let params: Vec<_> = parts(self.member.parameters).collect();
+        let params: Vec<_> = parts(&self.parameters).collect();
         for (i, &source) in self.order.iter().enumerate() {
             let mut value = values[source].clone();
             let ty = if self.expanded && i + 1 >= params.len() {
@@ -327,7 +331,8 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
     let args = arguments(frame, provided);
     let named = call.named_parameters(frame, args.len())?;
     let owner = call.name;
-    let ty = catalog::lookup(owner);
+    let ty = member_table(owner);
+    let substitution = Substitution::new(owner);
     let create = flags.contains(Binding::CREATE_INSTANCE);
     let request = data::scalar_string(request).ok_or_else(|| call.missing())?;
     let request = if create {
@@ -423,27 +428,26 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
                     && (flags.contains(Binding::IGNORE_CASE) || m.name == name)
             })
     });
-    let mut viable = candidates.filter_map(|m| Candidate::bind(m, &inputs, &named, flags));
+    let mut viable =
+        candidates.filter_map(|m| Candidate::bind(m, &substitution, &inputs, &named, flags));
     let mut best = viable.next().ok_or_else(missing)?;
     let mut ambiguous = false;
     for candidate in viable {
         if candidate.score < best.score {
             best = candidate;
             ambiguous = false;
-        } else if candidate.score == best.score
-            && candidate.member.parameters != best.member.parameters
-        {
+        } else if candidate.score == best.score && candidate.parameters != best.parameters {
             // Null has no runtime type. When two unrelated parameter types
             // accept it, CLR reports ambiguity instead of picking by order.
-            let narrower = |a: &catalog::Member, b: &catalog::Member| {
-                parts(a.parameters)
-                    .zip(parts(b.parameters))
+            let narrower = |a: &Candidate<'_>, b: &Candidate<'_>| {
+                parts(&a.parameters)
+                    .zip(parts(&b.parameters))
                     .all(|(a, b)| assignable(a, b) || can_widen(a, b))
             };
-            if narrower(candidate.member, best.member) {
+            if narrower(&candidate, &best) {
                 best = candidate;
                 ambiguous = false;
-            } else if !narrower(best.member, candidate.member) {
+            } else if !narrower(&best, &candidate) {
                 ambiguous = true
             }
         }
@@ -453,7 +457,8 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
             "AmbiguousMatchException",
             format!(
                 "Ambiguous match found for '{} {}'.",
-                best.member.declaring, best.member.text
+                best.member.declaring,
+                substitution.signature(best.member)
             ),
         ));
     }
@@ -467,7 +472,7 @@ pub(super) fn invoke_member(frame: &mut Frame<'_>, call: &Call<'_>) -> Result<Ou
         call.check_target(frame, target)?;
         // The adapter converts ordinary PowerShell null to the empty
         // string. Preserve actual CLR null across this second dispatch.
-        for (arg, param) in args.iter_mut().zip(parts(member.parameters)) {
+        for (arg, param) in args.iter_mut().zip(parts(&best.parameters)) {
             if *arg == Value::Null && param == "System.String" {
                 *arg = Value::NullString
             }

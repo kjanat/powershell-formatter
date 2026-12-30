@@ -1,10 +1,6 @@
 use super::*;
 use crate::members::catalog::Operation as Op;
-use icu_collator::Collator;
-use icu_collator::CollatorBorrowed;
-use icu_collator::options::CollatorOptions;
-use icu_collator::options::Strength;
-use icu_locale::Locale;
+use pwsh_runtime::Collator;
 use pwsh_runtime::enums::StringComparison;
 use std::cmp::Ordering;
 use std::hash::BuildHasher;
@@ -26,30 +22,46 @@ pub(crate) fn compare_collection_strings(
     right: &Value,
     comparison: StringComparison,
 ) -> Option<i32> {
-    fn ordinal(left: &[u16], right: &[u16]) -> i32 {
-        left.iter()
-            .zip(right)
-            .find_map(|(&a, &b)| (a != b).then(|| i32::from(a) - i32::from(b)))
-            .unwrap_or_else(|| left.len() as i32 - right.len() as i32)
-    }
-    let left = Utf16::string(left)?;
-    let right = Utf16::string(right)?;
-    Some(match Mode::new(comparison, None) {
-        Mode::Ordinal => ordinal(&left, &right),
-        Mode::Folded => ordinal(&fold(&left), &fold(&right)),
-        mode => mode.compare(&left, &right) as i32,
-    })
+    Mode::new(comparison, None).compare_values(left, right)
 }
 
-enum Mode {
+impl Mode {
+    pub(in crate::members) fn from_comparer(comparer: &pwsh_runtime::StringComparer) -> Self {
+        if comparer.mode().ordinal() {
+            Self::new(comparer.mode(), None)
+        } else {
+            Self::Culture(Box::new(
+                Collator::with_options(comparer.culture(), comparer.options())
+                    .expect("validated culture comparer"),
+            ))
+        }
+    }
+
+    pub(in crate::members) fn compare_values(&self, left: &Value, right: &Value) -> Option<i32> {
+        fn ordinal(left: &[u16], right: &[u16]) -> i32 {
+            left.iter()
+                .zip(right)
+                .find_map(|(&a, &b)| (a != b).then(|| i32::from(a) - i32::from(b)))
+                .unwrap_or_else(|| left.len() as i32 - right.len() as i32)
+        }
+        let left = Utf16::string(left)?;
+        let right = Utf16::string(right)?;
+        Some(match self {
+            Mode::Ordinal => ordinal(&left, &right),
+            Mode::Folded => ordinal(&fold(&left), &fold(&right)),
+            mode => mode.compare(&left, &right) as i32,
+        })
+    }
+}
+pub(in crate::members) enum Mode {
     Ordinal,
     Folded,
-    Culture(Box<CollatorBorrowed<'static>>),
+    Culture(Box<Collator>),
 }
 
 // Ordinary ASCII characters always contribute to collation. Let the active
 // collator decide for control characters and non-ASCII scalars.
-fn ignorable(collator: &CollatorBorrowed<'_>, c: char) -> bool {
+fn ignorable(collator: &Collator, c: char) -> bool {
     (!c.is_ascii() || c.is_ascii_control())
         && collator
             .compare_utf16(c.encode_utf16(&mut [0; 2]), &[])
@@ -76,71 +88,29 @@ impl Mode {
         if comparison == StringComparison::OrdinalIgnoreCase {
             return Self::Folded;
         }
-        let mut options = CollatorOptions::default();
-        options.strength = Some(if comparison.ignore_case() {
-            Strength::Secondary
-        } else {
-            Strength::Tertiary
-        });
-        let locale = culture
-            .unwrap_or(if comparison.current() { "en-US" } else { "und" })
-            .replace('_', "-")
-            .parse::<Locale>()
-            .unwrap_or(Locale::UNKNOWN);
-        let collator = Collator::try_new(locale.into(), options)
-            .expect("compiled ICU collation data includes root locale");
+        let current;
+        let name = match culture {
+            Some(name) => name,
+            None if comparison.current() => {
+                current = pwsh_runtime::current_culture();
+                current.as_ref()
+            }
+            None => "und",
+        };
+        let collator =
+            Collator::new(name, comparison.ignore_case()).expect("compiled ICU root locale");
         Self::Culture(Box::new(collator))
     }
 
-    fn compare(&self, left: &[u16], right: &[u16]) -> Ordering {
+    pub(in crate::members) fn compare(&self, left: &[u16], right: &[u16]) -> Ordering {
         match self {
             Self::Ordinal => left.cmp(right),
             Self::Folded => fold(left).cmp(&fold(right)),
-            Self::Culture(c) => c.compare_utf16(left, right).then_with(|| {
-                // CompareOptions.IgnoreCase retains kana and width distinctions
-                // which secondary-strength Unicode collation alone erases.
-                // Count positions after canonical decomposition. Original
-                // UTF-16 offsets are used only for the match range.
-                fn distinctions(
-                    units: &[u16],
-                    collator: &CollatorBorrowed<'_>,
-                ) -> impl Iterator<Item = (usize, u16)> {
-                    let mut position = 0;
-                    char::decode_utf16(units.iter().copied()).filter_map(move |code| {
-                        let at = position;
-                        let c = match code {
-                            Ok(c) => c,
-                            Err(e) => {
-                                // ICU treats malformed sequences as U+FFFD.
-                                position += 1;
-                                return Some((at, e.unpaired_surrogate()));
-                            }
-                        };
-                        if ignorable(collator, c) {
-                            return None;
-                        }
-                        position += if c.is_ascii() {
-                            1
-                        } else {
-                            std::iter::once(c).nfd().count()
-                        };
-                        match u32::from(c) {
-                            // A literal replacement character sorts after
-                            // the unpaired units folded onto it by ICU.
-                            0xfffd => Some((at, 0xfffd)),
-                            0x3000 | 0xff01..=0xff60 | 0xffe0..=0xffe6 => Some((at, 1)),
-                            0xff61..=0xffdc | 0xffe8..=0xffee => Some((at, 2)),
-                            0x30a1..=0x30fa | 0x30fd..=0x30ff => Some((at, 3)),
-                            _ => None,
-                        }
-                    })
-                }
-                distinctions(left, c).cmp(distinctions(right, c))
-            }),
+            Self::Culture(c) => c.compare_utf16(left, right),
         }
     }
 
-    fn hash(&self, units: &[u16]) -> i32 {
+    pub(in crate::members) fn hash(&self, units: &[u16]) -> i32 {
         // String hashes are stable within a process only.
         static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         let mut hash = SEED.build_hasher();
@@ -148,9 +118,7 @@ impl Mode {
             Self::Ordinal => units.hash(&mut hash),
             Self::Folded => fold(units).hash(&mut hash),
             Self::Culture(c) => {
-                let mut key = Vec::new();
-                let Ok(()) = c.write_sort_key_utf16_to(units, &mut key);
-                key.hash(&mut hash);
+                c.sort_key(units).hash(&mut hash);
             }
         }
         hash.finish() as i32

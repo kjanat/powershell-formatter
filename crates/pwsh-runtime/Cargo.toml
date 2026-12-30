@@ -14,13 +14,20 @@ harness = false
 name    = "values"
 
 [dependencies]
-getrandom.workspace = true
-hao.workspace       = true
-hao-vm.workspace    = true
-hashbrown.workspace = true
+getrandom.workspace    = true
+hao.workspace          = true
+hao-vm.workspace       = true
+hashbrown.workspace    = true
+icu_collator.workspace = true
+icu_locale.workspace   = true
+pwsh-icu               = { path = "../pwsh-icu" }
+sha1.workspace         = true
 
 [dev-dependencies]
 divan.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tz-rs.workspace = true
 
 [lints]
 workspace = true

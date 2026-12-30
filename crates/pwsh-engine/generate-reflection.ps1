@@ -129,9 +129,15 @@ function Add-TypeMetadata([type] $t) {
 		$variadic = $parameters.Count -gt 0 -and $parameters[-1].IsDefined([ParamArrayAttribute], $false)
 		$required = $parameters.Count - [int]$variadic
 		while ($required -gt 0 -and $parameters[$required - 1].IsOptional) { $required-- }
+		# Open return types have a null FullName. Keep the type template for
+		# substitution on runtime-constructed receivers, just like parameters.
+		$resultName = if ($t.IsGenericTypeDefinition -and $result -and !$result.FullName) {
+			'@open:' + $result.ToString()
+		}
+		else { $result.FullName }
 		$row = @(
 			'M', [int]$m.MemberType, $m.MetadataToken, $m.Name, $m.DeclaringType.FullName,
-			$mask, $m.ToString(), $result.FullName, (Join-Types $parameters.ParameterType),
+			$mask, $m.ToString(), $resultName, (Join-Types $parameters.ParameterType),
 			$generic, $m.GetType().FullName, ($parameters.Name -join '|'), $required, [int]$variadic, [int]$m.Attributes
 		) -join "`t"
 		if (!$ids.ContainsKey($row)) {
@@ -171,6 +177,11 @@ function Write-MetadataBatch {
 		for ($i = 1; $i -lt $fields.Count; $i++) {
 			$part = $fields[$i]
 			if ($part.StartsWith('#', [StringComparison]::Ordinal)) { throw "Reserved prefix in $part" }
+			# Keep open templates inline without renumbering existing pool entries.
+			if ($fields[0] -eq 'M' -and $i -eq 7 -and $part.StartsWith('@open:', [StringComparison]::Ordinal)) {
+				$fields[$i] = $part.Substring(6)
+				continue
+			}
 			$count = $counts[$part]
 			if ($pool.ContainsKey($part) -or ($count -gt 1 -and $part.Length * ($count - 1) -gt $count * 5 + 4)) {
 				if (!$pool.ContainsKey($part)) {

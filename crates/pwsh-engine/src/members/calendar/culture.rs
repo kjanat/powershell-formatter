@@ -1,4 +1,4 @@
-//! The pinned ICU profile supplies public culture metadata and all date patterns.
+//! Culture metadata and date patterns, with pinned data for hosts without ICU.
 use super::*;
 use crate::members::catalog::Operation as Op;
 use pwsh_runtime::enums::CultureTypes;
@@ -22,10 +22,123 @@ pub(super) struct Profile {
     calendar: &'static str,
     optional: &'static str,
     patterns: [&'static str; 6],
+    host_short: std::sync::OnceLock<Option<ShortDates>>,
 }
+
+struct ShortDates {
+    patterns: Vec<String>,
+    separator: String,
+}
+
+impl ShortDates {
+    fn from_icu(raw: [String; 3]) -> Option<Self> {
+        // ICU short, medium and yMd are deduplicated before translating
+        // format fields. Distinct ICU eras can project to the same CLR "g".
+        let mut patterns = Vec::with_capacity(4);
+        for (i, source) in raw.iter().enumerate() {
+            if !raw[..i].contains(source) {
+                patterns.push(Self::translate(source, false)?);
+            }
+        }
+        // Promote the expanded year to the first position. If another
+        // pattern already supplied it, move the original into that slot.
+        let preferred = Self::translate(&raw[0], true)?;
+        if preferred != patterns[0] {
+            let original = std::mem::replace(&mut patterns[0], preferred);
+            if let Some(index) = patterns.iter().skip(1).position(|p| *p == patterns[0]) {
+                patterns[index + 1] = original;
+            } else {
+                patterns.push(original);
+            }
+        }
+        let separator = Self::separator(&patterns[0])?;
+        Some(Self {
+            patterns,
+            separator,
+        })
+    }
+
+    fn translate(raw: &str, expand: bool) -> Option<String> {
+        let mut out = String::with_capacity(raw.len() + 3);
+        let mut chars = raw.chars().peekable();
+        let mut quoted = false;
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                quoted = !quoted;
+                out.push(c);
+                continue;
+            }
+            if quoted || !c.is_ascii_alphabetic() {
+                out.push(c);
+                continue;
+            }
+            let mut count = 1;
+            while chars.next_if_eq(&c).is_some() {
+                count += 1;
+            }
+            let field = match c {
+                'y' if count == 1 || (count == 2 && expand) => "yyyy",
+                'y' | 'M' | 'd' => {
+                    out.extend(std::iter::repeat_n(c, count));
+                    continue;
+                }
+                'L' => {
+                    out.extend(std::iter::repeat_n('M', count));
+                    continue;
+                }
+                'G' => "g",
+                _ => return None,
+            };
+            out.push_str(field);
+        }
+        (!quoted).then_some(out)
+    }
+
+    // DateSeparator is the literal between the first two date fields.
+    // Keep all of it, including spaces and directionality marks.
+    fn separator(pattern: &str) -> Option<String> {
+        let mut quoted = false;
+        let mut chars = pattern.chars().peekable();
+        let mut separator = None;
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                quoted = !quoted;
+            } else if !quoted && matches!(c, 'y' | 'M' | 'd') {
+                if separator.is_some() {
+                    return separator;
+                }
+                while chars.next_if_eq(&c).is_some() {}
+                separator = Some(String::new());
+            } else if let Some(text) = &mut separator {
+                text.push(c);
+            }
+        }
+        None
+    }
+}
+
+pub(in crate::members) fn short_date(name: &str) -> Option<(&'static str, &'static str)> {
+    let local = profile(name)?.short_dates()?;
+    Some((&local.patterns[0], &local.separator))
+}
+
 impl Profile {
-    pub(super) fn patterns(&self, format: char) -> impl Iterator<Item = &'static str> {
-        self.patterns[match format {
+    fn short_dates(&'static self) -> Option<&'static ShortDates> {
+        if self.name.is_empty() {
+            return None;
+        }
+        self.host_short
+            .get_or_init(|| ShortDates::from_icu(pwsh_runtime::icu_short_dates(self.name)?))
+            .as_ref()
+    }
+
+    pub(super) fn patterns(&'static self, format: char) -> impl Iterator<Item = &'static str> {
+        let short = if format == 'd' {
+            self.short_dates()
+        } else {
+            None
+        };
+        let index = match format {
             'd' => 0,
             'D' => 1,
             't' => 2,
@@ -33,10 +146,18 @@ impl Profile {
             'm' | 'M' => 4,
             'y' | 'Y' => 5,
             _ => unreachable!(),
-        }]
-        .split('|')
+        };
+        short
+            .into_iter()
+            .flat_map(|s| s.patterns.iter().map(String::as_str))
+            .chain(
+                self.patterns[index]
+                    .split('|')
+                    .filter(move |_| short.is_none()),
+            )
     }
 }
+
 static CULTURES: LazyLock<HashMap<&str, Profile>> = LazyLock::new(|| {
     include_str!("cultures.tsv")
         .lines()
@@ -88,6 +209,7 @@ static CULTURES: LazyLock<HashMap<&str, Profile>> = LazyLock::new(|| {
                     calendar,
                     optional,
                     patterns: [d, dd, t, tt, m, y],
+                    host_short: std::sync::OnceLock::new(),
                 },
             )
         })
@@ -97,10 +219,20 @@ fn exact(name: &str) -> Option<&'static Profile> {
     CULTURES.get(name.to_ascii_lowercase().as_str())
 }
 pub(super) fn profile(name: &str) -> Option<&'static Profile> {
-    // ICU resolves an unlisted regional culture through the language
-    // profile and ultimately the session's default formatting culture.
-    exact(name)
-        .or_else(|| exact(name.split(['-', '_']).next()?))
+    // An unlisted language resolves against ICU's host locale, even if
+    // the caller has changed the session's current formatting culture.
+    fn localized(name: &str) -> Option<&'static Profile> {
+        exact(name).or_else(|| exact(name.split_once(['-', '_'])?.0))
+    }
+    localized(name)
+        .or_else(|| {
+            let host = pwsh_runtime::host_culture();
+            if host.is_empty() {
+                None
+            } else {
+                localized(host)
+            }
+        })
         .or_else(|| exact("en-US"))
 }
 
@@ -307,6 +439,9 @@ pub(super) fn component_field(c: &CultureComponent, key: Property) -> Option<Val
         }
         ("DateTimeFormatInfo", key) => {
             let f = match key {
+                Property::DateSeparator => {
+                    return Some(string(Culture::lookup(&c.name, 'N')?.date[4]));
+                }
                 Property::ShortDatePattern => 'd',
                 Property::LongDatePattern => 'D',
                 Property::LongTimePattern => 'T',
@@ -407,6 +542,67 @@ impl Call<'_> {
     }
 }
 
+pub(in crate::members) fn culture_by_lcid(id: i32) -> Option<&'static str> {
+    // 4096 identifies all custom locales and cannot identify any one of them.
+    if id == 4096 {
+        return None;
+    }
+    CULTURES
+        .values()
+        .filter(|c| c.lcid == id)
+        .map(|c| c.name)
+        .min()
+}
+
 pub(in crate::members) fn known_lcid(id: i32) -> bool {
     CULTURES.values().any(|c| c.lcid == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShortDates;
+
+    #[test]
+    fn short_date_projection_deduplicates_before_year_expansion() {
+        for (raw, expected, separator) in [
+            (
+                ["M/d/yy", "MMM d, y", "M/d/y"],
+                "M/d/yyyy|MMM d, yyyy|M/d/yy",
+                "/",
+            ),
+            (
+                ["y-MM-dd", "MMM d, y", "y-MM-dd"],
+                "yyyy-MM-dd|MMM d, yyyy",
+                "-",
+            ),
+            (
+                ["dd.MM.yy", "dd.MM.y", "d.M.y"],
+                "dd.MM.yyyy|dd.MM.yy|d.M.yyyy",
+                ".",
+            ),
+            (
+                ["d. M. yy", "d. MMM y", "d. MMM y"],
+                "d. M. yyyy|d. MMM yyyy|d. M. yy",
+                ". ",
+            ),
+            (
+                ["d 'my' M y", "d 'my' M y", "d 'my' M y"],
+                "d 'my' M yyyy",
+                " my ",
+            ),
+            (
+                [
+                    "d\u{200f}/M\u{200f}/y GGGGG",
+                    "d MMM y G",
+                    "d\u{200f}/M\u{200f}/y G",
+                ],
+                "d\u{200f}/M\u{200f}/yyyy g|d MMM yyyy g|d\u{200f}/M\u{200f}/yyyy g",
+                "\u{200f}/",
+            ),
+        ] {
+            let actual = ShortDates::from_icu(raw.map(str::to_owned)).unwrap();
+            assert_eq!(actual.patterns.join("|"), expected);
+            assert_eq!(actual.separator, separator);
+        }
+    }
 }

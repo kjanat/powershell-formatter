@@ -4,6 +4,14 @@ use hao_vm::value::BoxedType;
 use hao_vm::value::FloatWidth;
 use std::collections::HashSet;
 
+// New arrays need provisional identities so a cycle can point back to an
+// unfinished array. Only publish these mappings once all stores validate.
+#[derive(Default)]
+pub(super) struct Exports {
+    handles: HashMap<*const (), Handle>,
+    arrays: HashMap<Handle, hao_vm::Array>,
+}
+
 fn primitive(value: &Value) -> Result<P> {
     Ok(match value {
         Value::Boolean(_) => P::Boolean,
@@ -424,7 +432,7 @@ impl Frame<'_> {
         Value::Object(h)
     }
 
-    pub(super) fn export(&mut self, v: &Vm, ty: &Sig) -> Result<Value> {
+    pub(super) fn export(&mut self, v: &Vm, ty: &Sig, pending: &mut Exports) -> Result<Value> {
         Ok(match (v, ty) {
             (Vm::Null, _) => Value::Null,
             (Vm::Str(s), _) => Value::from_utf16(s.units()),
@@ -444,22 +452,30 @@ impl Frame<'_> {
             (Vm::F64(n, _), Sig::Primitive(P::R4)) => Value::Single(*n as f32),
             (Vm::F64(n, _), Sig::Primitive(P::R8)) => Value::Double(*n),
             (Vm::Boxed(b), _) if let BoxedType::Primitive(p) = b.ty => {
-                self.export(&b.value, &Sig::Primitive(p))?
+                self.export(&b.value, &Sig::Primitive(p), pending)?
             }
             (Vm::Object(o), _) => self.export_object(o.clone()),
             (Vm::Array(a), _) => {
-                if let Some(h) = self
+                let id = Rc::as_ptr(a).cast();
+                if let Some(&h) = self
                     .session
                     .managed
                     .objects
-                    .get(&Rc::as_ptr(a).cast())
-                    .copied()
+                    .get(&id)
+                    .or_else(|| pending.handles.get(&id))
                 {
                     return Ok(Value::Object(h));
                 }
-                let elem = match ty {
-                    Sig::SzArray(e) => e.as_ref().clone(),
-                    _ => a.borrow().elem.clone().ok_or_else(|| unsupported(ty))?,
+                // An object[] signature may actually return a covariant string[].
+                // Preserve the concrete array's element checks on both sides.
+                let elem = if let Some(elem) = a.borrow().elem.clone() {
+                    elem
+                } else if let Sig::SzArray(e) = ty {
+                    let elem = e.as_ref().clone();
+                    a.borrow_mut().elem = Some(elem.clone());
+                    elem
+                } else {
+                    return Err(unsupported(ty));
                 };
                 let name = match &elem {
                     Sig::Primitive(p) => p.clr_name(),
@@ -472,8 +488,8 @@ impl Frame<'_> {
                     .typed_array(name, vec![len], vec![default; len])
                     .map_err(|_| unsupported(ty))?;
                 self.session.managed.heap.register(v);
-                self.session.managed.objects.insert(Rc::as_ptr(a).cast(), h);
-                self.session.managed.arrays.insert(h, a.clone());
+                pending.handles.insert(id, h);
+                pending.arrays.insert(h, a.clone());
                 Value::Object(h)
             }
             _ => return Err(unsupported(ty)),
@@ -523,27 +539,60 @@ impl Frame<'_> {
         }
         Ok(seen.into_iter().collect())
     }
-    pub(super) fn sync_arrays(&mut self, mut work: Vec<Handle>) -> Result<()> {
+    pub(super) fn sync_arrays(
+        &mut self,
+        mut work: Vec<Handle>,
+        mut pending: Exports,
+    ) -> Result<()> {
+        let mut updates = Vec::new();
         let mut seen = HashSet::new();
         while let Some(h) = work.pop() {
             if !seen.insert(h) {
                 continue;
             }
-            let Some(a) = self.session.managed.arrays.get(&h).cloned() else {
+            let Some(a) = self
+                .session
+                .managed
+                .arrays
+                .get(&h)
+                .or_else(|| pending.arrays.get(&h))
+                .cloned()
+            else {
                 continue;
             };
             let data = a.borrow();
             let ty = data.elem.as_ref().ok_or(ManagedError::Stale)?;
-            for (i, v) in data.items.iter().enumerate() {
-                let item = self.export(v, ty)?;
+            let Ok(Object::Array(mirror)) = self.inspect(h) else {
+                return Err(ManagedError::Stale);
+            };
+            if mirror.len() != data.items.len() || mirror.sequence().is_some() {
+                return Err(unsupported(ty));
+            }
+            let element = mirror.element_type().to_owned();
+            let mut items = Vec::with_capacity(data.items.len());
+            for v in &data.items {
+                let item = self.export(v, ty, &mut pending)?;
+                self.validate_element(&element, &item)
+                    .map_err(|_| unsupported(ty))?;
                 if let Value::Object(child) = item
                     && matches!(v, Vm::Array(_))
                 {
                     work.push(child)
                 }
-                self.replace(h, i, item).map_err(|_| unsupported(ty))?;
+                items.push(item);
             }
+            updates.push((h, items));
         }
+        // No calls can invalidate the checked handles or change their lengths
+        // between staging and this commit.
+        for (h, items) in updates {
+            let Object::Array(a) = &mut self.slot_mut(h).expect("validated array").object else {
+                unreachable!()
+            };
+            a.items = items.into_boxed_slice();
+        }
+        self.session.managed.objects.extend(pending.handles);
+        self.session.managed.arrays.extend(pending.arrays);
         Ok(())
     }
 }

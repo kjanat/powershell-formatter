@@ -6,6 +6,7 @@ use std::ops::ControlFlow::Continue;
 
 fn events(source: &str) -> Vec<Result<Value, &'static str>> {
     let mut session = Session::default();
+    session.set_culture("en-US");
     let mut records = Vec::new();
     let state = run_with_streams(&mut session, source, |result| {
         records.push(
@@ -886,4 +887,45 @@ fn invalid_offsets_and_out_of_range_dates_cannot_wrap() {
             "{s}"
         );
     }
+}
+
+#[test]
+fn boolean_conversion_trims_interleaved_whitespace_and_nulls_at_both_ends() {
+    assert_eq!(
+        events(
+            r#"
+            "`0 `0true`0 `0".ToBoolean($null)
+            "`t`0 `0FaLSe`0 `0`t".ToBoolean($null)
+            "tru`0e".ToBoolean($null)
+        "#
+        ),
+        [
+            Ok(Value::Boolean(true)),
+            Ok(Value::Boolean(false)),
+            Err("FormatException")
+        ]
+    );
+}
+
+#[test]
+fn numeric_dates_consume_weekdays_before_parsing_and_check_them_afterwards() {
+    assert_eq!(
+        events(
+            r#"
+            $us = [cultureinfo]'en-US'
+            'Tue, 01/02/2024'.ToDateTime($us).ToString('s')
+            'Tuesday,   01/02/2024 13:05'.ToDateTime($us).ToString('s')
+            'Tue, 2024-01-02T13:05:00'.ToDateTime($us).ToString('s')
+            '01/02/2024 Tuesday'.ToDateTime($us).ToString('s')
+            'Wed, 01/02/2024'.ToDateTime($us)
+        "#
+        ),
+        [
+            Ok(text("2024-01-02T00:00:00")),
+            Ok(text("2024-01-02T13:05:00")),
+            Ok(text("2024-01-02T13:05:00")),
+            Ok(text("2024-01-02T00:00:00")),
+            Err("FormatException")
+        ]
+    );
 }

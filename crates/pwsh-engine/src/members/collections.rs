@@ -101,10 +101,14 @@ impl Call<'_> {
         }
     }
 
-    fn comparer(&self, frame: &Frame<'_>, arg: &Value) -> Result<Option<StringComparison>, Error> {
+    fn comparer<'b>(
+        &self,
+        frame: &Frame<'_>,
+        arg: &'b Value,
+    ) -> Result<Option<&'b pwsh_runtime::StringComparer>, Error> {
         match arg {
             Value::Null => Ok(None),
-            Value::Comparer(name) => Ok(Some(*name)),
+            Value::Comparer(name) => Ok(Some(name)),
             _ => Err(self.invalid_interface(frame, arg, "comparer", "IComparer")),
         }
     }
@@ -264,7 +268,7 @@ impl Call<'_> {
                 self.method,
                 items.position(|(k, x)| {
                     if keys {
-                        frame.key(v).matches(k)
+                        d.matches_key(frame.key(v), k)
                     } else {
                         equal(frame, x, v)
                     }
@@ -422,7 +426,11 @@ pub(super) fn invoke(
 
 // StringComparer also implements the non-generic IComparer. For non-string
 // operands it falls back to the object's IComparable implementation.
-pub(super) fn compare(x: &Value, y: &Value, comparer: Option<StringComparison>) -> Option<i32> {
+pub(super) fn compare(
+    x: &Value,
+    y: &Value,
+    comparer: Option<&pwsh_runtime::StringComparer>,
+) -> Option<i32> {
     if x.clr_equals(y) {
         return Some(0);
     }
@@ -430,8 +438,14 @@ pub(super) fn compare(x: &Value, y: &Value, comparer: Option<StringComparison>) 
         (Value::Null, _) => Some(-1),
         (_, Value::Null) => Some(1),
         (Value::String(_) | Value::Utf16(_), Value::String(_) | Value::Utf16(_)) => {
-            let mode = comparer.unwrap_or(StringComparison::CurrentCulture);
-            super::strings::compare_collection_strings(x, y, mode)
+            match comparer {
+                Some(cmp) => super::strings::Mode::from_comparer(cmp).compare_values(x, y),
+                None => super::strings::compare_collection_strings(
+                    x,
+                    y,
+                    StringComparison::CurrentCulture,
+                ),
+            }
         }
         (Value::Rune(a), Value::Rune(b)) => Some(*a as i32 - *b as i32),
         (Value::Char(a), Value::Char(b)) | (Value::UInt16(a), Value::UInt16(b)) => {

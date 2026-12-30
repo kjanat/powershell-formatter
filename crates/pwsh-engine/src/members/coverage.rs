@@ -66,7 +66,7 @@ fn samples(frame: &mut Frame<'_>) -> Vec<Value> {
         Value::from(pwsh_runtime::enums::StringComparison::Ordinal),
         Value::from(pwsh_runtime::enums::StringSplitOptions::NONE),
         Value::from(pwsh_runtime::enums::NormalizationForm::FormC),
-        Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal),
+        Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal.into()),
         Value::StreamingContext(pwsh_runtime::enums::StreamingContextStates::CROSS_PROCESS),
         Value::Object(frame.formatter_converter()),
         Value::NullString,
@@ -146,7 +146,7 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
         }
         "System.IFormatProvider" | "cultureinfo" => Value::Culture("en-US".into()),
         "System.Collections.IComparer" | "System.Collections.IEqualityComparer" => {
-            Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal)
+            Value::Comparer(pwsh_runtime::enums::StringComparison::Ordinal.into())
         }
         "System.Text.Rune" => Value::Rune('1'),
         "System.StringComparison" => Value::from(pwsh_runtime::enums::StringComparison::Ordinal),

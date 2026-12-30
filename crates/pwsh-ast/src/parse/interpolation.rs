@@ -221,6 +221,7 @@ impl Parser<'_> {
         // scanning. Parse that spelling, then restore every source location.
         let mark = self.tree.checkpoint();
         let mut nested = Parser::new(&scan.decoded);
+        nested.uppercase = self.uppercase;
         nested.depth = self.depth;
         nested.context = self.context;
         nested.in_workflow = self.in_workflow;

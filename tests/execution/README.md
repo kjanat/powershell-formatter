@@ -130,6 +130,7 @@ by-reference returns.
 The [culture generator](../../crates/pwsh-engine/generate-cultures.ps1)
 records numeric symbols, grouping, patterns and localized calendar names.
 Use `make runtime-oracles` to reproduce the recorded environment.
-Calendar arithmetic is Gregorian. String comparisons use ICU4X for linguistic
-ordering and the pinned case tables for ordinal comparisons. String hashes
+Calendar arithmetic is Gregorian. On Linux, string comparisons use the loaded
+ICU build for linguistic ordering and ordinal case mappings. The fallback
+uses ICU4X and the pinned case tables. String hashes
 are seeded per process, so compare hash equality within one session.

@@ -14,7 +14,7 @@ use pwsh_ast::InvocationOperator;
 use pwsh_ast::Node;
 use pwsh_ast::NodeId;
 use pwsh_ast::Span;
-use pwsh_ast::parse;
+
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
@@ -359,14 +359,15 @@ fn store(
         // even in a chain that also assigns to a variable.
         match target {
             Target::Member(receiver, key, span) if frame.is_managed(&receiver) => {
-                frame
-                    .invoke_managed(
-                        &receiver,
-                        &format!("set_{key}"),
-                        &[],
-                        std::slice::from_ref(&value),
-                    )
-                    .map_err(|e| members::managed_error(span, e))?;
+                members::managed_call(
+                    frame,
+                    &receiver,
+                    &format!("set_{key}"),
+                    &[],
+                    std::slice::from_ref(&value),
+                    span,
+                    None,
+                )?;
             }
             Target::Member(Value::Object(h), key, span)
                 if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
@@ -932,7 +933,16 @@ pub fn execute(
     input: &[String],
     mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    let parsed = parse(source);
+    session.with_culture(|session| execute_scoped(session, source, input, &mut emit))
+}
+
+fn execute_scoped(
+    session: &mut Session,
+    source: &str,
+    input: &[String],
+    mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
+) -> Result<ControlFlow<()>, Error> {
+    let parsed = pwsh_ast::parse_with_casing(source, Default::default(), ordinal_uppercase);
     if let Some(error) = parsed.errors.first() {
         return Err(Error::Parse(error.span));
     }
@@ -1146,6 +1156,14 @@ pub fn execute(
 /// Object arguments must belong to this session. A void return is distinct
 /// from a retained null. No command text is parsed or generated.
 pub fn invoke_bound(
+    session: &mut Session,
+    member: &Retained,
+    arguments: &[Value],
+) -> Result<Option<Retained>, Error> {
+    session.with_culture(|session| invoke_scoped(session, member, arguments))
+}
+
+fn invoke_scoped(
     session: &mut Session,
     member: &Retained,
     arguments: &[Value],

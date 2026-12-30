@@ -64,7 +64,7 @@ pub(super) fn invoke(
             } else {
                 (left, right)
             };
-            let result = collections::compare(left, right, Some(*mode)).ok_or_else(|| {
+            let result = collections::compare(left, right, Some(mode)).ok_or_else(|| {
                 let ty = match left {
                     Value::Rune(_) => Some("Rune"),
                     Value::DateTime(_) => Some("DateTime"),

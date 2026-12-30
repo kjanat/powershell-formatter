@@ -198,7 +198,14 @@ Adapters contain no formatting policy.
 
 ## Safety
 
-`#![forbid(unsafe_code)]` across the workspace. Formatting never executes
+Workspace Rust lints forbid unsafe code. The private [pwsh-icu](../crates/pwsh-icu/src/linux.rs)
+crate uses its own lints for the C ABI boundary. It requires a safety comment
+for each unsafe block. The execution engine trusts the host's dynamic loader
+and its search path. It retains the ICU libraries for the life of the process
+and exposes safe operations for casing, dates and collation. The formatter
+has no dependency on this crate.
+
+Formatting never executes
 code, touches the network, or reads the filesystem (the CLI reads exactly
 the files it is told to). Command/parameter casing data is injected via
 `CommandCatalog`; no runspace, ever.

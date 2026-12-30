@@ -280,6 +280,7 @@ fn dictionary_property(
         Property::IsReadOnly | Property::IsFixedSize => Value::Boolean(frame.is_read_only(h)),
         Property::IsSynchronized => Value::Boolean(false),
         Property::SyncRoot => Value::Object(h),
+        Property::Keys | Property::Values if d.invalid_ordered_capacity().is_some() => Value::Null,
         Property::Keys | Property::Values => {
             let kind = if key == Property::Keys {
                 ViewKind::Keys
@@ -322,11 +323,14 @@ fn property(
     }
     let id = Property::from_key(folded);
     if let Value::Type(name) = receiver
-        && frame.has_managed_type(name)
+        && let Some(declared) = frame.managed_type_name(name)
     {
         match id {
-            Property::FullName => return Ok(Some(Value::String(name.clone()))),
-            Property::Name => return Ok(Some(string(name.rsplit('.').next().unwrap()))),
+            Property::FullName => return Ok(frame.managed_full_name(name).map(string)),
+            Property::Name => {
+                let head = declared.split('[').next().unwrap();
+                return Ok(Some(string(head.rsplit(['.', '+']).next().unwrap())));
+            }
             _ => {}
         }
     }
@@ -718,15 +722,7 @@ fn expand_type(encoded: &str) -> String {
 
 fn display_type(full: &str) -> String {
     let full = full.strip_prefix("unmanaged ").unwrap_or(full);
-    if let Some(parameter) = reflection::parameter_name(full) {
-        return parameter.to_owned();
-    }
-    // Strip only brackets enclosing assembly-qualified generic arguments.
-    // Array ranks and the brackets of the generic argument list survive.
-    full.replace(&format!("{}]", catalog::CORE), "")
-        .replace(&format!("{}]", catalog::AUTOMATION), "")
-        .replace("[[", "[")
-        .replace(",[", ",")
+    reflection::generic_display(full).unwrap_or_else(|| full.to_owned())
 }
 
 #[cfg(test)]

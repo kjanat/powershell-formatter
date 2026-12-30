@@ -4,7 +4,7 @@ use pwsh_runtime::Value;
 use std::ops::ControlFlow::Continue;
 
 #[test]
-fn variables_and_functions_share_the_pinned_ordinal_casing() {
+fn variables_and_functions_share_the_loaded_ordinal_casing() {
     let source = r#"
         ${ƛ}=1; ${Ƛ}=2; ${ƛ}; ${Ƛ}
         function ƛ { 3 }
@@ -23,5 +23,11 @@ fn variables_and_functions_share_the_pinned_ordinal_casing() {
         Continue(())
     });
     assert_eq!(result.unwrap(), Continue(()));
-    assert_eq!(output, [1, 2, 3, 4, 5, 6, 7, 8].map(Value::Int32));
+    let same = pwsh_runtime::ordinal_uppercase('ƛ') == 'Ƛ';
+    let expected = if same {
+        [2, 2, 4, 4, 5, 6, 8, 8]
+    } else {
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    };
+    assert_eq!(output, expected.map(Value::Int32));
 }

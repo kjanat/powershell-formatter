@@ -358,7 +358,11 @@ fn metadata_is_typed_and_overloads_are_independent_mutable_collections() {
             Value::Int32(2),
             Value::Boolean(true),
             Value::Int32(2),
-            text("Ƛİ"),
+            text(if pwsh_runtime::ordinal_uppercase('ƛ') == 'Ƛ' {
+                "ƛİ"
+            } else {
+                "Ƛİ"
+            }),
             text("Sı")
         ]
     );
@@ -447,6 +451,27 @@ fn collection_search_uses_clr_equality_without_coercion() {
             Value::Boolean(true),
             Value::Boolean(false),
             Value::Int32(0)
+        ]
+    );
+}
+
+#[test]
+fn culture_equivalent_prefixes_keep_width_and_kana_positions() {
+    assert_eq!(
+        values(
+            r#"
+        $t = [cultureinfo]'tr-TR'
+        'İａ'.StartsWith('iａ',$true,$t)
+        'İａ'.Replace('iａ','!',$true,$t)
+        'İａ'.StartsWith('ia',$true,$t)
+        (1.25).ToString('F2',[cultureinfo]::new('fr_ZZ'))
+    "#
+        ),
+        [
+            Value::Boolean(true),
+            text("!"),
+            Value::Boolean(false),
+            text("1,25")
         ]
     );
 }

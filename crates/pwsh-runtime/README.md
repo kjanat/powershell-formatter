@@ -55,13 +55,15 @@ larger temporary buffers on the current thread.
   IEEE comparisons and decimals compare sign, coefficient and scale exactly.
   Immutable strings share storage and compare by case-sensitive contents.
   PowerShell operator coercion belongs to the evaluator.
-- `DateTime::new` checks the range of 100 ns ticks. Sessions default to UTC.
+- `DateTime::new` checks the range of 100 ns ticks. On Linux,
+  sessions use the local zone at first use (`TZ`, `TZDIR` or `/etc/localtime`).
+  Other platforms and unreadable zones default to UTC.
   Hosts can call `Session::set_time_zone` with `TimeZone::fixed(minutes)`
   or `TimeZone::new(initial, transitions)`. Each transition pairs an
   increasing UTC tick count with a `ZoneOffset` in minutes east of UTC and
   a daylight-saving flag. The initial offset applies before the first
-  transition, even for an instant immediately before year 1. No OS
-  time-zone data is read implicitly. Partial dates and time-only strings
+  transition, even for an instant immediately before year 1. Use
+  `TimeZone::default()` to select UTC. Partial dates and time-only strings
   use the current day in that zone. Set `Session::set_clock(Some(instant))`
   for reproducible parsing across midnight or year boundaries.
 - Parsing an explicit offset or `Z` checks the resulting local wall clock
@@ -74,8 +76,15 @@ larger temporary buffers on the current thread.
 - `CultureInfo` shares format objects across aliases. A writable copy
   owns independent formats. `Frame::cached_culture` returns the shared
   read-only instance for a canonical name until `clear_culture_cache`.
-  The engine uses the pinned PowerShell and ICU culture tables generated
-  by `crates/pwsh-engine/generate-cultures.ps1`.
+  Set `Session::set_culture("tr-TR")` to override the host locale. An empty
+  name selects the invariant culture. Linux reads `LC_ALL`, `LC_MESSAGES`,
+  then `LANG`. A captured comparer retains its creation culture.
+- Linux resolves ICU at runtime, honoring `DOTNET_ICU_VERSION_OVERRIDE`.
+  `icu_version()` identifies the loaded build. Names, ordinal casing, linguistic
+  ordering and short date patterns use that build. The engine still uses
+  generated data for numeric patterns, calendar layouts, month names and
+  other culture metadata. Without Linux ICU it uses the checked-in mappings
+  and ICU4X collation. See [the two recorded runs](../../docs/oracles.md#host-behavior).
 - Arrays, dictionaries, live collection views and bound members
   compare by identity. Copying a handle aliases the same object. Debug output
   prints handles at edges, so a cycle never triggers recursive formatting.
@@ -91,7 +100,11 @@ larger temporary buffers on the current thread.
   Reference objects in either field compare by identity. Numeric keys of
   different types remain distinct. Within one type, decimal trailing zeros
   compare equal and NaNs compare equal. Null keys are invalid.
-  String keys use single-character Unicode uppercase
+  Each dictionary retains its comparer for its lifetime, including across
+  cloning and promotion to a hash index. The CLR parameterless constructors
+  compare strings case-sensitively. Both literal forms use ordinal
+  case-insensitive comparison. Use `Frame::dictionary_with_comparer` for
+  explicit policies. The ordinal ignore-case comparer uses single-character Unicode uppercase
   mappings without normalization, expansion or culture-specific collation.
   Valid UTF-16 pairs participate as a single character. Unpaired surrogates
   compare by their exact code unit. Dotless `ı` and long `ſ` remain distinct

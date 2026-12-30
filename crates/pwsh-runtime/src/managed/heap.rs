@@ -26,7 +26,8 @@ pub(super) fn identity(v: &Vm) -> Option<*const ()> {
             .or_else(|| address::<hao_vm::Stack>(n))
             .or_else(|| address::<hao_vm::Queue>(n))
             .or_else(|| address::<hao_vm::interp::Delegate>(n))
-            .or_else(|| address::<hao_vm::ByteStream>(n)),
+            .or_else(|| address::<hao_vm::ByteStream>(n))
+            .or_else(|| address::<Enumerator>(n)),
         _ => None,
     }
 }
@@ -73,6 +74,12 @@ fn walk<'a>(
                 }
             }
             Vm::Native(n) => {
+                n.with::<Enumerator, _>(|e| {
+                    enqueue(&mut work, &e.source);
+                    for v in &e.snapshot {
+                        enqueue(&mut work, v);
+                    }
+                });
                 n.with::<hao_vm::interp::Delegate, _>(|d| {
                     enqueue(&mut work, &d.target);
                     for v in &d.invocation_list {
@@ -159,6 +166,10 @@ impl Heap {
                         d.target = Vm::Null;
                         d.invocation_list.clear();
                     });
+                    n.with_mut::<Enumerator, _>(|e| {
+                        e.source = Vm::Null;
+                        e.snapshot.clear();
+                    });
                     reset::<hao_vm::List>(n);
                     reset::<hao_vm::Dictionary>(n);
                     reset::<hao_vm::HashSet>(n);
@@ -215,5 +226,98 @@ impl Drop for Runtime {
         self.statics = StaticStore::new();
         self.arrays.clear();
         self.heap.collect(&HashSet::new());
+    }
+}
+
+// The VM's native enumerators keep their source and snapshot private. Wrap
+// the result where both edges are available and leave iteration to the VM.
+// In particular, mutations must still invalidate list enumerators, while
+// array enumerators must see writes through aliases.
+#[derive(Debug)]
+struct Enumerator {
+    inner: Native,
+    source: Vm,
+    snapshot: Vec<Vm>,
+}
+impl NativeObject for Enumerator {
+    fn type_name(&self) -> &'static str {
+        "Enumerator"
+    }
+}
+
+use hao::prelude::well_known::IDisposableMethod;
+use hao::prelude::well_known::IEnumerableMethod;
+use hao::prelude::well_known::IEnumerableTMethod;
+use hao::prelude::well_known::IEnumeratorMethod;
+use hao::prelude::well_known::IEnumeratorTMethod;
+use hao::prelude::well_known::ListEnumeratorMethod;
+use hao::prelude::well_known::ListTMethod;
+use hao::prelude::well_known::WellKnownField;
+use hao::prelude::well_known::WellKnownMethod;
+use hao_vm::DefaultIntrinsics;
+use hao_vm::Intrinsic;
+use hao_vm::IntrinsicCall;
+use hao_vm::Intrinsics;
+
+pub(super) struct TracingIntrinsics<'a>(pub(super) DefaultIntrinsics<'a>);
+
+impl Intrinsics for TracingIntrinsics<'_> {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        use WellKnownMethod as W;
+        let receiver = || {
+            let value = call.emu.peek();
+            call.emu.load_through(&value).unwrap_or(value)
+        };
+        match method {
+            W::ListT(ListTMethod::GetEnumerator)
+            | W::IEnumerableT(IEnumerableTMethod::GetEnumerator)
+            | W::IEnumerable(IEnumerableMethod::GetEnumerator) => {
+                let source = receiver();
+                let snapshot = match &source {
+                    Vm::Array(_) => Vec::new(),
+                    Vm::Native(n) if let Some(values) = n.collection(|c| c.items()) => values,
+                    _ => return self.0.call(method, call),
+                };
+                let result = self.0.call(method, call);
+                let value = match result {
+                    Intrinsic::Applied => call.emu.pop(),
+                    Intrinsic::Value(v) => v,
+                    other => return other,
+                };
+                let Vm::Native(inner) = value else {
+                    return Intrinsic::Value(value);
+                };
+                Intrinsic::Value(Vm::Native(Native::new(Enumerator {
+                    inner,
+                    source,
+                    snapshot,
+                })))
+            }
+            W::IEnumerator(IEnumeratorMethod::MoveNext | IEnumeratorMethod::GetCurrent)
+            | W::IEnumeratorT(IEnumeratorTMethod::GetCurrent)
+            | W::IDisposable(IDisposableMethod::Dispose)
+            | W::ListEnumerator(
+                ListEnumeratorMethod::MoveNext
+                | ListEnumeratorMethod::GetCurrent
+                | ListEnumeratorMethod::Dispose,
+            ) => {
+                if let Vm::Native(n) = receiver()
+                    && let Some(inner) = n.with::<Enumerator, _>(|e| e.inner.clone())
+                {
+                    call.emu.pop();
+                    call.emu.push(Vm::Native(inner));
+                }
+                self.0.call(method, call)
+            }
+            _ => self.0.call(method, call),
+        }
+    }
+
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        self.0.construct(method, call)
+    }
+
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        self.0.static_field(field)
     }
 }

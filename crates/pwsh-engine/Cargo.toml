@@ -10,8 +10,6 @@ license.workspace      = true
 publish                = false
 
 [dependencies]
-icu_collator.workspace          = true
-icu_locale.workspace            = true
 pwsh-ast                        = { path = "../pwsh-ast" }
 pwsh-runtime                    = { path = "../pwsh-runtime" }
 smallvec.workspace              = true

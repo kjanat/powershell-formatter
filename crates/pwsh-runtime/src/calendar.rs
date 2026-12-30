@@ -1,5 +1,4 @@
-//! Date and culture storage. Hosts supply time-zone rules explicitly so a
-//! script has identical results on hosts with different system settings.
+//! Date and culture storage. A session can override the system time zone.
 use crate::DateTime;
 use crate::DateTimeKind;
 use crate::Frame;
@@ -40,13 +39,15 @@ impl ZoneOffset {
 pub struct TimeZone {
     initial: ZoneOffset,
     transitions: Box<[(i64, ZoneOffset)]>,
+    #[cfg(target_os = "linux")]
+    system: Option<std::sync::Arc<tz::TimeZone>>,
 }
 
 impl TimeZone {
     pub fn fixed(minutes: i16) -> Option<Self> {
         Some(Self {
             initial: ZoneOffset::new(minutes, false)?,
-            transitions: Box::default(),
+            ..Self::default()
         })
     }
 
@@ -61,10 +62,82 @@ impl TimeZone {
         Some(Self {
             initial,
             transitions: transitions.into_boxed_slice(),
+            #[cfg(target_os = "linux")]
+            system: None,
+        })
+    }
+
+    /// Load Linux zoneinfo, including the POSIX rule for future transitions.
+    /// Capture it once so later changes cannot affect an existing session.
+    pub fn local() -> &'static Self {
+        static LOCAL: std::sync::LazyLock<TimeZone> = std::sync::LazyLock::new(|| {
+            #[cfg(target_os = "linux")]
+            if let Some(zone) = TimeZone::linux_local() {
+                return zone;
+            }
+            TimeZone::default()
+        });
+        &LOCAL
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_local() -> Option<Self> {
+        let zone = match std::env::var("TZ") {
+            Err(_) => tz::TimeZone::local().ok()?,
+            Ok(name) if name.is_empty() => return None,
+            Ok(name) => {
+                let name = name.strip_prefix(':').unwrap_or(&name);
+                let root =
+                    std::env::var_os("TZDIR").unwrap_or_else(|| "/usr/share/zoneinfo".into());
+                // TimeZoneInfo resolves TZ as a zoneinfo file, never as a
+                // POSIX offset expression. A missing or invalid file means UTC.
+                let bytes = std::fs::read(std::path::Path::new(&root).join(name)).ok()?;
+                tz::TimeZone::from_tz_data(&bytes).ok()?
+            }
+        };
+        let now = zone.find_current_local_time_type().ok()?;
+        let standard = if now.is_dst() {
+            // Prefer the standard offset closest to the current season.
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs() as i64;
+            (1..=12)
+                .flat_map(|n| [-n, n])
+                .filter_map(|n| zone.find_local_time_type(seconds + n * 30 * 86400).ok())
+                .find(|ty| !ty.is_dst())
+                .unwrap_or(now)
+        } else {
+            now
+        };
+        Some(Self {
+            initial: ZoneOffset::new((standard.ut_offset() / 60).try_into().ok()?, false)?,
+            transitions: Box::default(),
+            system: Some(std::sync::Arc::new(zone)),
         })
     }
 
     pub fn at_utc(&self, ticks: i64) -> ZoneOffset {
+        #[cfg(target_os = "linux")]
+        if let Some(zone) = &self.system {
+            let seconds = ticks.div_euclid(10_000_000) - 62_135_596_800;
+            let Ok(ty) = zone.find_local_time_type(seconds) else {
+                return self.initial;
+            };
+            // TimeZoneInfo keeps whole-minute deltas intact. For a delta
+            // containing seconds it rebuilds the interval from the signed
+            // Hours and Minutes components, dropping days as well as seconds.
+            // Kiritimati's historic -24:29:20 therefore contributes -00:29.
+            let base = i64::from(self.initial.minutes);
+            let delta = i64::from(ty.ut_offset()) - base * 60;
+            let minutes = base
+                + if delta % 60 == 0 {
+                    delta / 60
+                } else {
+                    (delta % 86_400) / 60
+                };
+            return ZoneOffset::new(minutes.clamp(-840, 840) as i16, ty.is_dst()).unwrap();
+        }
         let n = self
             .transitions
             .partition_point(|(start, _)| *start <= ticks);
@@ -85,6 +158,21 @@ impl TimeZone {
         }
         let limit = 840 * 600_000_000i64;
         let mut current = self.at_utc(ticks - limit);
+        #[cfg(target_os = "linux")]
+        if self.system.is_some() {
+            let after = self.at_utc(ticks + limit);
+            // Test each candidate against the UTC rules. Gaps and overlaps
+            // both choose standard time unless the occurrence is explicit.
+            return match (
+                self.at_utc(ticks - current.ticks()) == current,
+                self.at_utc(ticks - after.ticks()) == after,
+            ) {
+                (true, false) => current,
+                (false, true) => after,
+                _ if current.daylight => after,
+                _ => current,
+            };
+        }
         let start = self
             .transitions
             .partition_point(|(t, _)| *t <= ticks - limit);
@@ -126,10 +214,10 @@ impl Session {
     }
 
     pub fn set_time_zone(&mut self, zone: TimeZone) {
-        self.time_zone = zone;
+        self.time_zone = Some(zone);
     }
     pub fn time_zone(&self) -> &TimeZone {
-        &self.time_zone
+        self.time_zone.as_ref().unwrap_or_else(|| TimeZone::local())
     }
 }
 
@@ -201,6 +289,9 @@ struct CultureData {
 pub struct CultureInfo(Rc<CultureData>);
 
 impl CultureInfo {
+    pub fn name(&self) -> Rc<str> {
+        self.0.name.clone()
+    }
     pub(crate) fn same_instance(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -324,6 +415,7 @@ impl PartialEq for CultureInfo {
         self.0.name == other.0.name
     }
 }
+impl Eq for CultureInfo {}
 impl Hash for CultureInfo {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.0.name.hash(state)

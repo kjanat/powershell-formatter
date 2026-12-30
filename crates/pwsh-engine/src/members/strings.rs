@@ -4,7 +4,9 @@ use crate::data::Argument as _;
 use crate::members::catalog::Operation as Op;
 mod comparison;
 mod enumeration;
+pub(super) use enumeration::enum_argument;
 mod split;
+pub(super) use comparison::Mode;
 pub(super) use comparison::compare_collection_strings;
 pub(crate) use comparison::compare_strings;
 
@@ -23,6 +25,7 @@ use pwsh_runtime::Frame;
 use pwsh_runtime::Object;
 use pwsh_runtime::Output;
 use pwsh_runtime::Value;
+use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -305,12 +308,14 @@ impl Call<'_> {
         super::auxiliary::rune_argument(value, self.method, self.span, &parameter, self.args.len())
     }
 
-    fn culture(&self, i: usize) -> Result<String> {
+    fn culture(&self, i: usize) -> Result<Rc<str>> {
         let name = match self.args.get(i) {
-            Some(Value::String(s)) => s.to_string(),
-            Some(Value::Culture(s)) => s.to_string(),
-            None | Some(Value::Null) => "en-US".to_owned(),
-            Some(v) => data::scalar_string(v).ok_or_else(|| self.no_overload())?,
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Culture(s)) => s.name(),
+            None | Some(Value::Null) => pwsh_runtime::current_culture(),
+            Some(v) => data::scalar_string(v)
+                .ok_or_else(|| self.no_overload())?
+                .into(),
         };
         if !name
             .chars()
@@ -334,7 +339,7 @@ impl Call<'_> {
             self.method,
             Op::ToUpperInvariant | Op::ToLowerInvariant | Op::ToUpperOrdinal | Op::ToLowerOrdinal
         ) {
-            String::new()
+            Rc::from("")
         } else {
             self.culture(0)?
         };

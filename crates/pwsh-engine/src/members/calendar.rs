@@ -15,8 +15,10 @@ pub(super) mod coverage;
 mod culture;
 mod dates;
 
+pub(super) use culture::culture_by_lcid;
 pub(super) use culture::culture_info;
 pub(super) use culture::known_lcid;
+pub(super) use culture::short_date;
 pub(super) use dates::construct;
 pub(in crate::members) use dates::constructor_error;
 pub(super) fn cast(
@@ -145,9 +147,17 @@ pub(super) fn invoke(
             .map(Some)
             .ok_or_else(|| call.missing());
     }
+    let mut format_date = |ticks, format| {
+        let date = DateTime::new(ticks, DateTimeKind::Unspecified).ok_or_else(|| call.missing())?;
+        call.format(frame, date, format, &Value::Null).map(Some)
+    };
     match receiver {
         Value::DateTime(date) => call.date(frame, *date),
         Value::Culture(c) => call.culture(frame, c),
+        // Parameterless .ToString() uses the current culture. A PowerShell
+        // string cast goes through secondary_text and remains invariant.
+        Value::DateOnly(day) if method == Op::ToString => format_date(i64::from(*day) * DAY, "d"),
+        Value::TimeOnly(ticks) if method == Op::ToString => format_date(*ticks, "t"),
         _ if method == Op::ToString => secondary_text(receiver)
             .map(string)
             .map(Some)

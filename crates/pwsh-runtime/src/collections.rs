@@ -1,48 +1,151 @@
 //! Ordered dictionary aliases and the ArrayList exposed by Keys.SyncRoot.
+use super::Collator;
 use super::Dictionary;
 use super::Error;
 use super::Frame;
 use super::Handle;
 use super::Object;
 use super::Order;
+use super::StringComparer;
 use super::Value;
 use super::ViewKind;
+use super::enums::StringComparison;
 use super::ordinal_uppercase;
+use std::borrow::Cow;
+use std::rc::Rc;
 
 mod index;
 pub(super) use index::Entries;
 
-fn same_name(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a.chars()
-            .map(ordinal_uppercase)
-            .eq(b.chars().map(ordinal_uppercase))
+/// String key comparison fixed at dictionary construction. Both kinds
+/// of PowerShell literal use OrdinalIgnoreCase. Parameterless CLR constructors
+/// use Default, which has the same string equality as Ordinal but serializes
+/// a null comparer. Nested fields and non-string keys use CLR equality.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DictionaryComparer {
+    Default,
+    Ordinal,
+    OrdinalIgnoreCase,
+    Culture(Rc<CultureComparer>),
+}
+
+/// Keep the captured culture and its compiled collation rules together.
+/// Clones, aliases and detached indexes can all share this immutable state.
+pub struct CultureComparer {
+    source: StringComparer,
+    collator: Collator,
+}
+
+impl std::fmt::Debug for CultureComparer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
     }
 }
 
-// Ordinal casing operates on Unicode scalars, including supplementary
-// letters. Preserve unpaired units verbatim instead of substituting U+FFFD.
-fn folded_utf16(units: &[u16]) -> impl Iterator<Item = u32> + '_ {
-    char::decode_utf16(units.iter().copied()).map(|unit| match unit {
-        Ok(c) => ordinal_uppercase(c) as u32,
+impl PartialEq for CultureComparer {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+}
+
+impl Eq for CultureComparer {}
+
+#[derive(Clone, Copy)]
+enum Text<'a> {
+    Utf8(&'a str),
+    Utf16(&'a [u16]),
+}
+
+impl<'a> Text<'a> {
+    fn from_key(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::String(s) => Some(Self::Utf8(s)),
+            Value::Utf16(s) => Some(Self::Utf16(s)),
+            _ => None,
+        }
+    }
+
+    fn utf16(self) -> Cow<'a, [u16]> {
+        match self {
+            Self::Utf8(s) => Cow::Owned(s.encode_utf16().collect()),
+            Self::Utf16(s) => Cow::Borrowed(s),
+        }
+    }
+}
+
+// Ordinal casing follows Unicode scalars. Unpaired surrogates survive
+// comparison and hashing verbatim, distinct from the replacement character.
+fn scalar(c: char, insensitive: bool) -> u32 {
+    u32::from(if insensitive { ordinal_uppercase(c) } else { c })
+}
+fn chars(s: &str, insensitive: bool) -> impl Iterator<Item = u32> + '_ {
+    s.chars().map(move |c| scalar(c, insensitive))
+}
+fn units(raw: &[u16], insensitive: bool) -> impl Iterator<Item = u32> + '_ {
+    char::decode_utf16(raw.iter().copied()).map(move |unit| match unit {
+        Ok(c) => scalar(c, insensitive),
         Err(e) => u32::from(e.unpaired_surrogate()),
     })
 }
 
-pub(super) fn matches_name(value: &Value, name: &str) -> bool {
-    match value {
-        Value::String(s) => same_name(s, name),
-        Value::Utf16(units) => {
-            folded_utf16(units).eq(name.chars().map(|c| ordinal_uppercase(c) as u32))
+impl DictionaryComparer {
+    /// Bind a StringComparer once. CurrentCulture refers to the culture
+    /// captured by the comparer, even if the host has since switched sessions.
+    pub fn new(source: StringComparer) -> Option<Self> {
+        Some(match source.mode() {
+            StringComparison::Ordinal => Self::Ordinal,
+            StringComparison::OrdinalIgnoreCase => Self::OrdinalIgnoreCase,
+            _ => {
+                let collator = Collator::with_options(source.culture(), source.options())?;
+                Self::Culture(Rc::new(CultureComparer { source, collator }))
+            }
+        })
+    }
+
+    /// The comparer serialized as KeyComparer, or None for the CLR default.
+    pub fn string_comparer(&self) -> Option<StringComparer> {
+        match self {
+            Self::Default => None,
+            Self::Ordinal => Some(StringComparison::Ordinal.into()),
+            Self::OrdinalIgnoreCase => Some(StringComparison::OrdinalIgnoreCase.into()),
+            Self::Culture(c) => Some(c.source.clone()),
         }
-        _ => false,
+    }
+
+    fn matches_text(&self, a: Text<'_>, b: Text<'_>) -> bool {
+        if let Self::Culture(c) = self {
+            return c.collator.compare_utf16(&a.utf16(), &b.utf16()).is_eq();
+        }
+        let insensitive = matches!(self, Self::OrdinalIgnoreCase);
+        match (a, b) {
+            (Text::Utf8(x), Text::Utf8(y)) if !insensitive => x == y,
+            (Text::Utf8(x), Text::Utf8(y)) if x.is_ascii() && y.is_ascii() => {
+                x.eq_ignore_ascii_case(y)
+            }
+            (Text::Utf8(x), Text::Utf8(y)) => chars(x, insensitive).eq(chars(y, insensitive)),
+            (Text::Utf16(x), Text::Utf16(y)) if !insensitive => x == y,
+            (Text::Utf16(x), Text::Utf16(y)) => units(x, insensitive).eq(units(y, insensitive)),
+            (Text::Utf16(x), Text::Utf8(y)) | (Text::Utf8(y), Text::Utf16(x)) => {
+                units(x, insensitive).eq(chars(y, insensitive))
+            }
+        }
+    }
+
+    fn matches_name(&self, value: &Value, name: &str) -> bool {
+        Text::from_key(value).is_some_and(|key| self.matches_text(key, Text::Utf8(name)))
+    }
+
+    fn matches(&self, probe: Key<'_>, stored: &Value) -> bool {
+        match (Text::from_key(probe.value), Text::from_key(stored)) {
+            (Some(a), Some(b)) => self.matches_text(a, b),
+            (None, None) => probe.session.equals(probe.value, stored),
+            _ => false,
+        }
     }
 }
 
 /// A borrowed lookup operand. The session resolves boxed value types while
-/// reference types retain identity. Only top-level strings ignore case.
+/// reference types retain identity. The target dictionary selects the comparer.
 #[derive(Clone, Copy)]
 pub struct Key<'a> {
     session: &'a super::Session,
@@ -53,7 +156,6 @@ pub struct Key<'a> {
 // separately supplied inline primitives are separate boxes. Reusing an
 // existing context retains its box through the context's own handle.
 fn same_payload(a: &Value, b: &Value) -> bool {
-    use std::rc::Rc;
     match (a, b) {
         (Value::Object(a), Value::Object(b)) => a == b,
         (Value::String(a), Value::String(b)) => Rc::ptr_eq(a, b),
@@ -63,7 +165,7 @@ fn same_payload(a: &Value, b: &Value) -> bool {
         (Value::Metadata(a), Value::Metadata(b)) => Rc::ptr_eq(a, b),
         // Types and named comparer singletons are represented by their CLR name.
         (Value::Type(a), Value::Type(b)) => a == b,
-        (Value::Comparer(a), Value::Comparer(b)) => a == b,
+        (Value::Comparer(a), Value::Comparer(b)) => a.same_instance(b),
         (Value::Null, Value::Null)
         | (Value::NullString, Value::NullString)
         | (Value::AutomationNull, Value::AutomationNull) => true,
@@ -156,12 +258,10 @@ impl Key<'_> {
         matches!(self.value, Value::Object(h) if matches!(self.session.inspect(*h), Ok(Object::Entry(_))))
     }
 
+    /// Compare as a PowerShell dictionary literal. When inspecting a
+    /// particular store, use [`Dictionary::matches_key`] instead.
     pub fn matches(self, stored: &Value) -> bool {
-        match (self.value, stored) {
-            (Value::String(name), v) | (v, Value::String(name)) => matches_name(v, name),
-            (Value::Utf16(a), Value::Utf16(b)) => folded_utf16(a).eq(folded_utf16(b)),
-            (a, b) => self.session.equals(a, b),
-        }
+        DictionaryComparer::OrdinalIgnoreCase.matches(self, stored)
     }
 }
 
@@ -176,7 +276,7 @@ struct Positions {
 #[derive(Debug, Default)]
 pub(super) struct Ordered {
     backing: Option<Handle>,
-    initial_capacity: usize,
+    initial_capacity: i32,
     capacity: usize,
     // CLR OrderedDictionary keeps a hashtable independent of its ArrayList.
     // A case-only key update replaces the visible DictionaryEntry but the
@@ -234,6 +334,22 @@ fn hash_prime(min: u32) -> u32 {
 }
 
 impl Dictionary {
+    /// OrderedDictionary stores the signed constructor argument until
+    /// a method first needs its backing ArrayList or Hashtable.
+    pub fn invalid_ordered_capacity(&self) -> Option<i32> {
+        let n = self.ordered.as_ref()?.initial_capacity;
+        (n < 0).then_some(n)
+    }
+
+    pub fn comparer(&self) -> &DictionaryComparer {
+        self.entries.comparer()
+    }
+
+    /// Compare a key against a visible entry, including detached ordered views.
+    pub fn matches_key(&self, probe: Key<'_>, stored: &Value) -> bool {
+        self.comparer().matches(probe, stored)
+    }
+
     pub fn version(&self) -> u64 {
         u64::from(self.version)
     }
@@ -307,12 +423,14 @@ impl Dictionary {
     }
 
     fn positions(&self, probe: Key<'_>) -> Positions {
-        let hash = probe.fingerprint();
+        let hash = probe.fingerprint(self.comparer());
         let lookup = self.lookup().position(probe, hash);
         let visible = if self.ordered.is_some() && lookup.is_some() && probe.is_entry() {
             // OrderedDictionary searches its list by the key's current value.
             // A mutable key may have moved to another hash bucket since insertion.
-            self.entries.iter().position(|(key, _)| probe.matches(key))
+            self.entries
+                .iter()
+                .position(|(key, _)| self.matches_key(probe, key))
         } else if self.detached().is_some() {
             self.entries.position(probe, hash)
         } else {
@@ -425,6 +543,43 @@ impl List {
 }
 
 impl Frame<'_> {
+    /// Create a store with immutable key comparison for both linear and
+    /// indexed lookups. Clones and read-only aliases preserve the comparer.
+    pub fn dictionary_with_comparer(
+        &mut self,
+        order: Order,
+        comparer: DictionaryComparer,
+    ) -> Handle {
+        self.allocate_dictionary(comparer, (order == Order::Ordered).then_some(0))
+    }
+
+    pub fn ordered_dictionary_with_capacity(
+        &mut self,
+        comparer: DictionaryComparer,
+        capacity: i32,
+    ) -> Handle {
+        self.allocate_dictionary(comparer, Some(capacity))
+    }
+
+    fn allocate_dictionary(
+        &mut self,
+        comparer: DictionaryComparer,
+        capacity: Option<i32>,
+    ) -> Handle {
+        self.allocate(Object::Dictionary(Dictionary {
+            entries: Box::new(Entries::new(comparer)),
+            version: 0,
+            hash_size: 3,
+            ordered: capacity.map(|initial_capacity| {
+                Box::new(Ordered {
+                    initial_capacity,
+                    capacity: initial_capacity.max(0) as usize,
+                    ..Ordered::default()
+                })
+            }),
+        }))
+    }
+
     pub fn read_only(&mut self, h: Handle) -> Result<Handle, Error> {
         let Object::Dictionary(d) = self.inspect(h)? else {
             return Err(Error::ExpectedDictionary);
@@ -433,7 +588,7 @@ impl Frame<'_> {
             return Err(Error::ExpectedDictionary);
         }
         let backing = self.map_owner(h)?;
-        let alias = self.dictionary(Order::Ordered);
+        let alias = self.dictionary_with_comparer(Order::Ordered, d.comparer().clone());
         self.mutable_map(alias)?.ordered.as_mut().unwrap().backing = Some(backing);
         Ok(alias)
     }
@@ -463,12 +618,14 @@ impl Frame<'_> {
         let Object::Dictionary(d) = self.inspect(h)? else {
             return Err(Error::ExpectedDictionary);
         };
-        Ok(d.ordered.as_ref().map_or(0, |s| s.initial_capacity))
+        usize::try_from(d.ordered.as_ref().map_or(0, |s| s.initial_capacity))
+            .map_err(|_| Error::InvalidArrayShape)
     }
     pub fn set_initial_capacity(&mut self, h: Handle, capacity: usize) -> Result<(), Error> {
         let d = self.mutable_map(h)?;
         if let Some(state) = d.ordered.as_mut() {
-            state.initial_capacity = capacity;
+            state.initial_capacity =
+                i32::try_from(capacity).map_err(|_| Error::InvalidArrayShape)?;
             state.capacity = capacity.max(d.entries.len());
         } else {
             let min = capacity.max(d.entries.len()) as f32 / LOAD_FACTOR;
@@ -499,7 +656,7 @@ impl Frame<'_> {
             // Hashtable.Clone reinserts keys using their current hash. A key
             // changed through an alias can become reachable again on the copy.
             let pairs = d.entries.to_vec();
-            let target = self.dictionary(order);
+            let target = self.dictionary_with_comparer(order, d.comparer().clone());
             self.set_initial_capacity(target, pairs.len())?;
             self.mutable_map(target)?.version = version;
             for (key, value) in pairs {
@@ -514,7 +671,7 @@ impl Frame<'_> {
             .map(|(i, pair)| (pair.clone(), d.entries.hash_at(i)))
             .collect::<Vec<_>>();
         let detached = d.ordered.as_ref().and_then(|state| state.lookup.clone());
-        let target = self.dictionary(order);
+        let target = self.dictionary_with_comparer(order, d.comparer().clone());
         self.set_initial_capacity(target, pairs.len())?;
         let copy = self.mutable_map(target)?;
         copy.version = version;
@@ -536,7 +693,11 @@ impl Frame<'_> {
     }
 
     pub(super) fn put(&mut self, h: Handle, key: Value, value: Value) -> Result<(), Error> {
-        let positions = self.map(h)?.positions(self.key(&key));
+        let map = self.map(h)?;
+        if map.invalid_ordered_capacity().is_some() {
+            return Err(Error::InvalidArrayShape);
+        }
+        let positions = map.positions(self.key(&key));
         self.mutable_map(h)?.put(key, value, positions)
     }
 
@@ -546,7 +707,10 @@ impl Frame<'_> {
         let positions = source.positions(probe);
         let visible = if source.ordered.is_some() && positions.lookup.is_none() && probe.is_entry()
         {
-            source.entries.iter().position(|(k, _)| probe.matches(k))
+            source
+                .entries
+                .iter()
+                .position(|(k, _)| source.matches_key(probe, k))
         } else {
             positions.visible
         };
@@ -576,8 +740,12 @@ impl Frame<'_> {
             return Err(Error::NullKey);
         }
         let probe = self.key(&key);
-        let hash = probe.fingerprint();
-        let duplicate = self.map(h)?.lookup().position(probe, hash).is_some();
+        let source = self.map(h)?;
+        if source.invalid_ordered_capacity().is_some() {
+            return Err(Error::InvalidArrayShape);
+        }
+        let hash = probe.fingerprint(source.comparer());
+        let duplicate = source.lookup().position(probe, hash).is_some();
         let map = self.mutable_map(h)?;
         if index > map.entries.len() {
             return Err(Error::IndexOutOfBounds);
@@ -598,7 +766,7 @@ impl Frame<'_> {
         let probe = self.key(key);
         let cached = map.entries.hash_at(index);
         let hash = if probe.is_entry() {
-            probe.fingerprint()
+            probe.fingerprint(map.comparer())
         } else {
             cached
         };
@@ -689,8 +857,12 @@ impl Frame<'_> {
         let Some(mut owners) = self.session.entry_owners.remove(&h) else {
             return Ok(());
         };
-        let hash = self.key(&pair.0).fingerprint();
         owners.retain(|&owner| {
+            // One box can occur in stores with different comparison rules.
+            let Ok(map) = self.map(owner) else {
+                return false;
+            };
+            let hash = self.key(&pair.0).fingerprint(map.comparer());
             let Ok(d) = self.mutable_map(owner) else {
                 return false;
             };
@@ -1044,13 +1216,17 @@ impl Frame<'_> {
             if self.mutable_map(owner)?.order() != Order::Ordered {
                 return Err(Error::ExpectedDictionary);
             }
+            let comparer = self.map(owner)?.comparer().clone();
             let mut incoming = Vec::with_capacity(new_len);
             let mut pairs = Vec::with_capacity(new_len);
             for item in items {
                 if let Value::Object(h) = item
                     && let Ok(Object::Entry(pair)) = self.inspect(h)
                 {
-                    pairs.push((pair.as_ref().clone(), self.key(&pair.0).fingerprint()));
+                    pairs.push((
+                        pair.as_ref().clone(),
+                        self.key(&pair.0).fingerprint(&comparer),
+                    ));
                     incoming.push(Some(h));
                     let owners = self.session.entry_owners.entry(h).or_default();
                     if !owners.contains(&owner) {
@@ -1061,7 +1237,7 @@ impl Frame<'_> {
                     // is not a dictionary entry. Real keys cannot be AutomationNull.
                     pairs.push((
                         (Value::AutomationNull, item),
-                        self.key(&Value::AutomationNull).fingerprint(),
+                        self.key(&Value::AutomationNull).fingerprint(&comparer),
                     ));
                     incoming.push(None);
                 }

@@ -58,6 +58,11 @@ def main(command):
         raise SystemExit("Run baseline regeneration on Linux x64 (e.g. in WSL)")
     with (ROOT / "mise.toml").open("rb") as stream:
         config = tomllib.load(stream)["vars"]
+    comparison = command[0] == "--comparison"
+    if comparison:
+        command = command[1:]
+        for suffix in ("", "_url", "_sha256"):
+            config["oracle_icu" + suffix] = config["comparison_icu" + suffix]
     icu = config["oracle_icu"]
     locale = config["oracle_culture"].replace("-", "_") + ".UTF-8"
     cache = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache")) / "pwsh-oracle"
@@ -70,6 +75,7 @@ def main(command):
             **{k.upper(): v for k, v in config.items() if k.startswith("oracle_")},
         }
         env.update(
+            ORACLE_PROFILE="comparison" if comparison else "baseline",
             LD_LIBRARY_PATH=f"{temp}/usr/lib/x86_64-linux-gnu",
             DOTNET_ICU_VERSION_OVERRIDE=icu.split("-")[0],
             TZDIR=f"{temp}/usr/share/zoneinfo",

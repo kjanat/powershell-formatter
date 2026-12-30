@@ -126,6 +126,7 @@ refresh-powershell:
 
 .PHONY: refresh-powershell-pinned
 refresh-powershell-pinned:
+	$(MAKE) refresh-icu
 	pwsh -NoProfile -File tests/powershell-oracle/generate-runtime.ps1
 	$(MAKE) ast-oracle
 	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1
@@ -189,3 +190,14 @@ release: check pack
 clean:
 	$(CARGO) clean
 	rm -rf -- "$(PACK_DESTINATION)" node_modules/ packages/formatter/dist/ packages/dprint-plugin/plugin.wasm
+
+.PHONY: refresh-icu check-icu
+refresh-icu:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/icu-probes.ps1 -Refresh
+	$(ORACLE_ENV) --comparison pwsh -NoProfile -File tests/powershell-oracle/icu-probes.ps1 -Comparison -Refresh
+
+check-icu:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/icu-probes.ps1
+	$(ORACLE_ENV) --comparison pwsh -NoProfile -File tests/powershell-oracle/icu-probes.ps1 -Comparison
+	$(ORACLE_ENV) $(CARGO) test --locked -p pwsh-engine --test icu
+	$(ORACLE_ENV) --comparison $(CARGO) test --locked -p pwsh-engine --test icu

@@ -185,12 +185,15 @@ fn parse_string(
     let text = original.trim();
     match to {
         TypeCode::Boolean => {
-            return match text.trim_matches('\0').trim().to_ascii_lowercase().as_str() {
-                "true" => Ok(Value::Boolean(true)),
-                "false" => Ok(Value::Boolean(false)),
-                _ => Err(error(format!(
+            let token = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+            return if token.eq_ignore_ascii_case("true") {
+                Ok(Value::Boolean(true))
+            } else if token.eq_ignore_ascii_case("false") {
+                Ok(Value::Boolean(false))
+            } else {
+                Err(error(format!(
                     "String '{original}' was not recognized as a valid Boolean."
-                ))),
+                )))
             };
         }
         TypeCode::Char => {
@@ -207,9 +210,34 @@ fn parse_string(
                     format!("String '{original}' was not recognized as a valid DateTime.")
                 })
             };
+            // Remove the weekday before examining numeric dates, so an initial
+            // 'T' cannot act as an ISO separator or a space as a zone delimiter.
+            let invariant = Culture::lookup("", 'N').ok_or_else(invalid_date)?;
+            let weekday = |word: &str| {
+                culture
+                    .parse_weekday(word)
+                    .or_else(|| invariant.parse_weekday(word))
+            };
+            let (text, day) = if let Some((word, rest)) = text.split_once(char::is_whitespace)
+                && let Some(day) = weekday(word)
+            {
+                (rest.trim_start(), Some(day))
+            } else if let Some((rest, word)) = text.rsplit_once(char::is_whitespace)
+                && let Some(day) = weekday(word)
+            {
+                (rest.trim_end(), Some(day))
+            } else {
+                (text, None)
+            };
             let iso = iso_separator(text).is_some();
             let (wall_time, offset) = split_zone(text, iso).ok_or_else(invalid_date)?;
-            let ticks = date_ticks(frame, wall_time, culture, iso).ok_or_else(invalid_date)?;
+            let (ticks, actual_day) =
+                date_ticks(frame, wall_time, culture, &invariant, iso).ok_or_else(invalid_date)?;
+            if day.is_some_and(|expected| expected != actual_day) {
+                return Err(error(format!(
+                    "String '{original}' was not recognized as a valid DateTime because the day of week was incorrect."
+                )));
+            }
             let local = match offset {
                 None => DateTime::new(ticks, DateTimeKind::Unspecified),
                 Some(seconds) if seconds.abs() > 14 * 3600 => {
@@ -379,9 +407,14 @@ fn iso_separator(text: &str) -> Option<(&str, &str)> {
 
 // Round the input to 100 ns ticks before applying the zone. ISO
 // date-times use Gregorian dates regardless of the supplied provider.
-fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Option<i64> {
-    let invariant = Culture::lookup("", 'N')?;
-    let culture = if iso { &invariant } else { culture };
+fn date_ticks(
+    frame: &Frame<'_>,
+    text: &str,
+    culture: &Culture,
+    invariant: &Culture,
+    iso: bool,
+) -> Option<(i64, usize)> {
+    let culture = if iso { invariant } else { culture };
     let text = text
         .strip_prefix(culture.era)
         .or_else(|| text.strip_suffix(culture.era))
@@ -396,13 +429,6 @@ fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Op
                 .any(|literal| literal.trim_end_matches('.') == token.trim_end_matches('.'))
     };
     let mut words = text.split_whitespace().filter(|w| !connector(w)).peekable();
-    let leading = *words.peek()?;
-    let weekday = culture
-        .parse_weekday(leading)
-        .or_else(|| invariant.parse_weekday(leading));
-    if weekday.is_some() {
-        words.next();
-    }
     let first = words.next()?;
     let second = words.next().unwrap_or("");
     let month_num = |token: &str| {
@@ -505,11 +531,8 @@ fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Op
         }
         culture.calendar.day_number(year, month, d.parse().ok()?)?
     };
-    if weekday
-        .into_iter()
-        .chain(trailing_day)
-        .any(|w| w != ((days + 1) % 7) as usize)
-    {
+    let weekday = ((days + 1) % 7) as usize;
+    if trailing_day.is_some_and(|w| w != weekday) {
         return None;
     }
     let mut seconds = days * 86400;
@@ -568,5 +591,5 @@ fn date_ticks(frame: &Frame<'_>, text: &str, culture: &Culture, iso: bool) -> Op
         seconds += i64::from(h) * 3600 + i64::from(m) * 60 + i64::from(s);
     }
     let ticks = seconds * 10_000_000 + fraction;
-    (ticks <= DateTime::MAX_TICKS).then_some(ticks)
+    (ticks <= DateTime::MAX_TICKS).then_some((ticks, weekday))
 }

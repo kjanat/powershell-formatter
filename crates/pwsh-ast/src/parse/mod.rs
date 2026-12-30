@@ -28,12 +28,6 @@ use pwsh_parser::DiagnosticCode;
 use pwsh_parser::Operator as Op;
 use pwsh_parser::ScanMode as Mode;
 
-fn ordinal_key(text: &str) -> String {
-    text.chars()
-        .map(crate::ordinal::ordinal_uppercase)
-        .collect()
-}
-
 // PowerShell accepts case-insensitive prefixes for keyword parameters.
 // Callers supply names in resolution order (e.g. PSSnapin before PSEdition).
 fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
@@ -131,7 +125,19 @@ pub struct ParseContext<'a> {
 /// Parse with explicit keyword metadata. The tree owns its source and values.
 #[must_use]
 pub fn parse_with_context(source: &str, context: ParseContext<'_>) -> ParseResult {
+    parse_with_casing(source, context, crate::ordinal::ordinal_uppercase)
+}
+
+/// Use the host's ordinal mapping for duplicate parameter, attribute and key
+/// diagnostics. Standalone parsing uses the checked-in table.
+#[must_use]
+pub fn parse_with_casing(
+    source: &str,
+    context: ParseContext<'_>,
+    uppercase: fn(char) -> char,
+) -> ParseResult {
     let mut p = Parser::new(source);
+    p.uppercase = uppercase;
     p.context = context;
     let root = p.script(None);
     let scan = p.input.finish();
@@ -148,6 +154,7 @@ pub fn parse_with_context(source: &str, context: ParseContext<'_>) -> ParseResul
 }
 
 struct Parser<'a> {
+    uppercase: fn(char) -> char,
     context: ParseContext<'a>,
     source: &'a str,
     input: Cursor<'a>,
@@ -161,6 +168,7 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
+            uppercase: crate::ordinal::ordinal_uppercase,
             context: ParseContext::default(),
             in_workflow: false,
             source,
@@ -174,6 +182,10 @@ impl<'a> Parser<'a> {
 }
 
 impl Parser<'_> {
+    fn ordinal_key(&self, text: &str) -> String {
+        text.chars().map(self.uppercase).collect()
+    }
+
     fn add(&mut self, span: Span, node: Node) -> NodeId {
         self.tree.add(span, node).expect("fresh syntax children")
     }

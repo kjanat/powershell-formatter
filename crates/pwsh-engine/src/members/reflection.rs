@@ -14,14 +14,18 @@ use std::rc::Rc;
 mod catalog;
 mod generics;
 use catalog::Type;
+pub(super) use generics::generic_display;
 #[cfg(test)]
 pub(super) mod coverage;
 mod invoke_member;
 mod search;
 mod shape;
+mod substitution;
 pub(super) use shape::assignable;
 pub(super) use shape::parameter_name;
 use shape::*;
+use substitution::Substitution;
+use substitution::declared_on;
 mod properties;
 use properties::attribute_values;
 pub(super) use properties::property;
@@ -143,12 +147,17 @@ fn member_value(owner: &str, m: &catalog::Member) -> Value {
     if m.kind == 128 {
         ty(m.result)
     } else {
-        metadata(m.class, m.text, Some(m.name), Some(owner), m.token)
+        metadata(
+            m.class,
+            &Substitution::new(owner).signature(m),
+            Some(m.name),
+            Some(owner),
+            m.token,
+        )
     }
 }
 fn number(v: &Value) -> Option<i32> {
     match v {
-        Value::Metadata(m) => Some(m.token),
         Value::Enum(n) => Some(n.bits()),
         _ => v.integer_as::<i32>(),
     }
@@ -239,7 +248,6 @@ impl Call<'_> {
                         | Value::UInt32(_)
                         | Value::Int64(_)
                         | Value::UInt64(_)
-                        | Value::Metadata(_)
                         | Value::Enum(..)
                 )
             )
@@ -491,7 +499,7 @@ pub(super) fn invoke(
             | Op::ReadGenericParameterAttributes
             | Op::ReadGenericParameterPosition,
             [],
-        ) if parameter(name).is_some() => property(
+        ) if parameter_name(name).is_some() => property(
             frame,
             receiver,
             Property::getter(method).ok_or_else(|| call.missing())?,

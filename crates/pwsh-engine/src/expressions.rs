@@ -306,8 +306,8 @@ pub(super) fn eval(
             Node::StringConstantExpression { value, .. } => Value::String(value.as_str().into()),
             Node::ArrayLiteral { .. } => array(frame, args.collect()),
             Node::TypeExpression { type_name } => {
-                if frame.has_managed_type(&type_name.full_name) {
-                    Value::Type(type_name.full_name.as_str().into())
+                if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                    Value::Type(declared.into())
                 } else {
                     members::types::literal(&type_name.full_name, span)?
                 }
@@ -421,12 +421,9 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if frame.has_managed_type(&type_name.full_name) {
+                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
                         frame
-                            .managed_member(
-                                Value::Type(type_name.full_name.as_str().into()),
-                                name(ast, *member)?,
-                            )
+                            .managed_member(Value::Type(declared.into()), name(ast, *member)?)
                             .map_err(|e| members::managed_error(span, e))?
                     } else {
                         members::types::static_field(
@@ -470,7 +467,7 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if frame.has_managed_type(&type_name.full_name) {
+                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
                         let types = generic_type_arguments
                             .iter()
                             .flatten()
@@ -478,7 +475,7 @@ pub(super) fn eval(
                             .collect::<Vec<_>>();
                         values.push(members::managed_call(
                             frame,
-                            &Value::Type(type_name.full_name.as_str().into()),
+                            &Value::Type(declared.into()),
                             key,
                             &types,
                             &args.collect::<Vec<_>>(),

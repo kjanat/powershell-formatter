@@ -556,3 +556,153 @@ fn vector_interfaces_and_closed_value_types_follow_clr_assignability() {
         ]
     );
 }
+
+#[test]
+fn generic_definition_identity_and_open_compound_types() {
+    assert_eq!(
+        events(
+            r#"
+        $d = [Collections.Generic.List[int]].GetGenericTypeDefinition()
+        $p = $d.GetGenericArguments()[0]
+        $d.MakeGenericType($p).FullName
+        $d.MakeGenericType($p).IsGenericTypeDefinition
+        $d.MakeGenericType($p).Equals($d)
+        $e = [Collections.Generic.IEnumerable[int]].GetGenericTypeDefinition()
+        $g = $e.MakeGenericType($p)
+        $g.IsGenericTypeDefinition
+        $g.ContainsGenericParameters
+        $g.ToString()
+        $g.FullName
+        $g.AssemblyQualifiedName
+        $g.GetGenericArguments()[0].Equals($p)
+        $g.MakeArrayType().ContainsGenericParameters
+        $p.MakeByRefType().ContainsGenericParameters
+        $p.MakePointerType().ContainsGenericParameters
+        $p.MakeArrayType().Name
+        $d.MakeArrayType().FullName
+        $d.MakeGenericType($g).ContainsGenericParameters
+        $d.MakeGenericType([uri]).MakeArrayType().ContainsGenericParameters
+    "#
+        ),
+        [
+            text("System.Collections.Generic.List`1"),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            text("System.Collections.Generic.IEnumerable`1[T]"),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            text("T[]"),
+            text("System.Collections.Generic.List`1[]"),
+            boolean(true),
+            boolean(false)
+        ]
+    );
+}
+
+#[test]
+fn runtime_generic_members_match_and_report_substituted_signatures() {
+    assert_eq!(
+        events(
+            r#"
+        $list=[Collections.Generic.List[uri]]
+        $m=$list.GetMethod('Add',[type[]]@([uri]))
+        $m.ToString()
+        $m.DeclaringType.Equals($list)
+        $m.ReflectedType.Equals($list)
+        $list.GetMethod('Add',[type[]]@([string]))
+        $list.GetDeclaredMethod('Add').ToString()
+        $list.GetMethod('ToArray').ReturnType.FullName
+        $list.GetMethod('GetEnumerator').ReturnType.ToString()
+        $list.GetMethod('FindAll').ReturnType.Equals($list)
+        $list.GetMethod('System.Collections.Generic.IEnumerable<T>.GetEnumerator',[Reflection.BindingFlags]'NonPublic, Instance').ToString()
+        $list.GetMethod('get_Item').ReturnType.Equals([uri])
+        $list.GetProperty('Item',[uri]).PropertyType.Equals([uri])
+        $list.GetMember('Add')[0].ToString()
+        $list.GetMethod('AddRange',[type[]]@([Collections.Generic.IEnumerable[uri]])).ToString()
+        $list.GetConstructor([type[]]@([Collections.Generic.IEnumerable[uri]])).ToString()
+        $list.GetMemberWithSameMetadataDefinitionAs([Collections.Generic.List[int]].GetMethod('Add')).ToString()
+        [Collections.Generic.List[int]].GetMethod('Add').ToString()
+        [Collections.Generic.List[Collections.Generic.List[uri]]].GetMethod('Add').ToString()
+    "#
+        ),
+        [
+            text("Void Add(System.Uri)"),
+            boolean(true),
+            boolean(true),
+            Ok(Value::Null),
+            text("Void Add(System.Uri)"),
+            text("System.Uri[]"),
+            text("System.Collections.Generic.List`1+Enumerator[System.Uri]"),
+            boolean(true),
+            text(
+                "System.Collections.Generic.IEnumerator`1[System.Uri] System.Collections.Generic.IEnumerable<T>.GetEnumerator()"
+            ),
+            boolean(true),
+            boolean(true),
+            text("Void Add(System.Uri)"),
+            text("Void AddRange(System.Collections.Generic.IEnumerable`1[System.Uri])"),
+            text("Void .ctor(System.Collections.Generic.IEnumerable`1[System.Uri])"),
+            text("Void Add(System.Uri)"),
+            text("Void Add(Int32)"),
+            text("Void Add(System.Collections.Generic.List`1[System.Uri])")
+        ]
+    );
+}
+
+#[test]
+fn reflection_rejects_metadata_as_enum_values_and_concatenates_null_strings() {
+    assert_eq!(
+        events(
+            r#"
+        [TypeCode].GetEnumName([int].GetMethod('GetHashCode'))
+        [TypeCode].GetEnumName(9)
+        [TypeCode].GetEnumName([TypeCode]::Int32)
+        [string].InvokeMember('Concat','InvokeMethod',$null,$null,@([NullString]::Value,'x'))
+    "#
+        ),
+        [
+            Err("ArgumentException"),
+            text("Int32"),
+            text("Int32"),
+            text("x")
+        ]
+    );
+}
+
+#[test]
+fn method_parameters_stay_open_after_substituting_the_receiver() {
+    for arg in ["uri", "int"] {
+        let script = r#"
+            $result=[Collections.Generic.List[ARG]].GetMethod('ConvertAll').ReturnType
+            $result.FullName
+            $result.ContainsGenericParameters
+            $result.ToString()
+            $p=$result.GetGenericArguments()[0]
+            $p.Name
+            $p.IsGenericMethodParameter
+            $p.IsGenericTypeParameter
+            $p.GenericParameterPosition
+            $p.DeclaringMethod.Name
+        "#
+        .replace("ARG", arg);
+        assert_eq!(
+            events(&script),
+            [
+                Ok(Value::Null),
+                boolean(true),
+                text("System.Collections.Generic.List`1[TOutput]"),
+                text("TOutput"),
+                boolean(true),
+                boolean(false),
+                number(0),
+                text("ConvertAll")
+            ]
+        );
+    }
+}

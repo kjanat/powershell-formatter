@@ -174,7 +174,7 @@ The Windows and Linux results both represent the original instant. The UTC
 result silently advances it by a day. The second conversion throws
 `FormatException` on all three hosts.
 
-**We check the range after applying the local offset.** The default UTC
+**We check the range after applying the local offset.** A UTC
 session rejects both examples with `FormatException`. A host can supply
 [time-zone rules](../crates/pwsh-runtime/README.md) to reproduce either
 valid result. The offset depends on the configured zone and its historical
@@ -248,8 +248,35 @@ $map.Count
 | 72.1 | 2         | `3/4/2026`                  |
 | 76.1 | 1         | `2026-03-04`                |
 
-We use the [pinned mappings](oracles.md#reproducing-runtime-data) for deterministic results across compiler and
-host upgrades. [The generator](../crates/pwsh-ast/generate-ordinal.ps1)
-checks the reference version and regenerates both the identifier table
-and invariant lowercase table. The [identifier regression](../crates/pwsh-engine/tests/ordinal.rs)
-exercises the two names together.
+The second assignment overwrites the first value on ICU 76.1. The
+parameterless `[hashtable]::new()` keeps both keys on both builds. The
+[ICU tests](../crates/pwsh-engine/tests/icu.rs) also check promotion from
+linear lookup to an index, reads through both spellings and deletion.
+
+Standalone parsing keeps the [pinned mappings](oracles.md#reproducing-runtime-data).
+The Linux execution engine passes its loaded ICU mapping into the parser so
+that duplicate-name checks agree with evaluation. The [identifier regression](../crates/pwsh-engine/tests/ordinal.rs)
+exercises variable, function and dictionary lookup together.
+
+## Linux locale modifiers at startup
+
+With `LANG=de_DE.UTF-8@collation=phonebook` and both `LC_ALL` and
+`LC_MESSAGES` unset, the Linux x64 shell aborted before executing the
+command. The bundled .NET 11.0.1 runtime reported recursive resource
+lookup for `Argument_CultureNotSupported` during culture initialization.
+This is an observed startup failure. Its upstream cause is unconfirmed.
+
+The Rust session keeps the base culture `de-DE` for an unrecognized
+key-value modifier. Simple POSIX variants such as `sr_RS@latin` retain
+their variant as `sr-RS-LATIN`. The [locale tests](../crates/pwsh-engine/tests/icu.rs)
+exercise both paths in separate processes.
+
+## Historical offsets across the date line
+
+With `TZ=Pacific/Kiritimati`, PowerShell on Linux converts January 2 at
+midnight UTC in year 1 to `0001-01-02T13:31:00.0000000+13:31`. In 1905
+it uses `-10:40`. The earlier zone record has an offset of −10:29:20.
+The difference from today's +14:00 includes both a day and seconds.
+When .NET projects a sub-minute difference to hours and minutes it drops
+the whole day too. Whole-minute differences retain the day. The Rust
+host follows this conversion for compatibility with local dates.

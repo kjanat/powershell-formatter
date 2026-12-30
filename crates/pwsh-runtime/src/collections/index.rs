@@ -1,11 +1,12 @@
 //! Borrowed dictionary probes. A bucket contains positions, never copies of
 //! keys or untraced handles. Equality always resolves hash collisions.
+use super::DictionaryComparer;
 use super::Key;
 use super::Object;
+use super::Text;
 use super::Value;
-use super::folded_utf16;
-use super::matches_name;
-use super::ordinal_uppercase;
+use super::chars;
+use super::units;
 use hashbrown::HashTable;
 use std::hash::BuildHasher;
 use std::hash::Hash;
@@ -27,8 +28,17 @@ fn units_hash(units: impl Iterator<Item = u32>) -> u64 {
     hash.finish()
 }
 
-fn name_hash(name: &str) -> u64 {
-    units_hash(name.chars().map(|c| u32::from(ordinal_uppercase(c))))
+impl DictionaryComparer {
+    fn text_hash(&self, key: Text<'_>) -> u64 {
+        if let Self::Culture(c) = self {
+            return STATE.hash_one(c.collator.sort_key(&key.utf16()));
+        }
+        let insensitive = matches!(self, Self::OrdinalIgnoreCase);
+        match key {
+            Text::Utf8(s) => units_hash(chars(s, insensitive)),
+            Text::Utf16(s) => units_hash(units(s, insensitive)),
+        }
+    }
 }
 
 impl<'a> Key<'a> {
@@ -54,45 +64,41 @@ impl<'a> Key<'a> {
 
     /// The table stores the fingerprint computed at insertion. A probe
     /// hashes the current field, even when it aliases a stored mutable box.
-    pub(super) fn fingerprint(self) -> u64 {
+    pub(super) fn fingerprint(self, comparer: &DictionaryComparer) -> u64 {
         if self.is_entry() {
             let Some(field) = self.entry_hash_field() else {
                 return STATE.hash_one("cyclic DictionaryEntry");
             };
-            // Only top-level dictionary keys use case-insensitive comparison.
-            let hash = match field {
-                Value::String(s) => units_hash(s.encode_utf16().map(u32::from)),
-                Value::Utf16(s) => units_hash(s.iter().copied().map(u32::from)),
-                _ => self.leaf_hash(field),
-            };
+            // Only top-level dictionary keys use the configured comparer.
+            let hash = self.leaf_hash(field, &DictionaryComparer::Default);
             return STATE.hash_one((std::mem::discriminant(self.value), hash));
         }
-        self.leaf_hash(self.value)
+        self.leaf_hash(self.value, comparer)
     }
 
-    fn leaf_hash(self, value: &Value) -> u64 {
+    fn leaf_hash(self, value: &Value, comparer: &DictionaryComparer) -> u64 {
         // Both the inline null-context representation and a boxed
         // context hash by state. Equality checks payload identity.
         if let Value::Object(h) = value
             && let Ok(Object::Context(ctx)) = self.session.inspect(*h)
         {
-            return fingerprint(&Value::StreamingContext(ctx.state));
+            return fingerprint(&Value::StreamingContext(ctx.state), comparer);
         }
         if let Value::Object(h) = value
             && let Ok(Object::Field(field)) = self.session.inspect(*h)
         {
             return STATE.hash_one((&field.name, &field.declared));
         }
-        fingerprint(value)
+        fingerprint(value, comparer)
     }
 }
 
-fn fingerprint(value: &Value) -> u64 {
+fn fingerprint(value: &Value, comparer: &DictionaryComparer) -> u64 {
     let mut hash = STATE.build_hasher();
     std::mem::discriminant(value).hash(&mut hash);
     match value {
-        Value::String(s) => return name_hash(s),
-        Value::Utf16(s) => return units_hash(folded_utf16(s)),
+        Value::String(s) => return comparer.text_hash(Text::Utf8(s)),
+        Value::Utf16(s) => return comparer.text_hash(Text::Utf16(s)),
         Value::Object(h) => h.hash(&mut hash),
         Value::Single(f) => {
             let bits = if f.is_nan() {
@@ -146,14 +152,20 @@ type Pair = (Value, Value);
 /// prevents replacing a key without maintaining the index.
 #[derive(Clone, Debug)]
 pub(crate) struct Entries {
+    comparer: DictionaryComparer,
     pairs: Vec<Pair>,
     hashes: Vec<u64>,
     positions: HashTable<usize>,
 }
 
-impl Default for Entries {
-    fn default() -> Self {
+impl Entries {
+    pub(super) fn comparer(&self) -> &DictionaryComparer {
+        &self.comparer
+    }
+
+    pub(super) fn new(comparer: DictionaryComparer) -> Self {
         Self {
+            comparer,
             pairs: Vec::new(),
             hashes: Vec::new(),
             positions: HashTable::new(),
@@ -184,9 +196,9 @@ impl Entries {
             return self
                 .pairs
                 .iter()
-                .position(|(stored, _)| key.matches(stored));
+                .position(|(stored, _)| self.comparer.matches(key, stored));
         }
-        self.find(hash, |stored| key.matches(stored))
+        self.find(hash, |stored| self.comparer.matches(key, stored))
     }
 
     pub(crate) fn get_name(&self, name: &str) -> Option<&Value> {
@@ -194,18 +206,23 @@ impl Entries {
             return self
                 .pairs
                 .iter()
-                .find(|(key, _)| matches_name(key, name))
+                .find(|(key, _)| self.comparer.matches_name(key, name))
                 .map(|(_, value)| value);
         }
-        self.find(name_hash(name), |stored| matches_name(stored, name))
-            .map(|i| &self.pairs[i].1)
+        self.find(self.comparer.text_hash(Text::Utf8(name)), |stored| {
+            self.comparer.matches_name(stored, name)
+        })
+        .map(|i| &self.pairs[i].1)
     }
 
     pub(crate) fn get_pair(&self, key: Key<'_>) -> Option<&Pair> {
         if self.positions.is_empty() {
-            return self.pairs.iter().find(|(stored, _)| key.matches(stored));
+            return self
+                .pairs
+                .iter()
+                .find(|(stored, _)| self.comparer.matches(key, stored));
         }
-        self.position(key, key.fingerprint())
+        self.position(key, key.fingerprint(&self.comparer))
             .map(|i| &self.pairs[i])
     }
 
@@ -213,14 +230,17 @@ impl Entries {
         self.hashes
             .get(index)
             .copied()
-            .unwrap_or_else(|| fingerprint(&self.pairs[index].0))
+            .unwrap_or_else(|| fingerprint(&self.pairs[index].0, &self.comparer))
     }
 
     // Small scalar maps keep only the dense vector. Promote before the
     // first object key, since its identity class requires session access.
     fn promote(&mut self) {
-        self.hashes
-            .extend(self.pairs.iter().map(|(key, _)| fingerprint(key)));
+        self.hashes.extend(
+            self.pairs
+                .iter()
+                .map(|(key, _)| fingerprint(key, &self.comparer)),
+        );
         self.positions
             .reserve(self.len() + 1, |&pos| self.hashes[pos]);
         for i in 0..self.len() {

@@ -256,6 +256,8 @@ jobs:
         run: make runtime-oracles
       - name: Check runtime provenance and drift detection
         run: make check-runtime-oracles
+      - name: Compare Rust and PowerShell on both ICU builds
+        run: make check-icu
       - name: Regenerate oracle fixtures
         run: python3 tests/powershell-oracle/environment.py make oracles
       - name: Differentials against fixtures

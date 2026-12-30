@@ -1,5 +1,5 @@
 # Check the loaded libraries in every process, including standalone generators.
-param([switch] $Provenance, [switch] $HostOnly)
+param([switch] $Provenance, [switch] $HostOnly, [switch] $Comparison)
 $ErrorActionPreference = 'Stop'
 $pin = [IO.File]::ReadAllText("$PSScriptRoot/fixtures/VERSION").Trim()
 $actual = $PSVersionTable.PSVersion.ToString()
@@ -10,6 +10,8 @@ if ($HostOnly) { return $pin }
 if ($env:ORACLE_DOTNET -cne 'bundled' -or !$IsLinux -or !$env:ORACLE_ICU) {
 	throw 'Use make runtime-oracles to load the generation environment from mise.toml.'
 }
+$profileName = if ($Comparison) { 'comparison' } else { 'baseline' }
+if ($env:ORACLE_PROFILE -cne $profileName) { throw "Expected the $profileName generation profile" }
 $config = Get-Content -LiteralPath "$PSHOME/pwsh.runtimeconfig.json" -Raw | ConvertFrom-Json
 $framework = $config.runtimeOptions.includedFrameworks | Where-Object name -ceq 'Microsoft.NETCore.App'
 $dotnet = [Environment]::Version.ToString()

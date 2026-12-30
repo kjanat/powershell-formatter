@@ -401,6 +401,35 @@ pub(crate) fn invoke_expression(
     let args = arguments.as_ref();
     let runtime = |e| runtime_error(e, &exception);
     let op = method.operation;
+    // OrderedDictionary allocates the list and hash table independently.
+    // Count, failed lookups and Clear can all run without allocating either.
+    if let Value::Object(h) = &receiver
+        && let Ok(Object::Dictionary(d)) = frame.inspect(*h)
+        && let Some(n) = d.invalid_ordered_capacity()
+    {
+        let positional = overload.params.first() == Some(&Param::Int);
+        if matches!(
+            op,
+            Op::GetEnumerator | Op::GetObjectData | Op::ReadKeys | Op::ReadValues
+        ) || positional && matches!(op, Op::Item | Op::ReadItem)
+        {
+            return Err(exception(
+                "ArgumentOutOfRangeException",
+                "'capacity' must be non-negative. (Parameter 'capacity')".into(),
+            ));
+        }
+        if op == Op::CopyTo
+            || !frame.is_read_only(*h)
+                && (op == Op::Add
+                    || op == Op::WriteItem && !positional
+                    || op == Op::Insert && args[0].integer_as::<i32>() == Some(0))
+        {
+            return Err(exception(
+                "ArgumentOutOfRangeException",
+                data::capacity_error(n),
+            ));
+        }
+    }
     let call = binding::Call {
         method,
         overload,

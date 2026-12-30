@@ -481,3 +481,173 @@ fn primitive_constraints_use_the_pinned_closed_interfaces() {
         ));
     }
 }
+
+#[test]
+fn declared_names_and_property_setters_use_managed_binding() {
+    let mut s = session();
+    assert_eq!(
+        script(
+            &mut s,
+            r#"
+        [example.counter].FullName
+        [EXAMPLE.COUNTER].Name
+        $c=[example.counter]::new(2)
+        $c.Step='1kb'
+        $c.Step
+        $c.set_Step('2kb')
+        $c.Step
+    "#
+        ),
+        [
+            Value::String("Example.Counter".into()),
+            Value::String("Counter".into()),
+            Value::Int32(1024),
+            Value::Int32(2048)
+        ]
+    );
+}
+
+#[test]
+fn managed_identifiers_and_object_methods_keep_canonical_metadata() {
+    let mut s = session();
+    assert_eq!(
+        script(
+            &mut s,
+            r#"
+            $c = [example.counter]::new(1)
+            $c.méthod()
+            $m = $c.méthod
+            $m.Invoke()
+            $m.Name
+            $m.OverloadDefinitions
+            $get = $c.gettype
+            $get.Name
+            $get.OverloadDefinitions
+            $get.Invoke().FullName
+            $str = $c.ToString
+            $str.Invoke()
+            $str.OverloadDefinitions
+            $equals = $c.Equals
+            $equals.Invoke($c)
+            $equals.Invoke([Example.Counter]::new(1))
+            $equals.OverloadDefinitions
+        "#
+        ),
+        [
+            Value::Int32(23),
+            Value::Int32(23),
+            Value::String("MÉTHOD".into()),
+            Value::String("int MÉTHOD()".into()),
+            Value::String("int ITransform.MÉTHOD()".into()),
+            Value::String("GetType".into()),
+            Value::String("type GetType()".into()),
+            Value::String("Example.Counter".into()),
+            Value::String("Example.Counter".into()),
+            Value::String("string ToString()".into()),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::String("bool Equals(System.Object obj)".into()),
+        ]
+    );
+}
+
+#[test]
+fn closed_generic_type_names_support_round_trips() {
+    let mut s = session();
+    let mut f = s.frame();
+    let boxed = Value::Type("Example.Box[int]".into());
+    let instance = f
+        .invoke_managed(&boxed, "new", &[], &[Value::Int32(1)])
+        .unwrap()
+        .unwrap();
+    let name = "Example.Box`1[System.Int32]";
+    let Value::Object(h) = instance else { panic!() };
+    let pwsh_runtime::Object::Managed(obj) = f.inspect(h).unwrap() else {
+        panic!()
+    };
+    assert_eq!(obj.type_name(), name);
+    assert_eq!(
+        f.invoke_managed(&instance, "GetType", &[], &[]),
+        Ok(Some(Value::Type(name.into())))
+    );
+    assert_eq!(
+        f.invoke_managed(&instance, "ToString", &[], &[]),
+        Ok(Some(Value::String(name.into())))
+    );
+    assert_eq!(f.managed_type_name(name).as_deref(), Some(name));
+    assert_eq!(
+        f.managed_full_name(name),
+        Some(format!(
+            "Example.Box`1[[System.Int32, {}]]",
+            pwsh_runtime::conversion::CORE_ASSEMBLY
+        ))
+    );
+    assert_eq!(
+        f.managed_type_name("example.box[example.box[string[]]]")
+            .as_deref(),
+        Some("Example.Box`1[Example.Box`1[System.String[]]]")
+    );
+}
+
+#[test]
+fn array_exports_preserve_runtime_types_and_rollback_incomplete_cycles() {
+    let mut s = session();
+    let target = Value::Type("Example.Demo".into());
+    {
+        let mut f = s.frame();
+        let Some(Value::Object(h)) = f.invoke_managed(&target, "Covariant", &[], &[]).unwrap()
+        else {
+            panic!()
+        };
+        let pwsh_runtime::Object::Array(a) = f.inspect(h).unwrap() else {
+            panic!()
+        };
+        assert_eq!(a.element_type(), "String");
+        assert_eq!(a[0], Value::String("a".into()));
+        assert_eq!(
+            f.replace(h, 0, Value::Int32(3)),
+            Err(pwsh_runtime::Error::InvalidElementType)
+        );
+    }
+    assert!(matches!(
+        call(&mut s, "BadExport", &[]),
+        Err(ManagedError::Unsupported(_))
+    ));
+    assert_eq!(s.live_objects(), 0);
+    assert_eq!(
+        call(&mut s, "ListIntact", &[]),
+        Ok(Some(Value::Boolean(true)))
+    );
+    let mut f = s.frame();
+    let Some(Value::Object(h)) = f.invoke_managed(&target, "Recover", &[], &[]).unwrap() else {
+        panic!()
+    };
+    let pwsh_runtime::Object::Array(a) = f.inspect(h).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        &a[..],
+        &[
+            Value::Int32(7),
+            Value::String("ok".into()),
+            Value::Object(h)
+        ]
+    );
+}
+
+#[test]
+fn live_enumerators_keep_collections_and_arrays_across_safepoints() {
+    let mut s = session();
+    assert_eq!(call(&mut s, "SaveEnumerators", &[]), Ok(None));
+    for (list, array) in [(42, 17), (43, 18), (-1, -1)] {
+        s.collect();
+        assert_eq!(call(&mut s, "NextList", &[]), Ok(Some(Value::Int32(list))));
+        s.collect();
+        assert_eq!(
+            call(&mut s, "NextArray", &[]),
+            Ok(Some(Value::Int32(array)))
+        );
+    }
+    assert_eq!(call(&mut s, "ClearEnumerators", &[]), Ok(None));
+    assert_eq!(s.managed_allocations(), 0);
+}

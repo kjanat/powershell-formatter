@@ -7850,9 +7850,9 @@ B	0	#2469
 B	1	#2470
 P	T	704643963	0	None	#-
 M	8	100704533	#2489	#2580	20	#2490	#53		0	#42		0	0	2534
-M	8	100704534	get_Items	#2580	36	System.Collections.Generic.IList`1[T] get_Items()			0	#42		0	0	2180
+M	8	100704534	get_Items	#2580	36	System.Collections.Generic.IList`1[T] get_Items()	System.Collections.Generic.IList`1[T]		0	#42		0	0	2180
 S	T get_Item(Int32)
-M	8	100704535	#2479	#2580	20	#2621		#53	0	#42	index	1	0	2534
+M	8	100704535	#2479	#2580	20	#2621	T	#53	0	#42	index	1	0	2534
 S	Void set_Item(Int32, T)
 S	System.Int32|T
 M	8	100704536	#2481	#2580	20	#2622	#43	#2623	0	#42	#467	2	0	2534
@@ -7865,7 +7865,7 @@ M	8	100704539	CopyTo	#2580	20	#2625	#43	#2626	0	#42	#495	2	0	486
 S	Boolean Contains(T)
 M	8	100704540	#708	#2580	20	#2627	#48	T	0	#42	item	1	0	486
 S	System.Collections.Generic.IEnumerator`1[T] GetEnumerator()
-M	8	100704541	#520	#2580	20	#2628			0	#42		0	0	486
+M	8	100704541	#520	#2580	20	#2628	System.Collections.Generic.IEnumerator`1[T]		0	#42		0	0	486
 S	Int32 IndexOf(T)
 M	8	100704542	#506	#2580	20	#2629	#53	T	0	#42	item	1	0	486
 S	Void Insert(Int32, T)
@@ -7895,16 +7895,16 @@ M	8	100704564	#2610	#2580	168	#2611	#48	#25	0	#42	value	1	0	145
 M	1	100704531	.ctor	#2580	20	#54			0	#55		0	0	6278
 M	1	100704532	.ctor	#2580	20	Void .ctor(System.Collections.Generic.IList`1[T])		System.Collections.Generic.IList`1[T]	0	#55	list	1	0	6278
 M	16	385881506	Count	#2580	20	#2502	#53		0	#343		0	0	0
-M	16	385881507	Items	#2580	36	System.Collections.Generic.IList`1[T] Items			0	#343		0	0	0
+M	16	385881507	Items	#2580	36	System.Collections.Generic.IList`1[T] Items	System.Collections.Generic.IList`1[T]		0	#343		0	0	0
 S	T Item [Int32]
-M	16	385881508	Item	#2580	84	#2632		#53	0	#343	index	1	0	0
+M	16	385881508	Item	#2580	84	#2632	T	#53	0	#343	index	1	0	0
 M	16	385881509	#2613	#2580	164	#2614	#48		0	#343		0	0	0
 M	16	385881510	#2527	#2580	164	#2528	#48		0	#343		0	0	0
 M	16	385881511	#2529	#2580	164	#2530	#25		0	#343		0	0	0
 M	16	385881512	#534	#2580	164	#535	#25	#53	0	#343	index	1	0	0
 M	16	385881513	#2615	#2580	164	#2616	#48		0	#343		0	0	0
 M	16	385881514	#2617	#2580	164	#2618	#48		0	#343		0	0	0
-M	4	67117609	items	#2580	164	System.Collections.Generic.IList`1[T] items			0	#391		0	0	33
+M	4	67117609	items	#2580	164	System.Collections.Generic.IList`1[T] items	System.Collections.Generic.IList`1[T]		0	#391		0	0	33
 R	4433,4434,4435,4436,4437,4438,4439,4440,4441,4442,4443,4444,4445,4446,4447,4448,4449,4450,4451,4452,4453,4454,4455,4456,4457,4458,4459,4460,4461,4462,4463,4464,0,1,2,3,4,5,6,7,4465,4466,4467,4468,4469,4470,4471,4472,4473,4474,4475,4476
 S	System.Management.Automation.PSMemberTypes
 S	System.Management.Automation, Version=7.7.0.500, Culture=neutral, PublicKeyToken=31bf3856ad364e35
@@ -10779,7 +10779,7 @@ M	8	100705378	#2602	#3201	36	#2603	#48		0	#42		0	0	2529
 M	8	100705379	#2606	#3201	36	#2607	#48		0	#42		0	0	2529
 M	8	100705380	#2515	#3201	36	#2516	#48		0	#42		0	0	2529
 M	8	100705381	#2518	#3201	36	#2519	#25		0	#42		0	0	2529
-M	8	#3212	#2479	#3201	20	#2621		#53	0	#42	index	1	0	2534
+M	8	#3212	#2479	#3201	20	#2621	T	#53	0	#42	index	1	0	2534
 M	8	100705383	#2481	#3201	20	#2622	#43	#2623	0	#42	#467	2	0	2534
 M	8	100705384	#2610	#3201	168	#2611	#48	#25	0	#42	value	1	0	145
 M	8	100705385	#462	#3201	36	#463	#25	#53	0	#42	index	1	0	2529
@@ -10788,14 +10788,14 @@ M	8	100705387	Add	#3201	20	#2624	#43	T	0	#42	item	1	0	486
 M	8	100705388	#3218	#3201	164	Void AddWithResize(T)	#43	T	0	#42	item	1	0	129
 M	8	100705389	#468	#3201	36	#469	#53	#25	0	#42	item	1	0	481
 M	8	100705390	AddRange	#3201	20	Void AddRange(System.Collections.Generic.IEnumerable`1[T])	#43	#670	0	#42	#3219	1	0	134
-M	8	100705391	#423	#3201	20	System.Collections.ObjectModel.ReadOnlyCollection`1[T] AsReadOnly()			0	#42		0	0	134
+M	8	100705391	#423	#3201	20	System.Collections.ObjectModel.ReadOnlyCollection`1[T] AsReadOnly()	System.Collections.ObjectModel.ReadOnlyCollection`1[T]		0	#42		0	0	134
 M	8	100705392	#304	#3201	20	Int32 BinarySearch(Int32, Int32, T, System.Collections.Generic.IComparer`1[T])	#53	System.Int32|System.Int32|T|System.Collections.Generic.IComparer`1[T]	0	#42	#3220	4	0	134
 M	8	100705393	#304	#3201	20	Int32 BinarySearch(T)	#53	T	0	#42	item	1	0	134
 M	8	100705394	#304	#3201	20	Int32 BinarySearch(T, System.Collections.Generic.IComparer`1[T])	#53	T|System.Collections.Generic.IComparer`1[T]	0	#42	#3221	2	0	134
 M	8	100705395	Clear	#3201	20	#2476	#43		0	#42		0	0	486
 M	8	100705396	#708	#3201	20	#2627	#48	T	0	#42	item	1	0	486
 M	8	100705397	#470	#3201	36	#471	#48	#25	0	#42	item	1	0	481
-M	8	100705398	#492	#3201	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[T,TOutput])		System.Converter`2[T,TOutput]	1	#42	converter	1	0	134
+M	8	100705398	#492	#3201	20	System.Collections.Generic.List`1[TOutput] ConvertAll[TOutput](System.Converter`2[T,TOutput])	System.Collections.Generic.List`1[TOutput]	System.Converter`2[T,TOutput]	1	#42	converter	1	0	134
 M	8	100705399	CopyTo	#3201	20	Void CopyTo(T[])	#43	T[]	0	#42	array	1	0	134
 M	8	100705400	#2604	#3201	36	#2605	#43	#494	0	#42	#2478	2	0	481
 M	8	100705401	CopyTo	#3201	20	Void CopyTo(Int32, T[], Int32, Int32)	#43	System.Int32|T[]|System.Int32|System.Int32	0	#42	#2542	4	0	134
@@ -10806,20 +10806,20 @@ M	8	100705405	#3227	#3201	36	#3228	#43	#442	0	#42	#3229	1	0	131
 M	8	100705406	#3230	#3201	164	#3231	#53	#53	0	#42	#2495	1	0	129
 S	System.Predicate`1[T]
 M	8	100705407	Exists	#3201	20	Boolean Exists(System.Predicate`1[T])	#48	#3253	0	#42	match	1	0	134
-M	8	100705408	Find	#3201	20	T Find(System.Predicate`1[T])		#3253	0	#42	match	1	0	134
+M	8	100705408	Find	#3201	20	T Find(System.Predicate`1[T])	T	#3253	0	#42	match	1	0	134
 M	8	100705409	FindAll	#3201	20	System.Collections.Generic.List`1[T] FindAll(System.Predicate`1[T])	#3201	#3253	0	#42	match	1	0	134
 M	8	100705410	#500	#3201	20	Int32 FindIndex(System.Predicate`1[T])	#53	#3253	0	#42	match	1	0	134
 S	System.Int32|System.Predicate`1[T]
 M	8	100705411	#500	#3201	20	Int32 FindIndex(Int32, System.Predicate`1[T])	#53	#3254	0	#42	#3234	2	0	134
 S	System.Int32|System.Int32|System.Predicate`1[T]
 M	8	100705412	#500	#3201	20	Int32 FindIndex(Int32, Int32, System.Predicate`1[T])	#53	#3255	0	#42	#3236	3	0	134
-M	8	100705413	FindLast	#3201	20	T FindLast(System.Predicate`1[T])		#3253	0	#42	match	1	0	134
+M	8	100705413	FindLast	#3201	20	T FindLast(System.Predicate`1[T])	T	#3253	0	#42	match	1	0	134
 M	8	100705414	#505	#3201	20	Int32 FindLastIndex(System.Predicate`1[T])	#53	#3253	0	#42	match	1	0	134
 M	8	100705415	#505	#3201	20	Int32 FindLastIndex(Int32, System.Predicate`1[T])	#53	#3254	0	#42	#3234	2	0	134
 M	8	100705416	#505	#3201	20	Int32 FindLastIndex(Int32, Int32, System.Predicate`1[T])	#53	#3255	0	#42	#3236	3	0	134
 M	8	100705417	ForEach	#3201	20	Void ForEach(System.Action`1[T])	#43	System.Action`1[T]	0	#42	action	1	0	134
-M	8	100705418	#520	#3201	20	#3237			0	#42		0	0	134
-M	8	#3207	#3238	#3201	36	System.Collections.Generic.IEnumerator`1[T] System.Collections.Generic.IEnumerable<T>.GetEnumerator()			0	#42		0	0	481
+M	8	100705418	#520	#3201	20	#3237	System.Collections.Generic.List`1+Enumerator[T]		0	#42		0	0	134
+M	8	#3207	#3238	#3201	36	System.Collections.Generic.IEnumerator`1[T] System.Collections.Generic.IEnumerable<T>.GetEnumerator()	System.Collections.Generic.IEnumerator`1[T]		0	#42		0	0	481
 M	8	#3208	#615	#3201	36	#616	#522		0	#42		0	0	481
 M	8	100705421	GetRange	#3201	20	System.Collections.Generic.List`1[T] GetRange(Int32, Int32)	#3201	#442	0	#42	#2544	2	0	134
 M	8	100705422	Slice	#3201	20	System.Collections.Generic.List`1[T] Slice(Int32, Int32)	#3201	#442	0	#42	#3240	2	0	134
@@ -10845,7 +10845,7 @@ M	8	100705440	Sort	#3201	20	#2553	#43		0	#42		0	0	134
 M	8	100705441	Sort	#3201	20	Void Sort(System.Collections.Generic.IComparer`1[T])	#43	System.Collections.Generic.IComparer`1[T]	0	#42	#487	1	0	134
 M	8	100705442	Sort	#3201	20	Void Sort(Int32, Int32, System.Collections.Generic.IComparer`1[T])	#43	System.Int32|System.Int32|System.Collections.Generic.IComparer`1[T]	0	#42	#2554	3	0	134
 M	8	100705443	Sort	#3201	20	Void Sort(System.Comparison`1[T])	#43	System.Comparison`1[T]	0	#42	#3247	1	0	134
-M	8	100705444	ToArray	#3201	20	T[] ToArray()			0	#42		0	0	134
+M	8	100705444	ToArray	#3201	20	T[] ToArray()	T[]		0	#42		0	0	134
 M	8	100705445	#3248	#3201	20	#3249	#43		0	#42		0	0	134
 M	8	100705446	#519	#3201	20	Boolean TrueForAll(System.Predicate`1[T])	#48	#3253	0	#42	match	1	0	134
 M	1	100705371	.ctor	#3201	20	#54			0	#55		0	0	6278
@@ -10859,12 +10859,12 @@ M	16	385881681	#2613	#3201	164	#2614	#48		0	#343		0	0	0
 M	16	385881682	#2615	#3201	164	#2616	#48		0	#343		0	0	0
 M	16	385881683	#2527	#3201	164	#2528	#48		0	#343		0	0	0
 M	16	385881684	#2529	#3201	164	#2530	#25		0	#343		0	0	0
-M	16	385881685	Item	#3201	84	#2632		#53	0	#343	index	1	0	0
+M	16	385881685	Item	#3201	84	#2632	T	#53	0	#343	index	1	0	0
 M	16	385881686	#534	#3201	164	#535	#25	#53	0	#343	index	1	0	0
-M	4	67117759	_items	#3201	36	T[] _items			0	#391		0	0	3
+M	4	67117759	_items	#3201	36	T[] _items	T[]		0	#391		0	0	3
 M	4	67117760	_size	#3201	36	#2556	#53		0	#391		0	0	3
 M	4	67117761	#2503	#3201	36	#2504	#53		0	#391		0	0	3
-M	4	67117762	#3251	#3201	168	T[] s_emptyArray			0	#391		0	0	49
+M	4	67117762	#3251	#3201	168	T[] s_emptyArray	T[]		0	#391		0	0	49
 R	6354,6355,6356,6357,6358,6359,6360,6361,6362,6363,6364,6365,6366,6367,6368,6369,6370,6371,6372,6373,6374,6375,6376,6377,6378,6379,6380,6381,6382,6383,6384,6385,6386,6387,6388,6389,6390,6391,6392,6393,6394,6395,6396,6397,6398,6399,6400,6401,6402,6403,6404,6405,6406,6407,6408,6409,6410,6411,6412,6413,6414,6415,6416,6417,6418,6419,6420,6421,6422,6423,6424,6425,6426,0,1,2,3,4,5,6,7,6427,6428,6429,6430,6431,6432,6433,6434,6435,6436,6437,6438,6439,6440,6441,6442,6443,6353
 T	#3121	#25	#26	#27	#3200	33557162	#28	#29	#2578		#2579	#3201	#46	Auto	Ansi	0	0
 A	#31	#32
@@ -11018,19 +11018,19 @@ B	1	#3265
 S	NotNullableValueTypeConstraint, DefaultConstructorConstraint
 P	T	704643406	24	#3270	#395
 M	8	100670567	get_HasValue	#3263	20	#3266	#48		0	#42		0	0	2182
-M	8	100670568	#2383	#3263	20	T get_Value()			0	#42		0	0	2182
-M	8	100670569	#3267	#3263	20	T GetValueOrDefault()			0	#42		0	0	134
-M	8	100670570	#3267	#3263	20	T GetValueOrDefault(T)		T	0	#42	defaultValue	1	0	134
+M	8	100670568	#2383	#3263	20	T get_Value()	T		0	#42		0	0	2182
+M	8	100670569	#3267	#3263	20	T GetValueOrDefault()	T		0	#42		0	0	134
+M	8	100670570	#3267	#3263	20	T GetValueOrDefault(T)	T	T	0	#42	defaultValue	1	0	134
 M	8	100670571	Equals	#3263	20	#47	#48	#25	0	#42	other	1	0	198
 M	8	100670572	#51	#3263	20	#52	#53		0	#42		0	0	198
 M	8	100670573	#44	#3263	20	#45	#46		0	#42		0	0	198
 M	8	100670574	#604	#3263	24	System.Nullable`1[T] op_Implicit(T)	#3263	T	0	#42	value	1	0	2198
-M	8	100670575	#2080	#3263	24	T op_Explicit(System.Nullable`1[T])		#3263	0	#42	value	1	0	2198
+M	8	100670575	#2080	#3263	24	T op_Explicit(System.Nullable`1[T])	T	#3263	0	#42	value	1	0	2198
 M	1	100670566	.ctor	#3263	20	Void .ctor(T)		T	0	#55	value	1	0	6278
 M	16	385876656	HasValue	#3263	20	#3268	#48		0	#343		0	0	0
-M	16	385876657	Value	#3263	20	T Value			0	#343		0	0	0
+M	16	385876657	Value	#3263	20	T Value	T		0	#343		0	0	0
 M	4	67110098	hasValue	#3263	164	#3269	#48		0	#391		0	0	33
-M	4	67110099	value	#3263	36	T value			0	#391		0	0	3
+M	4	67110099	value	#3263	36	T value	T		0	#391		0	0	3
 R	6548,6549,6550,6551,6552,6553,6554,6555,6556,330,331,0,1,2,5,6,6557,6558,6559,6560,6561
 S	System.Reflection.TypeInfo
 S	1048832
@@ -11929,16 +11929,16 @@ P	T	704644090	0	None	#-
 M	8	100705449	Dispose	#3252	20	#3198	#43		0	#42		0	0	486
 M	8	100705450	#2664	#3252	20	#2665	#48		0	#42		0	0	486
 S	T get_Current()
-M	8	100705451	#2668	#3252	20	#3378			0	#42		0	0	2534
+M	8	100705451	#2668	#3252	20	#3378	T		0	#42		0	0	2534
 M	8	100705452	#2666	#3252	36	#2667	#25		0	#42		0	0	2529
 M	8	100705453	#3367	#3252	36	#3368	#43		0	#42		0	0	481
 M	1	100705448	.ctor	#3252	36	Void .ctor(System.Collections.Generic.List`1[T])		System.Collections.Generic.List`1[T]	0	#55	list	1	0	6275
-M	16	385881687	#2672	#3252	20	T Current			0	#343		0	0	0
+M	16	385881687	#2672	#3252	20	T Current	T		0	#343		0	0	0
 M	16	385881688	#2670	#3252	164	#2671	#25		0	#343		0	0	0
-M	4	67117763	_list	#3252	164	System.Collections.Generic.List`1[T] _list			0	#391		0	0	33
+M	4	67117763	_list	#3252	164	System.Collections.Generic.List`1[T] _list	System.Collections.Generic.List`1[T]		0	#391		0	0	33
 M	4	67117764	#2503	#3252	164	#2504	#53		0	#391		0	0	33
 M	4	67117765	_index	#3252	164	#3363	#53		0	#391		0	0	1
-M	4	67117766	#2673	#3252	164	T _current			0	#391		0	0	1
+M	4	67117766	#2673	#3252	164	T _current	T		0	#391		0	0	1
 R	7191,7192,7193,7194,7195,327,328,329,330,331,0,1,2,5,6,7196,7197,7198,7199,7200,7201,7202
 S	System.Management.Automation.PSParameterizedProperty
 S	System.Management.Automation.PSMethodInfo
@@ -12467,7 +12467,7 @@ B	0	#-
 B	1	#-
 S	Covariant, AllowByRefLike
 P	T	704644077	33	#3448	#-
-M	8	#550	#520	#3446	20	#2628			0	#42		0	0	1478
+M	8	#550	#520	#3446	20	#2628	System.Collections.Generic.IEnumerator`1[T]		0	#42		0	0	1478
 R	7587
 S	338a8432-786c-3d79-b779-a4f8dcf27835
 S	33554720
@@ -12517,7 +12517,7 @@ T	#3458		#26	#27	#3456	#3457	#3189	#3190	#3447		System.IParsable`1[TSelf]	#3458	
 B	0	#-
 B	1	#-
 P	TSelf	704643508	0	None	#3458
-M	8	#3459	Parse	#3458	24	TSelf Parse(System.ReadOnlySpan`1[System.Char], System.IFormatProvider)		#668	0	#42	#665	2	0	1238
+M	8	#3459	Parse	#3458	24	TSelf Parse(System.ReadOnlySpan`1[System.Char], System.IFormatProvider)	TSelf	#668	0	#42	#665	2	0	1238
 M	8	#3460	#753	#3458	24	Boolean TryParse(System.ReadOnlySpan`1[System.Char], System.IFormatProvider, TSelf ByRef)	#48	System.ReadOnlySpan`1[[System.Char@C]]|System.IFormatProvider|TSelf&	0	#42	#667	3	0	1238
 R	7594,7595
 S	137673cc-a30f-30c0-b16e-4b4786e81566
@@ -12535,7 +12535,7 @@ T	#3463		#26	#27	#3461	#3462	#3189	#3190	#3447			#3463	TSelf				#-
 B	0	#-
 B	1	#-
 P	TSelf	704643507	0	None	#3463
-M	8	#3464	Parse	#3463	24	TSelf Parse(System.String, System.IFormatProvider)		#664	0	#42	#665	2	0	1238
+M	8	#3464	Parse	#3463	24	TSelf Parse(System.String, System.IFormatProvider)	TSelf	#664	0	#42	#665	2	0	1238
 M	8	#3465	#753	#3463	24	Boolean TryParse(System.String, System.IFormatProvider, TSelf ByRef)	#48	System.String|System.IFormatProvider|TSelf&	0	#42	#667	3	0	1238
 R	7598,7599
 T	#743		#26	#27	#3449	#3450	#3189	#3190	#3445			#3451	#48				#-
@@ -12678,25 +12678,25 @@ B	0	#33
 B	1	#33
 P	TSelf	704644110	0	None	#3468
 S	TSelf|TSelf
-M	8	#3469	DivRem	#3468	24	System.ValueTuple`2[TSelf,TSelf] DivRem(TSelf, TSelf)		#3526	0	#42	#297	2	0	214
+M	8	#3469	DivRem	#3468	24	System.ValueTuple`2[TSelf,TSelf] DivRem(TSelf, TSelf)	System.ValueTuple`2[TSelf,TSelf]	#3526	0	#42	#297	2	0	214
 S	TSelf|TSelf|System.Numerics.DivisionRounding
-M	8	#3471	DivRem	#3468	24	System.ValueTuple`2[TSelf,TSelf] DivRem(TSelf, TSelf, System.Numerics.DivisionRounding)		#3527	0	#42	#3473	3	0	214
-M	8	#3474	Divide	#3468	24	TSelf Divide(TSelf, TSelf, System.Numerics.DivisionRounding)		#3527	0	#42	#3473	3	0	214
-M	8	#3475	#2068	#3468	24	TSelf Remainder(TSelf, TSelf, System.Numerics.DivisionRounding)		#3527	0	#42	#3473	3	0	214
+M	8	#3471	DivRem	#3468	24	System.ValueTuple`2[TSelf,TSelf] DivRem(TSelf, TSelf, System.Numerics.DivisionRounding)	System.ValueTuple`2[TSelf,TSelf]	#3527	0	#42	#3473	3	0	214
+M	8	#3474	Divide	#3468	24	TSelf Divide(TSelf, TSelf, System.Numerics.DivisionRounding)	TSelf	#3527	0	#42	#3473	3	0	214
+M	8	#3475	#2068	#3468	24	TSelf Remainder(TSelf, TSelf, System.Numerics.DivisionRounding)	TSelf	#3527	0	#42	#3473	3	0	214
 S	TSelf Log10(TSelf)
-M	8	#3476	Log10	#3468	24	#3528		TSelf	0	#42	value	1	0	214
-M	8	#3477	#926	#3468	24	TSelf LeadingZeroCount(TSelf)		TSelf	0	#42	value	1	0	214
-M	8	#3478	#929	#3468	24	TSelf PopCount(TSelf)		TSelf	0	#42	value	1	0	1238
-M	8	#3479	#3480	#3468	24	TSelf ReadBigEndian(Byte[], Boolean)		#3481	0	#42	#3482	2	0	214
-M	8	#3483	#3480	#3468	24	TSelf ReadBigEndian(Byte[], Int32, Boolean)		#3484	0	#42	#3485	3	0	214
-M	8	#3486	#3480	#3468	24	TSelf ReadBigEndian(System.ReadOnlySpan`1[System.Byte], Boolean)		#2363	0	#42	#3482	2	0	214
-M	8	#3487	#3488	#3468	24	TSelf ReadLittleEndian(Byte[], Boolean)		#3481	0	#42	#3482	2	0	214
-M	8	#3489	#3488	#3468	24	TSelf ReadLittleEndian(Byte[], Int32, Boolean)		#3484	0	#42	#3485	3	0	214
-M	8	#3490	#3488	#3468	24	TSelf ReadLittleEndian(System.ReadOnlySpan`1[System.Byte], Boolean)		#2363	0	#42	#3482	2	0	214
+M	8	#3476	Log10	#3468	24	#3528	TSelf	TSelf	0	#42	value	1	0	214
+M	8	#3477	#926	#3468	24	TSelf LeadingZeroCount(TSelf)	TSelf	TSelf	0	#42	value	1	0	214
+M	8	#3478	#929	#3468	24	TSelf PopCount(TSelf)	TSelf	TSelf	0	#42	value	1	0	1238
+M	8	#3479	#3480	#3468	24	TSelf ReadBigEndian(Byte[], Boolean)	TSelf	#3481	0	#42	#3482	2	0	214
+M	8	#3483	#3480	#3468	24	TSelf ReadBigEndian(Byte[], Int32, Boolean)	TSelf	#3484	0	#42	#3485	3	0	214
+M	8	#3486	#3480	#3468	24	TSelf ReadBigEndian(System.ReadOnlySpan`1[System.Byte], Boolean)	TSelf	#2363	0	#42	#3482	2	0	214
+M	8	#3487	#3488	#3468	24	TSelf ReadLittleEndian(Byte[], Boolean)	TSelf	#3481	0	#42	#3482	2	0	214
+M	8	#3489	#3488	#3468	24	TSelf ReadLittleEndian(Byte[], Int32, Boolean)	TSelf	#3484	0	#42	#3485	3	0	214
+M	8	#3490	#3488	#3468	24	TSelf ReadLittleEndian(System.ReadOnlySpan`1[System.Byte], Boolean)	TSelf	#2363	0	#42	#3482	2	0	214
 S	TSelf|System.Int32
-M	8	#3491	#931	#3468	24	TSelf RotateLeft(TSelf, Int32)		#3529	0	#42	#849	2	0	214
-M	8	#3492	#934	#3468	24	TSelf RotateRight(TSelf, Int32)		#3529	0	#42	#849	2	0	214
-M	8	#3493	#936	#3468	24	TSelf TrailingZeroCount(TSelf)		TSelf	0	#42	value	1	0	1238
+M	8	#3491	#931	#3468	24	TSelf RotateLeft(TSelf, Int32)	TSelf	#3529	0	#42	#849	2	0	214
+M	8	#3492	#934	#3468	24	TSelf RotateRight(TSelf, Int32)	TSelf	#3529	0	#42	#849	2	0	214
+M	8	#3493	#936	#3468	24	TSelf TrailingZeroCount(TSelf)	TSelf	TSelf	0	#42	value	1	0	1238
 S	System.ReadOnlySpan`1[[System.Byte@C]]|System.Boolean|TSelf&
 M	8	#3494	#3495	#3468	24	Boolean TryReadBigEndian(System.ReadOnlySpan`1[System.Byte], Boolean, TSelf ByRef)	#48	#3530	0	#42	#851	3	0	1238
 M	8	#3496	#3497	#3468	24	Boolean TryReadLittleEndian(System.ReadOnlySpan`1[System.Byte], Boolean, TSelf ByRef)	#48	#3530	0	#42	#851	3	0	1238
@@ -12730,11 +12730,11 @@ T	#3533		#26	#27	#3531	#3532	#3189	#3190	#3447		System.Numerics.IBitwiseOperator
 B	0	#-
 B	1	#-
 P	TSelf	704644111	0	None	#3533
-M	8	#3534	#2341	#3533	24	TSelf get_AllBitsSet()			0	#42		0	0	2262
+M	8	#3534	#2341	#3533	24	TSelf get_AllBitsSet()	TSelf		0	#42		0	0	2262
 M	8	#3535	IsPow2	#3533	24	Boolean IsPow2(TSelf)	#48	TSelf	0	#42	value	1	0	1238
 S	TSelf Log2(TSelf)
-M	8	#3536	Log2	#3533	24	#3538		TSelf	0	#42	value	1	0	1238
-M	16	#3537	#2365	#3533	24	TSelf AllBitsSet			0	#343		0	0	0
+M	8	#3536	Log2	#3533	24	#3538	TSelf	TSelf	0	#42	value	1	0	1238
+M	16	#3537	#2365	#3533	24	TSelf AllBitsSet	TSelf		0	#343		0	0	0
 R	7669,7670,7671,7672
 S	f9125dae-4a6d-3f8a-81e4-a4349ce55a35
 S	33557211
@@ -12766,10 +12766,10 @@ P	TOther	704644113	0	None	#-
 S	TResult
 P	#3551	704644114	0	None	#-
 S	TSelf|TOther
-M	8	#3542	#3543	#3541	24	TResult op_BitwiseAnd(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3544	#3545	#3541	24	TResult op_BitwiseOr(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3546	#3547	#3541	24	TResult op_ExclusiveOr(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3548	#3549	#3541	24	TResult op_OnesComplement(TSelf)		TSelf	0	#42	value	1	0	3286
+M	8	#3542	#3543	#3541	24	TResult op_BitwiseAnd(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3544	#3545	#3541	24	TResult op_BitwiseOr(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3546	#3547	#3541	24	TResult op_ExclusiveOr(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3548	#3549	#3541	24	TResult op_OnesComplement(TSelf)	TResult	TSelf	0	#42	value	1	0	3286
 R	7677,7678,7679,7680
 S	41d1f3d8-84f1-3801-a195-40f983067559
 S	33557228
@@ -12805,15 +12805,15 @@ B	0	#33
 B	1	#33
 P	TSelf	704644142	0	None	#3555
 S	TSelf|TSelf|TSelf
-M	8	#3556	Clamp	#3555	24	TSelf Clamp(TSelf, TSelf, TSelf)		#3566	0	#42	#943	3	0	214
-M	8	#3557	#1747	#3555	24	TSelf ClampNative(TSelf, TSelf, TSelf)		#3566	0	#42	#943	3	0	214
-M	8	#3558	#1044	#3555	24	TSelf CopySign(TSelf, TSelf)		#3526	0	#42	#944	2	0	214
-M	8	#3559	Max	#3555	24	TSelf Max(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
-M	8	#3560	#1751	#3555	24	TSelf MaxNative(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
-M	8	#3561	#1753	#3555	24	TSelf MaxNumber(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
-M	8	#3562	Min	#3555	24	TSelf Min(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
-M	8	#3563	#1756	#3555	24	TSelf MinNative(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
-M	8	#3564	#1758	#3555	24	TSelf MinNumber(TSelf, TSelf)		#3526	0	#42	x|y	2	0	214
+M	8	#3556	Clamp	#3555	24	TSelf Clamp(TSelf, TSelf, TSelf)	TSelf	#3566	0	#42	#943	3	0	214
+M	8	#3557	#1747	#3555	24	TSelf ClampNative(TSelf, TSelf, TSelf)	TSelf	#3566	0	#42	#943	3	0	214
+M	8	#3558	#1044	#3555	24	TSelf CopySign(TSelf, TSelf)	TSelf	#3526	0	#42	#944	2	0	214
+M	8	#3559	Max	#3555	24	TSelf Max(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
+M	8	#3560	#1751	#3555	24	TSelf MaxNative(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
+M	8	#3561	#1753	#3555	24	TSelf MaxNumber(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
+M	8	#3562	Min	#3555	24	TSelf Min(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
+M	8	#3563	#1756	#3555	24	TSelf MinNative(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
+M	8	#3564	#1758	#3555	24	TSelf MinNumber(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	214
 M	8	#3565	Sign	#3555	24	Int32 Sign(TSelf)	#53	TSelf	0	#42	value	1	0	214
 R	7691,7692,7693,7694,7695,7696,7697,7698,7699,7700
 S	8b82fb10-a850-30ed-a793-6d1fb970592d
@@ -12840,10 +12840,10 @@ B	1	#33
 P	TSelf	704644115	0	None	#3569
 P	TOther	704644116	0	None	#-
 P	#3551	704644117	0	None	#-
-M	8	#3571	#1664	#3569	24	TResult op_LessThan(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3572	#1668	#3569	24	TResult op_LessThanOrEqual(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3573	#1666	#3569	24	TResult op_GreaterThan(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3574	#1670	#3569	24	TResult op_GreaterThanOrEqual(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
+M	8	#3571	#1664	#3569	24	TResult op_LessThan(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3572	#1668	#3569	24	TResult op_LessThanOrEqual(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3573	#1666	#3569	24	TResult op_GreaterThan(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3574	#1670	#3569	24	TResult op_GreaterThanOrEqual(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
 R	7705,7706,7707,7708
 S	2e93daa1-dbe8-3c72-af43-9c8bc67270fb
 S	33557216
@@ -12864,8 +12864,8 @@ B	1	#33
 P	TSelf	704644123	0	None	#3577
 P	TOther	704644124	0	None	#-
 P	#3551	704644125	0	None	#-
-M	8	#3578	#295	#3577	24	TResult op_Equality(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3579	#298	#3577	24	TResult op_Inequality(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
+M	8	#3578	#295	#3577	24	TResult op_Equality(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3579	#298	#3577	24	TResult op_Inequality(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
 R	7711,7712
 S	fca7dd55-9251-3ccd-937d-5b2f554e531d
 S	33557225
@@ -12883,7 +12883,7 @@ B	1	#33
 P	TSelf	704644134	0	None	#3582
 P	TOther	704644135	0	None	#-
 P	#3551	704644136	0	None	#-
-M	8	#778	#2097	#3582	24	TResult op_Modulus(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
+M	8	#778	#2097	#3582	24	TResult op_Modulus(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
 R	7714
 S	fc63fdac-4a12-3d67-a32d-1c73e6557db6
 S	33557229
@@ -13010,13 +13010,13 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644143	0	None	#3585
-M	8	#3586	#3587	#3585	24	TSelf get_One()			0	#42		0	0	3286
+M	8	#3586	#3587	#3585	24	TSelf get_One()	TSelf		0	#42		0	0	3286
 M	8	#3588	#3589	#3585	24	#3590	#53		0	#42		0	0	3286
-M	8	#3591	#3592	#3585	24	TSelf get_Zero()			0	#42		0	0	3286
-M	8	#3593	Abs	#3585	24	TSelf Abs(TSelf)		TSelf	0	#42	value	1	0	1238
-M	8	#3594	#948	#3585	24	TSelf CreateChecked[TOther](TOther)		TOther	1	#42	value	1	0	214
-M	8	#3595	#950	#3585	24	TSelf CreateSaturating[TOther](TOther)		TOther	1	#42	value	1	0	214
-M	8	#3596	#952	#3585	24	TSelf CreateTruncating[TOther](TOther)		TOther	1	#42	value	1	0	214
+M	8	#3591	#3592	#3585	24	TSelf get_Zero()	TSelf		0	#42		0	0	3286
+M	8	#3593	Abs	#3585	24	TSelf Abs(TSelf)	TSelf	TSelf	0	#42	value	1	0	1238
+M	8	#3594	#948	#3585	24	TSelf CreateChecked[TOther](TOther)	TSelf	TOther	1	#42	value	1	0	214
+M	8	#3595	#950	#3585	24	TSelf CreateSaturating[TOther](TOther)	TSelf	TOther	1	#42	value	1	0	214
+M	8	#3596	#952	#3585	24	TSelf CreateTruncating[TOther](TOther)	TSelf	TOther	1	#42	value	1	0	214
 M	8	#3597	#2117	#3585	24	Boolean IsCanonical(TSelf)	#48	TSelf	0	#42	value	1	0	1238
 M	8	#3598	#3599	#3585	24	Boolean IsComplexNumber(TSelf)	#48	TSelf	0	#42	value	1	0	1238
 M	8	#3600	#954	#3585	24	Boolean IsEvenInteger(TSelf)	#48	TSelf	0	#42	value	1	0	1238
@@ -13034,14 +13034,14 @@ M	8	#3612	#1655	#3585	24	Boolean IsPositiveInfinity(TSelf)	#48	TSelf	0	#42	value
 M	8	#3613	#1770	#3585	24	Boolean IsRealNumber(TSelf)	#48	TSelf	0	#42	value	1	0	1238
 M	8	#3614	#1657	#3585	24	Boolean IsSubnormal(TSelf)	#48	TSelf	0	#42	value	1	0	1238
 M	8	#3615	IsZero	#3585	24	Boolean IsZero(TSelf)	#48	TSelf	0	#42	value	1	0	1238
-M	8	#3616	#1059	#3585	24	TSelf MaxMagnitude(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
-M	8	#3617	#1773	#3585	24	TSelf MaxMagnitudeNumber(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
-M	8	#3618	#1061	#3585	24	TSelf MinMagnitude(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
-M	8	#3619	#1776	#3585	24	TSelf MinMagnitudeNumber(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
-M	8	#3620	#1778	#3585	24	TSelf MultiplyAddEstimate(TSelf, TSelf, TSelf)		#3566	0	#42	#854	3	0	214
-M	8	#3621	Parse	#3585	24	TSelf Parse(System.String, System.Globalization.NumberStyles, System.IFormatProvider)		#856	0	#42	#857	3	0	1238
-M	8	#3622	Parse	#3585	24	TSelf Parse(System.ReadOnlySpan`1[System.Char], System.Globalization.NumberStyles, System.IFormatProvider)		#858	0	#42	#857	3	0	1238
-M	8	#3623	Parse	#3585	24	TSelf Parse(System.ReadOnlySpan`1[System.Byte], System.Globalization.NumberStyles, System.IFormatProvider)		#979	0	#42	#980	3	0	214
+M	8	#3616	#1059	#3585	24	TSelf MaxMagnitude(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
+M	8	#3617	#1773	#3585	24	TSelf MaxMagnitudeNumber(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
+M	8	#3618	#1061	#3585	24	TSelf MinMagnitude(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
+M	8	#3619	#1776	#3585	24	TSelf MinMagnitudeNumber(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
+M	8	#3620	#1778	#3585	24	TSelf MultiplyAddEstimate(TSelf, TSelf, TSelf)	TSelf	#3566	0	#42	#854	3	0	214
+M	8	#3621	Parse	#3585	24	TSelf Parse(System.String, System.Globalization.NumberStyles, System.IFormatProvider)	TSelf	#856	0	#42	#857	3	0	1238
+M	8	#3622	Parse	#3585	24	TSelf Parse(System.ReadOnlySpan`1[System.Char], System.Globalization.NumberStyles, System.IFormatProvider)	TSelf	#858	0	#42	#857	3	0	1238
+M	8	#3623	Parse	#3585	24	TSelf Parse(System.ReadOnlySpan`1[System.Byte], System.Globalization.NumberStyles, System.IFormatProvider)	TSelf	#979	0	#42	#980	3	0	214
 S	TOther|TSelf&
 M	8	#3624	#959	#3585	40	Boolean TryConvertFromChecked[TOther](TOther, TSelf ByRef)	#48	#3648	1	#42	#754	2	0	1236
 M	8	#3625	#961	#3585	40	Boolean TryConvertFromSaturating[TOther](TOther, TSelf ByRef)	#48	#3648	1	#42	#754	2	0	1236
@@ -13057,12 +13057,12 @@ M	8	#3636	#966	#3585	24	Boolean TryParsePartial(System.ReadOnlySpan`1[System.Cha
 M	8	#3637	#753	#3585	24	Boolean TryParse(System.ReadOnlySpan`1[System.Byte], System.Globalization.NumberStyles, System.IFormatProvider, TSelf ByRef)	#48	System.ReadOnlySpan`1[[System.Byte@C]]|System.Globalization.NumberStyles|System.IFormatProvider|TSelf&	0	#42	#983	4	0	214
 M	8	#3638	#966	#3585	24	Boolean TryParsePartial(System.ReadOnlySpan`1[System.Byte], System.Globalization.NumberStyles, System.IFormatProvider, TSelf ByRef, Int32 ByRef)	#48	System.ReadOnlySpan`1[[System.Byte@C]]|System.Globalization.NumberStyles|System.IFormatProvider|TSelf&|System.Int32&	0	#42	#870	5	0	214
 M	8	#3639	#825	#3585	36	#826	#48	#827	0	#42	#828	4	0	225
-M	8	#3640	#3641	#3585	168	TSelf System.IUtf8SpanParsable<TSelf>.Parse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider)		#833	0	#42	#834	2	0	145
+M	8	#3640	#3641	#3585	168	TSelf System.IUtf8SpanParsable<TSelf>.Parse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider)	TSelf	#833	0	#42	#834	2	0	145
 S	System.ReadOnlySpan`1[[System.Byte@C]]|System.IFormatProvider|TSelf&
 M	8	#3642	#3643	#3585	168	Boolean System.IUtf8SpanParsable<TSelf>.TryParse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider, TSelf ByRef)	#48	#3650	0	#42	#836	3	0	145
-M	16	#3644	One	#3585	24	TSelf One			0	#343		0	0	0
+M	16	#3644	One	#3585	24	TSelf One	TSelf		0	#343		0	0	0
 M	16	#3645	Radix	#3585	24	#3646	#53		0	#343		0	0	0
-M	16	#3647	Zero	#3585	24	TSelf Zero			0	#343		0	0	0
+M	16	#3647	Zero	#3585	24	TSelf Zero	TSelf		0	#343		0	0	0
 R	7765,7766,7767,7768,7769,7770,7771,7772,7773,7774,7775,7776,7777,7778,7779,7780,7781,7782,7783,7784,7785,7786,7787,7788,7789,7790,7791,7792,7793,7794,7795,7796,7797,7798,7799,7800,7801,7802,7803,7804,7805,7806,7807,7808,7809,7810,7811,7812,7813,7814
 S	59bc9931-48c7-32cd-afb6-6e3c9c3320d9
 S	33557206
@@ -13084,8 +13084,8 @@ B	1	#33
 P	TSelf	704644104	0	None	#3653
 P	TOther	704644105	0	None	#-
 P	#3551	704644106	0	None	#-
-M	8	#3654	#2089	#3653	24	TResult op_Addition(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3655	#3656	#3653	24	TResult op_CheckedAddition(TSelf, TOther)		#3552	0	#42	#297	2	0	2262
+M	8	#3654	#2089	#3653	24	TResult op_Addition(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3655	#3656	#3653	24	TResult op_CheckedAddition(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	2262
 R	7817,7818
 S	9e1b7678-3960-341f-96bd-f3b0ad5af933
 S	33557207
@@ -13106,8 +13106,8 @@ B	0	#33
 B	1	#33
 P	TSelf	704644107	0	None	#3659
 P	#3551	704644108	0	None	#-
-M	8	#784	#3660	#3659	24	TResult get_AdditiveIdentity()			0	#42		0	0	3286
-M	16	#3661	#2157	#3659	24	TResult AdditiveIdentity			0	#343		0	0	0
+M	8	#784	#3660	#3659	24	TResult get_AdditiveIdentity()	TResult		0	#42		0	0	3286
+M	16	#3661	#2157	#3659	24	TResult AdditiveIdentity	TResult		0	#343		0	0	0
 R	7821,7822
 S	66415fd7-25d5-30fe-b55c-f2d8d141fc8c
 S	33557214
@@ -13127,8 +13127,8 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644119	0	None	#3665
-M	8	#3666	#2087	#3665	24	TSelf op_Decrement(TSelf)		TSelf	0	#42	value	1	0	3286
-M	8	#3667	#3668	#3665	24	TSelf op_CheckedDecrement(TSelf)		TSelf	0	#42	value	1	0	2262
+M	8	#3666	#2087	#3665	24	TSelf op_Decrement(TSelf)	TSelf	TSelf	0	#42	value	1	0	3286
+M	8	#3667	#3668	#3665	24	TSelf op_CheckedDecrement(TSelf)	TSelf	TSelf	0	#42	value	1	0	2262
 R	7825,7826
 S	53de679c-9899-307e-b80c-b198d0bb549f
 S	33557215
@@ -13150,8 +13150,8 @@ B	1	#33
 P	TSelf	704644120	0	None	#3671
 P	TOther	704644121	0	None	#-
 P	#3551	704644122	0	None	#-
-M	8	#3672	#2095	#3671	24	TResult op_Division(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3673	#3674	#3671	24	TResult op_CheckedDivision(TSelf, TOther)		#3552	0	#42	#297	2	0	2262
+M	8	#3672	#2095	#3671	24	TResult op_Division(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3673	#3674	#3671	24	TResult op_CheckedDivision(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	2262
 R	7829,7830
 S	b05bd726-b19b-3744-ab77-930ec27a6d23
 S	33557222
@@ -13171,8 +13171,8 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644131	0	None	#3677
-M	8	#3678	#2085	#3677	24	TSelf op_Increment(TSelf)		TSelf	0	#42	value	1	0	3286
-M	8	#3679	#3680	#3677	24	TSelf op_CheckedIncrement(TSelf)		TSelf	0	#42	value	1	0	2262
+M	8	#3678	#2085	#3677	24	TSelf op_Increment(TSelf)	TSelf	TSelf	0	#42	value	1	0	3286
+M	8	#3679	#3680	#3677	24	TSelf op_CheckedIncrement(TSelf)	TSelf	TSelf	0	#42	value	1	0	2262
 R	7833,7834
 S	6e8517cf-4166-3484-b8ba-8ca616a8f455
 S	33557226
@@ -13192,8 +13192,8 @@ B	0	#33
 B	1	#33
 P	TSelf	704644137	0	None	#3683
 P	#3551	704644138	0	None	#-
-M	8	#792	#3684	#3683	24	TResult get_MultiplicativeIdentity()			0	#42		0	0	3286
-M	16	#3685	#2159	#3683	24	TResult MultiplicativeIdentity			0	#343		0	0	0
+M	8	#792	#3684	#3683	24	TResult get_MultiplicativeIdentity()	TResult		0	#42		0	0	3286
+M	16	#3685	#2159	#3683	24	TResult MultiplicativeIdentity	TResult		0	#343		0	0	0
 R	7837,7838
 S	db7d95f4-f451-3e60-8862-c3c2c94e5775
 S	33557227
@@ -13215,8 +13215,8 @@ B	1	#33
 P	TSelf	704644139	0	None	#3688
 P	TOther	704644140	0	None	#-
 P	#3551	704644141	0	None	#-
-M	8	#3689	#2093	#3688	24	TResult op_Multiply(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3690	#3691	#3688	24	TResult op_CheckedMultiply(TSelf, TOther)		#3552	0	#42	#297	2	0	2262
+M	8	#3689	#2093	#3688	24	TResult op_Multiply(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3690	#3691	#3688	24	TResult op_CheckedMultiply(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	2262
 R	7841,7842
 T	#795		#26	#27	#3456	#3457	#3189	#3190	#3445		#796	#3458	#390				#-
 B	0	#-
@@ -13250,8 +13250,8 @@ B	1	#33
 P	TSelf	704644150	0	None	#3694
 P	TOther	704644151	0	None	#-
 P	#3551	704644152	0	None	#-
-M	8	#3695	#2091	#3694	24	TResult op_Subtraction(TSelf, TOther)		#3552	0	#42	#297	2	0	3286
-M	8	#3696	#3697	#3694	24	TResult op_CheckedSubtraction(TSelf, TOther)		#3552	0	#42	#297	2	0	2262
+M	8	#3695	#2091	#3694	24	TResult op_Subtraction(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	3286
+M	8	#3696	#3697	#3694	24	TResult op_CheckedSubtraction(TSelf, TOther)	TResult	#3552	0	#42	#297	2	0	2262
 R	7849,7850
 S	f55d3dff-fabf-3803-9d1f-7d429393f477
 S	33557237
@@ -13266,7 +13266,7 @@ B	0	#-
 B	1	#-
 P	TSelf	704644156	0	None	#3700
 P	#3551	704644157	0	None	#-
-M	8	#800	#2081	#3700	24	TResult op_UnaryPlus(TSelf)		TSelf	0	#42	value	1	0	3286
+M	8	#800	#2081	#3700	24	TResult op_UnaryPlus(TSelf)	TResult	TSelf	0	#42	value	1	0	3286
 R	7852
 S	42193d1d-2a3c-316b-a162-b05af522c3c0
 S	33557236
@@ -13287,8 +13287,8 @@ B	0	#33
 B	1	#33
 P	TSelf	704644154	0	None	#3703
 P	#3551	704644155	0	None	#-
-M	8	#3704	#2083	#3703	24	TResult op_UnaryNegation(TSelf)		TSelf	0	#42	value	1	0	3286
-M	8	#3705	#3706	#3703	24	TResult op_CheckedUnaryNegation(TSelf)		TSelf	0	#42	value	1	0	2262
+M	8	#3704	#2083	#3703	24	TResult op_UnaryNegation(TSelf)	TResult	TSelf	0	#42	value	1	0	3286
+M	8	#3705	#3706	#3703	24	TResult op_CheckedUnaryNegation(TSelf)	TResult	TSelf	0	#42	value	1	0	2262
 R	7855,7856
 T	#803		#26	#27	56671da0-156d-33a8-b2e7-4167ce84ddec	33554763	#3189	#3190	#3191								#-
 B	0	#-
@@ -13310,7 +13310,7 @@ T	#3709		#26	#27	#3707	#3708	#3189	#3190	#3447			#3709	TSelf				#-
 B	0	#-
 B	1	#-
 P	TSelf	704643395	0	None	#3709
-M	8	#3710	Parse	#3709	24	TSelf Parse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider)		#833	0	#42	#834	2	0	1238
+M	8	#3710	Parse	#3709	24	TSelf Parse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider)	TSelf	#833	0	#42	#834	2	0	1238
 M	8	#3711	#753	#3709	24	Boolean TryParse(System.ReadOnlySpan`1[System.Byte], System.IFormatProvider, TSelf ByRef)	#48	#3650	0	#42	#836	3	0	1238
 R	7860,7861
 S	adc4ee67-7cd4-3f80-84ab-8f505ddd191b
@@ -13337,9 +13337,9 @@ B	1	#33
 P	TSelf	704644146	0	None	#3714
 P	TOther	704644147	0	None	#-
 P	#3551	704644148	0	None	#-
-M	8	#3715	#3716	#3714	24	TResult op_LeftShift(TSelf, TOther)		#3552	0	#42	#872	2	0	3286
-M	8	#3717	#3718	#3714	24	TResult op_RightShift(TSelf, TOther)		#3552	0	#42	#872	2	0	3286
-M	8	#3719	#3720	#3714	24	TResult op_UnsignedRightShift(TSelf, TOther)		#3552	0	#42	#872	2	0	3286
+M	8	#3715	#3716	#3714	24	TResult op_LeftShift(TSelf, TOther)	TResult	#3552	0	#42	#872	2	0	3286
+M	8	#3717	#3718	#3714	24	TResult op_RightShift(TSelf, TOther)	TResult	#3552	0	#42	#872	2	0	3286
+M	8	#3719	#3720	#3714	24	TResult op_UnsignedRightShift(TSelf, TOther)	TResult	#3552	0	#42	#872	2	0	3286
 R	7865,7866,7867
 S	9c9f99ad-8f4e-3f4b-9930-e14d07d410f3
 S	33557224
@@ -13362,10 +13362,10 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644133	0	None	#3723
-M	8	#3724	#2712	#3723	24	TSelf get_MinValue()			0	#42		0	0	3286
-M	8	#3725	#2713	#3723	24	TSelf get_MaxValue()			0	#42		0	0	3286
-M	16	#3726	#877	#3723	24	TSelf MinValue			0	#343		0	0	0
-M	16	#3727	#875	#3723	24	TSelf MaxValue			0	#343		0	0	0
+M	8	#3724	#2712	#3723	24	TSelf get_MinValue()	TSelf		0	#42		0	0	3286
+M	8	#3725	#2713	#3723	24	TSelf get_MaxValue()	TSelf		0	#42		0	0	3286
+M	16	#3726	#877	#3723	24	TSelf MinValue	TSelf		0	#343		0	0	0
+M	16	#3727	#875	#3723	24	TSelf MaxValue	TSelf		0	#343		0	0	0
 R	7872,7873,7874,7875
 S	c017b0b5-87a4-3457-b740-643daa12eaac
 S	33557238
@@ -13402,11 +13402,11 @@ T	#3736		#26	#27	#3732	33554762	#3733	#3734	#3739		System.Numerics.IBinaryIntege
 B	0	#-
 B	1	#-
 P	TSelf	704643394	24	#3270	System.ValueType|System.IUtfChar`1
-M	8	100670024	#3737	#3736	24	TSelf CastFrom(Byte)		#629	0	#42	value	1	0	1238
-M	8	100670025	#3737	#3736	24	TSelf CastFrom(Char)		#390	0	#42	value	1	0	1238
-M	8	100670026	#3737	#3736	24	TSelf CastFrom(Int32)		#53	0	#42	value	1	0	1238
-M	8	100670027	#3737	#3736	24	TSelf CastFrom(UInt32)		#640	0	#42	value	1	0	1238
-M	8	100670028	#3737	#3736	24	TSelf CastFrom(UInt64)		#645	0	#42	value	1	0	1238
+M	8	100670024	#3737	#3736	24	TSelf CastFrom(Byte)	TSelf	#629	0	#42	value	1	0	1238
+M	8	100670025	#3737	#3736	24	TSelf CastFrom(Char)	TSelf	#390	0	#42	value	1	0	1238
+M	8	100670026	#3737	#3736	24	TSelf CastFrom(Int32)	TSelf	#53	0	#42	value	1	0	1238
+M	8	100670027	#3737	#3736	24	TSelf CastFrom(UInt32)	TSelf	#640	0	#42	value	1	0	1238
+M	8	100670028	#3737	#3736	24	TSelf CastFrom(UInt64)	TSelf	#645	0	#42	value	1	0	1238
 M	8	100670029	#3738	#3736	24	UInt32 CastToUInt32(TSelf)	#640	TSelf	0	#42	value	1	0	1238
 R	7882,7883,7884,7885,7886,7887
 S	8f9a566b-438f-3962-bfee-2c760ef2fe1b
@@ -13470,15 +13470,15 @@ P	TSelf	704643407	24	#3270	System.ValueType|System.IBinaryIntegerParseAndFormatI
 M	8	#3743	#3744	#3742	24	#3745	#48		0	#42		0	0	3286
 M	8	#3746	#3747	#3742	24	#3748	#53		0	#42		0	0	3286
 M	8	#3749	#3750	#3742	24	#3751	#53		0	#42		0	0	3286
-M	8	#3752	#3753	#3742	24	TSelf get_MaxValueDiv10()			0	#42		0	0	3286
+M	8	#3752	#3753	#3742	24	TSelf get_MaxValueDiv10()	TSelf		0	#42		0	0	3286
 M	8	#3754	#3755	#3742	24	#3756	#46		0	#42		0	0	3286
 M	8	#3757	#3758	#3742	24	Boolean IsGreaterThanAsUnsigned(TSelf, TSelf)	#48	#3526	0	#42	#297	2	0	1238
-M	8	#3759	#3760	#3742	24	TSelf MultiplyBy10(TSelf)		TSelf	0	#42	value	1	0	1238
-M	8	#3761	#3762	#3742	24	TSelf MultiplyBy16(TSelf)		TSelf	0	#42	value	1	0	1238
+M	8	#3759	#3760	#3742	24	TSelf MultiplyBy10(TSelf)	TSelf	TSelf	0	#42	value	1	0	1238
+M	8	#3761	#3762	#3742	24	TSelf MultiplyBy16(TSelf)	TSelf	TSelf	0	#42	value	1	0	1238
 M	16	#3763	#3764	#3742	24	#3765	#48		0	#343		0	0	0
 M	16	#3766	#3767	#3742	24	#3768	#53		0	#343		0	0	0
 M	16	#3769	#3770	#3742	24	#3771	#53		0	#343		0	0	0
-M	16	#3772	#3773	#3742	24	TSelf MaxValueDiv10			0	#343		0	0	0
+M	16	#3772	#3773	#3742	24	TSelf MaxValueDiv10	TSelf		0	#343		0	0	0
 M	16	#3774	#3775	#3742	24	#3776	#46		0	#343		0	0	0
 R	7901,7902,7903,7904,7905,7906,7907,7908,7909,7910,7911,7912,7913
 T	#878		#26	#27	#3449	#3450	#3189	#3190	#3445			#3451	#629				#-
@@ -14045,8 +14045,8 @@ T	#3783		#26	#27	#3781	#3782	#3189	#3190	#3447		#3731	#3783	TSelf				#-
 B	0	#-
 B	1	#-
 P	TSelf	704644149	0	None	#3783
-M	8	#1018	#3784	#3783	24	TSelf get_NegativeOne()			0	#42		0	0	3286
-M	16	#3785	#2161	#3783	24	TSelf NegativeOne			0	#343		0	0	0
+M	8	#1018	#3784	#3783	24	TSelf get_NegativeOne()	TSelf		0	#42		0	0	3286
+M	16	#3785	#2161	#3783	24	TSelf NegativeOne	TSelf		0	#343		0	0	0
 R	8209,8210
 T	#1019		#26	#27	#3740	#3741	#3733	#3734	#3735		System.Numerics.IBinaryInteger`1[[System.SByte@C]]|System.Numerics.IBinaryNumber`1[[System.SByte@C]]|System.Numerics.IBitwiseOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.Numerics.INumber`1[[System.SByte@C]]|System.IComparable|System.IComparable`1[[System.SByte@C]]|System.Numerics.IComparisonOperators`3[[System.SByte@C],[System.SByte@C],[System.Boolean@C]]|System.Numerics.IEqualityOperators`3[[System.SByte@C],[System.SByte@C],[System.Boolean@C]]|System.Numerics.IModulusOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.Numerics.INumberBase`1[[System.SByte@C]]|System.Numerics.IAdditionOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.Numerics.IAdditiveIdentity`2[[System.SByte@C],[System.SByte@C]]|System.Numerics.IDecrementOperators`1[[System.SByte@C]]|System.Numerics.IDivisionOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.IEquatable`1[[System.SByte@C]]|System.Numerics.IIncrementOperators`1[[System.SByte@C]]|System.Numerics.IMultiplicativeIdentity`2[[System.SByte@C],[System.SByte@C]]|System.Numerics.IMultiplyOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.ISpanFormattable|System.IFormattable|System.ISpanParsable`1[[System.SByte@C]]|System.IParsable`1[[System.SByte@C]]|System.Numerics.ISubtractionOperators`3[[System.SByte@C],[System.SByte@C],[System.SByte@C]]|System.Numerics.IUnaryPlusOperators`2[[System.SByte@C],[System.SByte@C]]|System.Numerics.IUnaryNegationOperators`2[[System.SByte@C],[System.SByte@C]]|System.IUtf8SpanFormattable|System.IUtf8SpanParsable`1[[System.SByte@C]]|System.Numerics.IShiftOperators`3[[System.SByte@C],[System.Int32@C],[System.SByte@C]]|System.Numerics.IMinMaxValue`1[[System.SByte@C]]	#3742	#626				#-
 B	0	#-
@@ -16007,27 +16007,27 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644129	0	None	#3802
-M	8	100708016	#3803	#3802	24	TSelf get_Epsilon()			0	#42		0	0	3286
-M	8	100708017	get_NaN	#3802	24	TSelf get_NaN()			0	#42		0	0	3286
-M	8	100708018	#3804	#3802	24	TSelf get_NegativeInfinity()			0	#42		0	0	3286
-M	8	100708019	#3805	#3802	24	TSelf get_NegativeZero()			0	#42		0	0	3286
-M	8	100708020	#3806	#3802	24	TSelf get_PositiveInfinity()			0	#42		0	0	3286
-M	8	100708021	Atan2	#3802	24	TSelf Atan2(TSelf, TSelf)		#3526	0	#42	y|x	2	0	1238
-M	8	100708022	Atan2Pi	#3802	24	TSelf Atan2Pi(TSelf, TSelf)		#3526	0	#42	y|x	2	0	1238
-M	8	100708023	#1716	#3802	24	TSelf BitDecrement(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708024	#1718	#3802	24	TSelf BitIncrement(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708025	#1720	#3802	24	TSelf FusedMultiplyAdd(TSelf, TSelf, TSelf)		#3566	0	#42	#854	3	0	1238
-M	8	100708026	#1723	#3802	24	TSelf Ieee754Remainder(TSelf, TSelf)		#3526	0	#42	#297	2	0	1238
+M	8	100708016	#3803	#3802	24	TSelf get_Epsilon()	TSelf		0	#42		0	0	3286
+M	8	100708017	get_NaN	#3802	24	TSelf get_NaN()	TSelf		0	#42		0	0	3286
+M	8	100708018	#3804	#3802	24	TSelf get_NegativeInfinity()	TSelf		0	#42		0	0	3286
+M	8	100708019	#3805	#3802	24	TSelf get_NegativeZero()	TSelf		0	#42		0	0	3286
+M	8	100708020	#3806	#3802	24	TSelf get_PositiveInfinity()	TSelf		0	#42		0	0	3286
+M	8	100708021	Atan2	#3802	24	TSelf Atan2(TSelf, TSelf)	TSelf	#3526	0	#42	y|x	2	0	1238
+M	8	100708022	Atan2Pi	#3802	24	TSelf Atan2Pi(TSelf, TSelf)	TSelf	#3526	0	#42	y|x	2	0	1238
+M	8	100708023	#1716	#3802	24	TSelf BitDecrement(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708024	#1718	#3802	24	TSelf BitIncrement(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708025	#1720	#3802	24	TSelf FusedMultiplyAdd(TSelf, TSelf, TSelf)	TSelf	#3566	0	#42	#854	3	0	1238
+M	8	100708026	#1723	#3802	24	TSelf Ieee754Remainder(TSelf, TSelf)	TSelf	#3526	0	#42	#297	2	0	1238
 M	8	100708027	ILogB	#3802	24	Int32 ILogB(TSelf)	#53	TSelf	0	#42	x	1	0	1238
-M	8	100708028	Lerp	#3802	24	TSelf Lerp(TSelf, TSelf, TSelf)		#3566	0	#42	#1727	3	0	214
-M	8	100708029	#1728	#3802	24	TSelf ReciprocalEstimate(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100708030	#1730	#3802	24	TSelf ReciprocalSqrtEstimate(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100708031	ScaleB	#3802	24	TSelf ScaleB(TSelf, Int32)		#3529	0	#42	x|n	2	0	1238
-M	16	385881986	Epsilon	#3802	24	TSelf Epsilon			0	#343		0	0	0
-M	16	385881987	NaN	#3802	24	TSelf NaN			0	#343		0	0	0
-M	16	385881988	#1834	#3802	24	TSelf NegativeInfinity			0	#343		0	0	0
-M	16	385881989	#1838	#3802	24	TSelf NegativeZero			0	#343		0	0	0
-M	16	385881990	#1836	#3802	24	TSelf PositiveInfinity			0	#343		0	0	0
+M	8	100708028	Lerp	#3802	24	TSelf Lerp(TSelf, TSelf, TSelf)	TSelf	#3566	0	#42	#1727	3	0	214
+M	8	100708029	#1728	#3802	24	TSelf ReciprocalEstimate(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100708030	#1730	#3802	24	TSelf ReciprocalSqrtEstimate(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100708031	ScaleB	#3802	24	TSelf ScaleB(TSelf, Int32)	TSelf	#3529	0	#42	x|n	2	0	1238
+M	16	385881986	Epsilon	#3802	24	TSelf Epsilon	TSelf		0	#343		0	0	0
+M	16	385881987	NaN	#3802	24	TSelf NaN	TSelf		0	#343		0	0	0
+M	16	385881988	#1834	#3802	24	TSelf NegativeInfinity	TSelf		0	#343		0	0	0
+M	16	385881989	#1838	#3802	24	TSelf NegativeZero	TSelf		0	#343		0	0	0
+M	16	385881990	#1836	#3802	24	TSelf PositiveInfinity	TSelf		0	#343		0	0	0
 R	9253,9254,9255,9256,9257,9258,9259,9260,9261,9262,9263,9264,9265,9266,9267,9268,9269,9270,9271,9272,9273
 S	91914ee5-85ae-38c2-8f9d-dddead83ac2e
 S	System.Numerics.IFloatingPointConstants`1[[System.Single@C]]|System.Numerics.INumberBase`1[[System.Single@C]]|System.Numerics.IAdditionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.Numerics.IAdditiveIdentity`2[[System.Single@C],[System.Single@C]]|System.Numerics.IDecrementOperators`1[[System.Single@C]]|System.Numerics.IDivisionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.IEquatable`1[[System.Single@C]]|System.Numerics.IEqualityOperators`3[[System.Single@C],[System.Single@C],[System.Boolean@C]]|System.Numerics.IIncrementOperators`1[[System.Single@C]]|System.Numerics.IMultiplicativeIdentity`2[[System.Single@C],[System.Single@C]]|System.Numerics.IMultiplyOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.ISpanFormattable|System.IFormattable|System.ISpanParsable`1[[System.Single@C]]|System.IParsable`1[[System.Single@C]]|System.Numerics.ISubtractionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.Numerics.IUnaryPlusOperators`2[[System.Single@C],[System.Single@C]]|System.Numerics.IUnaryNegationOperators`2[[System.Single@C],[System.Single@C]]|System.IUtf8SpanFormattable|System.IUtf8SpanParsable`1[[System.Single@C]]
@@ -16049,12 +16049,12 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644126	0	None	#3809
-M	8	100707978	Exp	#3809	24	TSelf Exp(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100707979	ExpM1	#3809	24	TSelf ExpM1(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100707980	Exp2	#3809	24	TSelf Exp2(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100707981	Exp2M1	#3809	24	TSelf Exp2M1(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100707982	Exp10	#3809	24	TSelf Exp10(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100707983	Exp10M1	#3809	24	TSelf Exp10M1(TSelf)		TSelf	0	#42	x	1	0	214
+M	8	100707978	Exp	#3809	24	TSelf Exp(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100707979	ExpM1	#3809	24	TSelf ExpM1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100707980	Exp2	#3809	24	TSelf Exp2(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100707981	Exp2M1	#3809	24	TSelf Exp2M1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100707982	Exp10	#3809	24	TSelf Exp10(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100707983	Exp10M1	#3809	24	TSelf Exp10M1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
 R	9280,9281,9282,9283,9284,9285
 S	980c3d6e-36ae-3299-80ff-7154827f23f0
 S	System.Numerics.INumberBase`1[[System.Single@C]]|System.Numerics.IAdditionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.Numerics.IAdditiveIdentity`2[[System.Single@C],[System.Single@C]]|System.Numerics.IDecrementOperators`1[[System.Single@C]]|System.Numerics.IDivisionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.IEquatable`1[[System.Single@C]]|System.Numerics.IEqualityOperators`3[[System.Single@C],[System.Single@C],[System.Boolean@C]]|System.Numerics.IIncrementOperators`1[[System.Single@C]]|System.Numerics.IMultiplicativeIdentity`2[[System.Single@C],[System.Single@C]]|System.Numerics.IMultiplyOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.ISpanFormattable|System.IFormattable|System.ISpanParsable`1[[System.Single@C]]|System.IParsable`1[[System.Single@C]]|System.Numerics.ISubtractionOperators`3[[System.Single@C],[System.Single@C],[System.Single@C]]|System.Numerics.IUnaryPlusOperators`2[[System.Single@C],[System.Single@C]]|System.Numerics.IUnaryNegationOperators`2[[System.Single@C],[System.Single@C]]|System.IUtf8SpanFormattable|System.IUtf8SpanParsable`1[[System.Single@C]]
@@ -16081,12 +16081,12 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644128	0	None	#3813
-M	8	#3814	get_E	#3813	24	TSelf get_E()			0	#42		0	0	3286
-M	8	#3815	get_Pi	#3813	24	TSelf get_Pi()			0	#42		0	0	3286
-M	8	#3816	get_Tau	#3813	24	TSelf get_Tau()			0	#42		0	0	3286
-M	16	#3817	E	#3813	24	TSelf E			0	#343		0	0	0
-M	16	#3818	Pi	#3813	24	TSelf Pi			0	#343		0	0	0
-M	16	#3819	Tau	#3813	24	TSelf Tau			0	#343		0	0	0
+M	8	#3814	get_E	#3813	24	TSelf get_E()	TSelf		0	#42		0	0	3286
+M	8	#3815	get_Pi	#3813	24	TSelf get_Pi()	TSelf		0	#42		0	0	3286
+M	8	#3816	get_Tau	#3813	24	TSelf get_Tau()	TSelf		0	#42		0	0	3286
+M	16	#3817	E	#3813	24	TSelf E	TSelf		0	#343		0	0	0
+M	16	#3818	Pi	#3813	24	TSelf Pi	TSelf		0	#343		0	0	0
+M	16	#3819	Tau	#3813	24	TSelf Tau	TSelf		0	#343		0	0	0
 R	9292,9293,9294,9295,9296,9297
 S	4bf798ec-9f9a-371b-b569-883a4806feb6
 S	System.Numerics.IFloatingPoint`1
@@ -16182,15 +16182,15 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644127	0	None	#3821
-M	8	#3822	#1688	#3821	24	TSelf Ceiling(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	#3823	#1690	#3821	24	TInteger ConvertToInteger[TInteger](TSelf)		TSelf	1	#42	value	1	0	214
-M	8	#3824	#1692	#3821	24	TInteger ConvertToIntegerNative[TInteger](TSelf)		TSelf	1	#42	value	1	0	214
-M	8	#3825	Floor	#3821	24	TSelf Floor(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	#3826	Round	#3821	24	TSelf Round(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	#3827	Round	#3821	24	TSelf Round(TSelf, Int32)		#3529	0	#42	#1698	2	0	214
-M	8	#3828	Round	#3821	24	TSelf Round(TSelf, System.MidpointRounding)		TSelf|System.MidpointRounding	0	#42	x|mode	2	0	214
-M	8	#3829	Round	#3821	24	TSelf Round(TSelf, Int32, System.MidpointRounding)		TSelf|System.Int32|System.MidpointRounding	0	#42	#1703	3	0	1238
-M	8	#3830	#1704	#3821	24	TSelf Truncate(TSelf)		TSelf	0	#42	x	1	0	214
+M	8	#3822	#1688	#3821	24	TSelf Ceiling(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	#3823	#1690	#3821	24	TInteger ConvertToInteger[TInteger](TSelf)	TInteger	TSelf	1	#42	value	1	0	214
+M	8	#3824	#1692	#3821	24	TInteger ConvertToIntegerNative[TInteger](TSelf)	TInteger	TSelf	1	#42	value	1	0	214
+M	8	#3825	Floor	#3821	24	TSelf Floor(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	#3826	Round	#3821	24	TSelf Round(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	#3827	Round	#3821	24	TSelf Round(TSelf, Int32)	TSelf	#3529	0	#42	#1698	2	0	214
+M	8	#3828	Round	#3821	24	TSelf Round(TSelf, System.MidpointRounding)	TSelf	TSelf|System.MidpointRounding	0	#42	x|mode	2	0	214
+M	8	#3829	Round	#3821	24	TSelf Round(TSelf, Int32, System.MidpointRounding)	TSelf	TSelf|System.Int32|System.MidpointRounding	0	#42	#1703	3	0	1238
+M	8	#3830	#1704	#3821	24	TSelf Truncate(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
 M	8	#3831	#3832	#3821	20	#3833	#53		0	#42		0	0	1478
 M	8	#3834	#3835	#3821	20	#3836	#53		0	#42		0	0	1478
 M	8	#3837	#3838	#3821	20	#3839	#53		0	#42		0	0	1478
@@ -16236,12 +16236,12 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644130	0	None	#3876
-M	8	100708032	Acosh	#3876	24	TSelf Acosh(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708033	Asinh	#3876	24	TSelf Asinh(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708034	Atanh	#3876	24	TSelf Atanh(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708035	Cosh	#3876	24	TSelf Cosh(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708036	Sinh	#3876	24	TSelf Sinh(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708037	Tanh	#3876	24	TSelf Tanh(TSelf)		TSelf	0	#42	x	1	0	1238
+M	8	100708032	Acosh	#3876	24	TSelf Acosh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708033	Asinh	#3876	24	TSelf Asinh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708034	Atanh	#3876	24	TSelf Atanh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708035	Cosh	#3876	24	TSelf Cosh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708036	Sinh	#3876	24	TSelf Sinh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708037	Tanh	#3876	24	TSelf Tanh(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
 R	9364,9365,9366,9367,9368,9369
 S	6c148fe8-844d-368a-94a2-955639abd5c4
 S	System.Numerics.ILogarithmicFunctions`1
@@ -16262,13 +16262,13 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644132	0	None	#3878
-M	8	100708040	Log	#3878	24	TSelf Log(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708041	Log	#3878	24	TSelf Log(TSelf, TSelf)		#3526	0	#42	#1741	2	0	1238
-M	8	100708042	LogP1	#3878	24	TSelf LogP1(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100708043	Log2	#3878	24	#3538		TSelf	0	#42	x	1	0	1238
-M	8	100708044	Log2P1	#3878	24	TSelf Log2P1(TSelf)		TSelf	0	#42	x	1	0	214
-M	8	100708045	Log10	#3878	24	#3528		TSelf	0	#42	x	1	0	1238
-M	8	100708046	Log10P1	#3878	24	TSelf Log10P1(TSelf)		TSelf	0	#42	x	1	0	214
+M	8	100708040	Log	#3878	24	TSelf Log(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708041	Log	#3878	24	TSelf Log(TSelf, TSelf)	TSelf	#3526	0	#42	#1741	2	0	1238
+M	8	100708042	LogP1	#3878	24	TSelf LogP1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100708043	Log2	#3878	24	#3538	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708044	Log2P1	#3878	24	TSelf Log2P1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
+M	8	100708045	Log10	#3878	24	#3528	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708046	Log10P1	#3878	24	TSelf Log10P1(TSelf)	TSelf	TSelf	0	#42	x	1	0	214
 R	9377,9378,9379,9380,9381,9382,9383
 S	6e25d196-56c8-3314-bac5-1e648b72acee
 S	System.Numerics.IPowerFunctions`1
@@ -16281,7 +16281,7 @@ T	#3880		#26	#27	#3879	33557230	#3189	#3190	#3447		#3731	#3880	TSelf				#-
 B	0	#-
 B	1	#-
 P	TSelf	704644144	0	None	#3880
-M	8	#1630	Pow	#3880	24	TSelf Pow(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
+M	8	#1630	Pow	#3880	24	TSelf Pow(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
 R	9385
 S	2629b34c-421f-3e8e-b14a-b3df0a3168a8
 S	System.Numerics.IRootFunctions`1
@@ -16297,10 +16297,10 @@ T	#3882		#26	#27	#3881	33557231	#3189	#3190	#3447		#3810	#3882	TSelf				#-
 B	0	#-
 B	1	#-
 P	TSelf	704644145	0	None	#3882
-M	8	100708111	Cbrt	#3882	24	TSelf Cbrt(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708112	Hypot	#3882	24	TSelf Hypot(TSelf, TSelf)		#3526	0	#42	x|y	2	0	1238
-M	8	100708113	RootN	#3882	24	TSelf RootN(TSelf, Int32)		#3529	0	#42	x|n	2	0	1238
-M	8	100708114	Sqrt	#3882	24	TSelf Sqrt(TSelf)		TSelf	0	#42	x	1	0	1238
+M	8	100708111	Cbrt	#3882	24	TSelf Cbrt(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708112	Hypot	#3882	24	TSelf Hypot(TSelf, TSelf)	TSelf	#3526	0	#42	x|y	2	0	1238
+M	8	100708113	RootN	#3882	24	TSelf RootN(TSelf, Int32)	TSelf	#3529	0	#42	x|n	2	0	1238
+M	8	100708114	Sqrt	#3882	24	TSelf Sqrt(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
 R	9390,9391,9392,9393
 S	830c37c1-79c8-348c-9ad5-f0c927b9b566
 S	System.Numerics.ITrigonometricFunctions`1
@@ -16330,22 +16330,22 @@ A	#33	#60
 B	0	#33
 B	1	#33
 P	TSelf	704644153	0	None	#3884
-M	8	100708121	Acos	#3884	24	TSelf Acos(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708122	AcosPi	#3884	24	TSelf AcosPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708123	Asin	#3884	24	TSelf Asin(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708124	AsinPi	#3884	24	TSelf AsinPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708125	Atan	#3884	24	TSelf Atan(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708126	AtanPi	#3884	24	TSelf AtanPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708127	Cos	#3884	24	TSelf Cos(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708128	CosPi	#3884	24	TSelf CosPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708129	#1808	#3884	24	TSelf DegreesToRadians(TSelf)		TSelf	0	#42	degrees	1	0	214
-M	8	100708130	#1810	#3884	24	TSelf RadiansToDegrees(TSelf)		TSelf	0	#42	radians	1	0	214
-M	8	100708131	Sin	#3884	24	TSelf Sin(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708132	SinCos	#3884	24	System.ValueTuple`2[TSelf,TSelf] SinCos(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708133	#1815	#3884	24	System.ValueTuple`2[TSelf,TSelf] SinCosPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708134	SinPi	#3884	24	TSelf SinPi(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708135	Tan	#3884	24	TSelf Tan(TSelf)		TSelf	0	#42	x	1	0	1238
-M	8	100708136	TanPi	#3884	24	TSelf TanPi(TSelf)		TSelf	0	#42	x	1	0	1238
+M	8	100708121	Acos	#3884	24	TSelf Acos(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708122	AcosPi	#3884	24	TSelf AcosPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708123	Asin	#3884	24	TSelf Asin(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708124	AsinPi	#3884	24	TSelf AsinPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708125	Atan	#3884	24	TSelf Atan(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708126	AtanPi	#3884	24	TSelf AtanPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708127	Cos	#3884	24	TSelf Cos(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708128	CosPi	#3884	24	TSelf CosPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708129	#1808	#3884	24	TSelf DegreesToRadians(TSelf)	TSelf	TSelf	0	#42	degrees	1	0	214
+M	8	100708130	#1810	#3884	24	TSelf RadiansToDegrees(TSelf)	TSelf	TSelf	0	#42	radians	1	0	214
+M	8	100708131	Sin	#3884	24	TSelf Sin(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708132	SinCos	#3884	24	System.ValueTuple`2[TSelf,TSelf] SinCos(TSelf)	System.ValueTuple`2[TSelf,TSelf]	TSelf	0	#42	x	1	0	1238
+M	8	100708133	#1815	#3884	24	System.ValueTuple`2[TSelf,TSelf] SinCosPi(TSelf)	System.ValueTuple`2[TSelf,TSelf]	TSelf	0	#42	x	1	0	1238
+M	8	100708134	SinPi	#3884	24	TSelf SinPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708135	Tan	#3884	24	TSelf Tan(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
+M	8	100708136	TanPi	#3884	24	TSelf TanPi(TSelf)	TSelf	TSelf	0	#42	x	1	0	1238
 R	9410,9411,9412,9413,9414,9415,9416,9417,9418,9419,9420,9421,9422,9423,9424,9425
 T	#1635		#26	#27	#3721	#3722	#3189	#3190	#3445			#3723	#648				#-
 A	#33	#60
@@ -16528,7 +16528,7 @@ M	8	100670609	#3921	#3886	24	#3922	#53		0	#42		0	0	3286
 M	8	100670610	#3923	#3886	24	#3924	#53		0	#42		0	0	3286
 M	8	100670611	#3925	#3886	24	#3926	#53		0	#42		0	0	3286
 M	8	100670612	#3927	#3886	24	#3928	#645		0	#42		0	0	3286
-M	8	100670613	#3929	#3886	24	TSelf BitsToFloat(UInt64)		#645	0	#42	bits	1	0	1238
+M	8	100670613	#3929	#3886	24	TSelf BitsToFloat(UInt64)	TSelf	#645	0	#42	bits	1	0	1238
 M	8	100670614	#3930	#3886	24	UInt64 FloatToBits(TSelf)	#645	TSelf	0	#42	value	1	0	1238
 M	8	100670615	#3931	#3886	24	#3932	#53		0	#42		0	0	3286
 M	8	100670616	#3933	#3886	24	#3934	#53		0	#42		0	0	3286
@@ -17433,12 +17433,12 @@ A	#542	#2466
 B	0	#3194
 B	1	#3194
 P	T	704644080	0	None	#-
-M	8	100705330	#2479	#3989	20	#2621		#53	0	#42	index	1	0	3526
+M	8	100705330	#2479	#3989	20	#2621	T	#53	0	#42	index	1	0	3526
 M	8	100705331	#2481	#3989	20	#2622	#43	#2623	0	#42	#467	2	0	3526
 M	8	100705332	#506	#3989	20	#2629	#53	T	0	#42	item	1	0	1478
 M	8	100705333	Insert	#3989	20	#2630	#43	#2623	0	#42	#2598	2	0	1478
 M	8	100705334	#2525	#3989	20	#2526	#43	#53	0	#42	index	1	0	1478
-M	16	385881670	Item	#3989	84	#2632		#53	0	#343	index	1	0	0
+M	16	385881670	Item	#3989	84	#2632	T	#53	0	#343	index	1	0	0
 R	9976,9977,9978,9979,9980,9981
 S	4e0ba8e9-c074-3990-be19-ef596ec42b01
 S	System.Collections.Generic.IEnumerable`1[[System.String@C]]|System.Collections.IEnumerable
@@ -17494,8 +17494,8 @@ A	#542	#2466
 B	0	#3194
 B	1	#3194
 P	T	704644084	1	Covariant	#-
-M	8	#2587	#2479	#3995	20	#2621		#53	0	#42	index	1	0	3526
-M	16	385881675	Item	#3995	84	#2632		#53	0	#343	index	1	0	0
+M	8	#2587	#2479	#3995	20	#2621	T	#53	0	#42	index	1	0	3526
+M	16	385881675	Item	#3995	84	#2632	T	#53	0	#343	index	1	0	0
 R	10003,10004
 S	476ef854-57e0-3feb-908b-5ca9913352c0
 S	System.Collections.Generic.IReadOnlyCollection`1
@@ -17690,7 +17690,7 @@ P	#4004	704644062	34	#3452	#-
 P	T	704644063	32	AllowByRefLike	#-
 M	8	100705294	Equals	#4001	20	Boolean Equals(TAlternate, T)	#48	TAlternate|T	0	#42	#4002	2	0	1478
 M	8	100705295	#51	#4001	20	Int32 GetHashCode(TAlternate)	#53	#4004	0	#42	#4003	1	0	1478
-M	8	100705296	Create	#4001	20	T Create(TAlternate)		#4004	0	#42	#4003	1	0	1478
+M	8	100705296	Create	#4001	20	T Create(TAlternate)	T	#4004	0	#42	#4003	1	0	1478
 R	10072,10073,10074
 T	#2484		#26	#27	35d574bf-7a4f-3588-8c19-12212a0fe4dc	33557049	#3189	#3190	#3191		#522						#-
 A	#33	#60
@@ -17721,8 +17721,8 @@ A	#4008	#4009
 B	0	#4008
 B	1	#4008
 P	T	704644078	33	#3448	#-
-M	8	#3361	#2668	#4007	20	#3378			0	#42		0	0	3526
-M	16	#4010	#2672	#4007	20	T Current			0	#343		0	0	0
+M	8	#3361	#2668	#4007	20	#3378	T		0	#42		0	0	3526
+M	16	#4010	#2672	#4007	20	T Current	T		0	#343		0	0	0
 R	10083,10084
 T	#3364		#26	#27	#3443	#3444	#3189	#3190	#3445		#412	#3446	#582				#-
 B	0	#-

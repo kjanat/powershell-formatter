@@ -5,7 +5,7 @@ use super::*;
 use pwsh_runtime::enums::GenericParameterAttributes as Attributes;
 
 // Split at commas outside nested argument lists and array ranks.
-fn arguments(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn arguments(text: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0usize;
     text.split(move |c| match c {
         '[' => {
@@ -39,7 +39,7 @@ pub(super) fn type_arguments(name: &str) -> Vec<&str> {
         .collect()
 }
 
-fn constructed(definition: &str, args: &[impl AsRef<str>]) -> String {
+pub(super) fn constructed(definition: &str, args: &[impl AsRef<str>]) -> String {
     let entries = args
         .iter()
         .map(|arg| {
@@ -173,6 +173,11 @@ pub(super) fn make(def: &Type, args: &[String]) -> Result<String, String> {
             ));
         }
     }
+    if args.iter().enumerate().all(|(index, name)| {
+        parameter(name).is_some_and(|p| p.index == index && p.owner.name == def.name)
+    }) {
+        return Ok(def.name.to_owned());
+    }
     let result = constructed(def.name, args);
     for (index, (arg, param)) in args.iter().zip(def.parameters).enumerate() {
         if !satisfies(param, arg, def.name, &result) {
@@ -241,23 +246,9 @@ pub(super) fn interfaces(name: &str) -> Option<String> {
     if args.is_empty() || args.len() != def.parameters.len() {
         return None;
     }
+    let substitution = Substitution::new(name);
     let interfaces = parts(def.interfaces)
-        .map(|template| {
-            let Some((interface, body)) =
-                template.strip_suffix(']').and_then(|s| s.split_once('['))
-            else {
-                return template.to_owned();
-            };
-            let values = arguments(body)
-                .map(|n| {
-                    def.parameters
-                        .iter()
-                        .position(|p| p.name == n)
-                        .map_or(n, |i| args[i])
-                })
-                .collect::<Vec<_>>();
-            constructed(interface, &values)
-        })
+        .map(|t| substitution.resolve(t))
         .collect::<Vec<_>>();
     Some(interfaces.join("|"))
 }
@@ -307,4 +298,56 @@ pub(super) fn variant(actual: &str, target: &str, vector: bool, choices: &mut Ve
     }
     choices.push(checks);
     false
+}
+
+// Type.ToString omits assembly qualification even for arguments outside
+// CoreLib. Walk the shape iteratively, preserving element-type suffixes.
+pub(in crate::members) fn generic_display(name: &str) -> Option<String> {
+    enum Part<'a> {
+        Type(&'a str),
+        Literal(&'a str),
+    }
+    if !name.contains("[[") && !name.starts_with('!') && !root(name).contains('`') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut work = vec![Part::Type(name)];
+    while let Some(part) = work.pop() {
+        let name = match part {
+            Part::Type(name) => name,
+            Part::Literal(text) => {
+                out.push_str(text);
+                continue;
+            }
+        };
+        let inner = root(name);
+        let suffix = &name[inner.len()..];
+        if let Some(param) = parameter_name(inner) {
+            out.push_str(param);
+            out.push_str(suffix);
+            continue;
+        }
+        let args = if inner.contains("[[") {
+            type_arguments(inner)
+        } else if let Some(t) = catalog::lookup(inner).filter(|t| t.name == t.definition) {
+            parts(t.arguments).collect()
+        } else {
+            Vec::new()
+        };
+        if args.is_empty() {
+            out.push_str(name);
+            continue;
+        }
+        out.push_str(generic(inner));
+        out.push('[');
+        work.push(Part::Literal(suffix));
+        work.push(Part::Literal("]"));
+        for (i, arg) in args.into_iter().enumerate().rev() {
+            work.push(Part::Type(arg));
+            if i != 0 {
+                work.push(Part::Literal(","));
+            }
+        }
+    }
+    Some(out)
 }

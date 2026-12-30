@@ -55,6 +55,17 @@ upgrade when possible. An unavailable ICU build fails generation.
 
 ### Host behavior
 
+`make check-icu` runs the same [fixed probes](../tests/powershell-oracle/icu-probes.ps1)
+in separate processes with each ICU build in `mise.toml`. It first compares
+PowerShell output to the [baseline](../tests/powershell-oracle/icu-baseline.json)
+and [comparison](../tests/powershell-oracle/icu-comparison.json) recordings.
+The Rust tests check the loaded ICU version and execute the recorded
+expressions. They exercise the literal and constructor comparers, keys
+inserted before index promotion, updates, deletion and Canadian English
+short dates. Run `make refresh-icu` to update just these recordings.
+The full PowerShell refresh includes both. The comparison profile cannot
+publish the baseline runtime tables or execution recording.
+
 The [host probes](../tests/powershell-oracle/check-host.ps1) run separately on
 Linux, macOS and Windows with the system's globalization and zone data. CI
 reports the historical Brussels offset, the upper calendar bound, Canadian

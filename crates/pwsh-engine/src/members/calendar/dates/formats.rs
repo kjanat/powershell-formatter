@@ -2,7 +2,7 @@ use super::*;
 use crate::members::calendar::culture;
 
 impl Call<'_> {
-    pub(super) fn format(
+    pub(in crate::members::calendar) fn format(
         &self,
         frame: &mut Frame<'_>,
         d: DateTime,
@@ -30,10 +30,12 @@ impl Call<'_> {
             _ => return Err(self.missing()),
         };
         let name = match provider {
-            Value::Null => Rc::from("en-US"),
+            Value::Null => pwsh_runtime::current_culture(),
             Value::Culture(c) => c.format_name(true),
             Value::CultureComponent(c) if c.type_name == "DateTimeFormatInfo" => c.name.clone(),
-            Value::CultureComponent(c) if c.type_name == "NumberFormatInfo" => Rc::from("en-US"),
+            Value::CultureComponent(c) if c.type_name == "NumberFormatInfo" => {
+                pwsh_runtime::current_culture()
+            }
             _ => return Err(self.missing()),
         };
         let p = culture::profile(&name).ok_or_else(|| self.missing())?;

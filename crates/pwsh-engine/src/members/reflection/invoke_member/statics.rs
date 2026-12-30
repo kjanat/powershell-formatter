@@ -64,9 +64,17 @@ pub(super) fn create(
                 .collect::<Result<Vec<_>, _>>()?;
             Value::from_utf16(&units)
         }
-        ("System.Collections.Hashtable", []) => Value::Object(frame.dictionary(Order::Unordered)),
+        ("System.Collections.Hashtable", []) => {
+            Value::Object(frame.dictionary_with_comparer(
+                Order::Unordered,
+                pwsh_runtime::DictionaryComparer::Default,
+            ))
+        }
         ("System.Collections.Specialized.OrderedDictionary", []) => {
-            Value::Object(frame.dictionary(Order::Ordered))
+            Value::Object(frame.dictionary_with_comparer(
+                Order::Ordered,
+                pwsh_runtime::DictionaryComparer::Default,
+            ))
         }
         ("System.Collections.Specialized.StringCollection", []) => {
             Value::Object(frame.string_collection(Vec::new()))
@@ -86,7 +94,7 @@ fn concatenate(
             result.extend_from_slice(separator)
         }
         match v {
-            Value::Null => {}
+            Value::Null | Value::NullString => {}
             Value::Char(c) => result.push(*c),
             Value::Utf16(s) => result.extend_from_slice(s),
             Value::String(s) => result.extend(s.encode_utf16()),

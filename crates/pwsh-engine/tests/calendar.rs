@@ -8,6 +8,7 @@ use std::ops::ControlFlow::Continue;
 
 fn events(zone: TimeZone, source: &str) -> Vec<Result<Value, &'static str>> {
     let mut session = Session::default();
+    session.set_culture("en-US");
     session.set_time_zone(zone);
     let mut records = Vec::new();
     let state = run_with_streams(&mut session, source, |result| {
@@ -639,5 +640,30 @@ fn cloned_culture_shares_only_the_comparison_service() {
     "#
         ),
         vec![Value::Boolean(true), Value::Boolean(false)]
+    );
+}
+
+#[test]
+fn datetime_kind_rejects_a_char_even_when_the_digit_is_a_valid_kind() {
+    assert_eq!(
+        events(
+            TimeZone::default(),
+            r#"
+            [datetime]::new(0, [char]49)
+            [datetime]::new(0, [char]85)
+            [datetime]::new([dateonly]::MinValue, [timeonly]::MinValue, [char]49)
+            [datetime]::new([dateonly]::MinValue, [timeonly]::MinValue, '1').Kind.ToString()
+            [datetime]::new(0, '1').Kind.ToString()
+            [datetime]::new(0, 1).Kind.ToString()
+        "#
+        ),
+        [
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Err("MethodArgumentConversionInvalidCastArgument"),
+            Ok(text("Utc")),
+            Ok(text("Utc")),
+            Ok(text("Utc")),
+        ]
     );
 }

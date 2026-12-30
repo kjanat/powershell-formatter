@@ -41,8 +41,41 @@ pub(super) fn parameter(name: &str) -> Option<Parameter> {
         index,
     })
 }
+// Method-owned parameters have a different identity from parameters
+// on the containing type, even when the source names are equal.
+pub(super) struct MethodParameter {
+    pub member: &'static catalog::Member,
+    pub index: usize,
+    pub name: &'static str,
+}
+
+pub(super) fn method_parameters(m: &catalog::Member) -> impl Iterator<Item = &'static str> {
+    let names = (m.generic != 0)
+        .then(|| m.text.split_once(m.name))
+        .flatten()
+        .and_then(|(_, suffix)| suffix.strip_prefix('['))
+        .and_then(|args| args.split_once("]("))
+        .map_or("", |(params, _)| params);
+    names.split(',').filter(|s| !s.is_empty())
+}
+
+pub(super) fn method_parameter(name: &str) -> Option<MethodParameter> {
+    let (index, rest) = name.strip_prefix("!!")?.split_once(':')?;
+    let (token, owner) = rest.split_once(':')?;
+    let member = catalog::lookup(owner)?.member(token.parse().ok()?)?;
+    let index = index.parse().ok()?;
+    let name = method_parameters(member).nth(index)?;
+    Some(MethodParameter {
+        member,
+        index,
+        name,
+    })
+}
+
 pub(in crate::members) fn parameter_name(name: &str) -> Option<&'static str> {
-    parameter(name).map(|p| p.parameter.name)
+    parameter(name)
+        .map(|p| p.parameter.name)
+        .or_else(|| method_parameter(name).map(|p| p.name))
 }
 
 pub(super) fn generic_arguments(name: &str) -> Vec<Value> {
@@ -56,7 +89,7 @@ pub(super) fn generic_arguments(name: &str) -> Vec<Value> {
     }
     generics::type_arguments(name).into_iter().map(ty).collect()
 }
-fn root(mut name: &str) -> &str {
+pub(super) fn root(mut name: &str) -> &str {
     while let Some(inner) = element(name) {
         name = inner;
     }
@@ -69,14 +102,20 @@ pub(super) fn simple(name: &str) -> &str {
 
 pub(super) fn simple_name(name: &str) -> String {
     let inner = root(name);
-    format!("{}{}", simple(inner), &name[inner.len()..])
+    format!(
+        "{}{}",
+        parameter_name(inner).unwrap_or_else(|| simple(inner)),
+        &name[inner.len()..]
+    )
 }
 
 // A compound type lives in the module of its element. A constructed
 // generic lives in the module of the definition, independent of arguments.
 fn defining_type(name: &str) -> Option<&'static Type> {
     let name = root(name);
-    catalog::lookup(generic(name)).or_else(|| parameter(name).map(|p| p.owner))
+    catalog::lookup(generic(name))
+        .or_else(|| parameter(name).map(|p| p.owner))
+        .or_else(|| method_parameter(name).and_then(|p| catalog::lookup(p.member.declaring)))
 }
 
 pub(super) fn module(name: &str) -> &'static str {
@@ -213,17 +252,40 @@ fn direct_match(
         (candidate, target) = (a, b);
     }
 }
+pub(super) fn contains_parameters(name: &str) -> bool {
+    let mut pending = vec![root(name)];
+    while let Some(t) = pending.pop() {
+        if parameter_name(t).is_some()
+            || catalog::lookup(t).is_some_and(|def| def.name == def.definition)
+        {
+            return true;
+        }
+        if t.contains("[[") {
+            pending.extend(generics::type_arguments(t).into_iter().map(root));
+        }
+    }
+    false
+}
 pub(super) fn const_flag(name: &str, key: Property) -> Option<bool> {
     let flag = catalog::flag_bit(key)?;
     if let Some(t) = catalog::lookup(name) {
         return Some(t.flag(flag));
     }
-    if parameter(name).is_some() {
+    if key == Property::ContainsGenericParameters {
+        return Some(contains_parameters(name));
+    }
+    if parameter_name(name).is_some() {
+        if matches!(
+            key,
+            Property::IsGenericTypeParameter | Property::IsGenericMethodParameter
+        ) {
+            return Some(
+                (key == Property::IsGenericMethodParameter) == method_parameter(name).is_some(),
+            );
+        }
         return Some(matches!(
             key,
             Property::IsGenericParameter
-                | Property::IsGenericTypeParameter
-                | Property::ContainsGenericParameters
                 | Property::IsVisible
                 | Property::IsPublic
                 | Property::IsClass
@@ -238,9 +300,7 @@ pub(super) fn const_flag(name: &str, key: Property) -> Option<bool> {
     {
         return match key {
             Property::IsConstructedGenericType => Some(true),
-            Property::IsGenericTypeDefinition
-            | Property::ContainsGenericParameters
-            | Property::IsTypeDefinition => Some(false),
+            Property::IsGenericTypeDefinition | Property::IsTypeDefinition => Some(false),
             _ => Some(t.flag(flag)),
         };
     }

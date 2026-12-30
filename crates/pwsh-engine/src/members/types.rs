@@ -6,6 +6,8 @@ use super::*;
 use crate::data;
 use crate::data::Argument as _;
 use pwsh_runtime::EnumValue;
+use pwsh_runtime::Order;
+use pwsh_runtime::StringComparer;
 use pwsh_runtime::enums::EnumKind;
 use pwsh_runtime::enums::NativeEnum;
 use pwsh_runtime::enums::StreamingContextStates;
@@ -58,8 +60,8 @@ pub(crate) fn type_text(name: &str) -> String {
     format!("{alias}{suffix}")
 }
 
-pub(crate) fn comparer_type(mode: &StringComparison) -> &'static str {
-    match mode {
+pub(crate) fn comparer_type(mode: &pwsh_runtime::StringComparer) -> &'static str {
+    match mode.mode() {
         StringComparison::Ordinal => "System.OrdinalCaseSensitiveComparer",
         StringComparison::OrdinalIgnoreCase => "System.OrdinalIgnoreCaseComparer",
         _ => "System.CultureAwareComparer",
@@ -170,7 +172,7 @@ pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
 fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
     let ty = match short(name).as_str() {
         "hashtable" | "collections.hashtable" => "Collections.Hashtable".into(),
-        "management.automation.language.nullstring" => {
+        "nullstring" | "management.automation.language.nullstring" => {
             "Management.Automation.Language.NullString".into()
         }
         "array" => "Array".into(),
@@ -231,7 +233,7 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
     }
     let folded = key.to_ascii_lowercase();
     let value = match (short(name).as_str(), folded.as_str()) {
-        ("management.automation.language.nullstring", "value") => Value::NullString,
+        ("nullstring" | "management.automation.language.nullstring", "value") => Value::NullString,
         ("string", "empty") => string(""),
         ("double", "nan") => Value::Double(f64::NAN),
         ("double", "positiveinfinity") => Value::Double(f64::INFINITY),
@@ -240,14 +242,16 @@ pub(crate) fn static_value(name: &str, key: &str, span: Span) -> Result<Value, E
         ("single" | "float", "positiveinfinity") => Value::Single(f32::INFINITY),
         ("single" | "float", "negativeinfinity") => Value::Single(f32::NEG_INFINITY),
         ("cultureinfo" | "globalization.cultureinfo", "invariantculture") => {
-            Value::Culture(pwsh_runtime::CultureInfo::new("", true, false))
+            Value::Culture(pwsh_runtime::invariant_culture_info())
         }
-        ("cultureinfo" | "globalization.cultureinfo", "currentculture") => {
-            Value::Culture(pwsh_runtime::CultureInfo::new("en-US", true, true))
+        ("cultureinfo" | "globalization.cultureinfo", "currentculture" | "currentuiculture") => {
+            Value::Culture(pwsh_runtime::current_culture_info())
         }
-        ("stringcomparer", _) => {
-            Value::Comparer(StringComparison::named(key).ok_or(Error::Unsupported(span))?)
-        }
+        ("stringcomparer", _) => Value::Comparer(
+            StringComparison::named(key)
+                .ok_or(Error::Unsupported(span))?
+                .into(),
+        ),
         _ => return reflection::static_value(name, key).ok_or(Error::Unsupported(span)),
     };
     Ok(value)
@@ -308,6 +312,154 @@ pub(crate) fn construct(
     construct_with_capture(frame, name, key, args, span, |_, _, _| None)
 }
 
+fn create_comparer(
+    frame: &mut Frame<'_>,
+    source: &Value,
+    options: &Value,
+    span: Span,
+) -> Result<Value, Error> {
+    let exception = |id, detail: &str| Error::Invocation {
+        span,
+        id,
+        message: invoke::call_error("Create", 2, detail),
+    };
+    // The bool and CompareOptions overloads rank equally for integer and
+    // foreign enum arguments. String, char and floating operands bind bool.
+    let flags = match options {
+        Value::Enum(EnumValue::CompareOptions(flags)) => Some(*flags),
+        Value::Enum(_)
+        | Value::Int16(_)
+        | Value::Int32(_)
+        | Value::Int64(_)
+        | Value::Byte(_)
+        | Value::SByte(_)
+        | Value::UInt16(_)
+        | Value::UInt32(_)
+        | Value::UInt64(_) => return Err(Error::Invocation {
+            span,
+            id: "MethodCountCouldNotFindBest",
+            message:
+                r#"Multiple ambiguous overloads found for "Create" and the argument count: "2"."#
+                    .into(),
+        }),
+        _ => None,
+    };
+    let invalid = |detail: String| {
+        let text = diagnostic_text(frame, source, span);
+        Error::Invocation {
+            span,
+            id: "MethodArgumentConversionInvalidCastArgument",
+            message: format!(
+                r#"Cannot convert argument "culture", with value: "{text}", for "Create" to type "System.Globalization.CultureInfo": "Cannot convert value "{text}" to type "System.Globalization.CultureInfo". Error: "{detail}"""#
+            ),
+        }
+    };
+    let name = match source {
+        Value::Null | Value::AutomationNull => return Err(exception("ArgumentNullException", "Value cannot be null. (Parameter 'culture')")),
+        Value::Culture(c) => c.name(),
+        Value::String(name) => calendar::culture_info(name, true).ok_or_else(|| invalid(format!("Culture is not supported. (Parameter 'name')\n{name} is an invalid culture identifier.")))?.name(),
+        Value::Boolean(_) => return Err(invalid("Invalid cast from 'System.Boolean' to 'System.Globalization.CultureInfo'.".into())),
+        _ if let Some(id) = source.integer_as::<i32>() => calendar::culture_by_lcid(id).ok_or_else(||invalid(format!("Culture is not supported. (Parameter 'culture')\n{id} (0x{id:04x}) is an invalid culture identifier.")))?.into(),
+        _ => return Err(invalid(format!("Invalid cast from '{}' to 'System.Globalization.CultureInfo'.", type_name(frame,source,span)?)))
+    };
+    Ok(Value::Comparer(match flags {
+        Some(flags) => StringComparer::with_options(&name, flags).ok_or_else(|| {
+            exception(
+                "ArgumentException",
+                "Value of flags is invalid. (Parameter 'options')",
+            )
+        })?,
+        None => StringComparer::for_culture(&name, options.boolean(frame, span)?),
+    }))
+}
+
+fn dictionary(
+    frame: &mut Frame<'_>,
+    order: Order,
+    args: &[Value],
+    span: Span,
+    missing: impl Fn() -> Error,
+) -> Result<Value, Error> {
+    use pwsh_runtime::DictionaryComparer;
+    let exception = |id, detail: String| Error::Invocation {
+        id,
+        span,
+        message: invoke::call_error(".ctor", args.len(), &detail),
+    };
+    let mut pairs = Vec::new();
+    let (capacity, comparer) = match args {
+        [] => (0, None),
+        [c @ Value::Comparer(_)] => (0, Some(c)),
+        [Value::Null] if order == Order::Ordered => (0, None),
+        [Value::Null] => {
+            return Err(Error::Invocation {
+                id: "MethodCountCouldNotFindBest",
+                span,
+                message:
+                    r#"Multiple ambiguous overloads found for "new" and the argument count: "1"."#
+                        .into(),
+            });
+        }
+        [Value::Int32(n), rest @ ..] if rest.len() <= 1 => (*n, rest.first()),
+        [Value::Object(source), rest @ ..] if order == Order::Unordered && rest.len() <= 1 => {
+            let Object::Dictionary(d) = frame
+                .inspect(*source)
+                .map_err(|_| Error::InvalidArgumentHandle)?
+            else {
+                return Err(missing());
+            };
+            pairs.extend(d.entries().map(|(k, v)| (k.clone(), v.clone())));
+            (
+                i32::try_from(pairs.len()).map_err(|_| missing())?,
+                rest.first(),
+            )
+        }
+        _ => return Err(missing()),
+    };
+    let comparer = match comparer {
+        None | Some(Value::Null) => DictionaryComparer::Default,
+        Some(Value::Comparer(source)) => {
+            DictionaryComparer::new(source.clone()).ok_or(Error::Unsupported(span))?
+        }
+        _ => return Err(missing()),
+    };
+    if order == Order::Ordered {
+        return Ok(Value::Object(
+            frame.ordered_dictionary_with_capacity(comparer, capacity),
+        ));
+    }
+    let capacity = usize::try_from(capacity).map_err(|_| {
+        exception(
+            "ArgumentOutOfRangeException",
+            data::capacity_error(capacity),
+        )
+    })?;
+    let h = frame.dictionary_with_comparer(order, comparer);
+    frame.set_initial_capacity(h,capacity).map_err(|_|exception("ArgumentException",
+        "Hashtable's capacity overflowed and went negative. Check load factor, capacity and the current size of the table. (Parameter 'capacity')".into()
+    ))?;
+    // Hashtable(IDictionary) enumerates into a new store and rejects keys
+    // that compare equal under the new comparer. Clone retains the old one.
+    for (i, (key, value)) in pairs.into_iter().enumerate() {
+        if let Ok(Object::Dictionary(d)) = frame.inspect(h)
+            && let Some(original) = d.original_key(frame.key(&key))
+        {
+            return Err(exception(
+                "ArgumentException",
+                format!(
+                    "Item has already been added. Key in dictionary: '{}'  Key being added: '{}'",
+                    diagnostic_text(frame, original, span),
+                    diagnostic_text(frame, &key, span)
+                ),
+            ));
+        }
+        frame
+            .insert_key(h, i, key, value)
+            .map_err(|e| invoke::runtime_error(e, &exception))?;
+    }
+    Ok(Value::Object(h))
+}
+
 pub(crate) fn construct_with_capture(
     frame: &mut Frame<'_>,
     name: &str,
@@ -322,10 +474,52 @@ pub(crate) fn construct_with_capture(
         id: "MethodCountCouldNotFindBest",
         message: invoke::count_error(key, args.len()),
     };
+    if new {
+        let order = match short(name).as_str() {
+            "hashtable" | "collections.hashtable" => Some(Order::Unordered),
+            "ordered" | "collections.specialized.ordereddictionary" => Some(Order::Ordered),
+            _ => None,
+        };
+        if let Some(order) = order {
+            return dictionary(frame, order, args, span, missing);
+        }
+    }
     if new && name.ends_with(']') {
         return data::new_array(frame, name, args, span);
     }
     match (short(name).as_str(), args) {
+        ("stringcomparer", [source, options]) if key.eq_ignore_ascii_case("Create") => {
+            create_comparer(frame, source, options, span)
+        }
+        ("stringcomparer", [value]) if key.eq_ignore_ascii_case("FromComparison") => {
+            let exception = |id, detail: String| Error::Invocation {
+                span,
+                id,
+                message: invoke::call_error("FromComparison", 1, &detail),
+            };
+            let mode = strings::enum_argument::<StringComparison>(
+                frame,
+                value,
+                span,
+                "FromComparison",
+                "comparisonType",
+                &exception,
+                || Error::Invocation {
+                    span,
+                    id: "MethodArgumentConversionInvalidCastArgument",
+                    message: format!(
+                        r#"Cannot convert argument "comparisonType", with value: "", for "FromComparison" to type "System.StringComparison": "Cannot convert null to type "System.StringComparison" due to enumeration values that are not valid. Specify one of the following enumeration values and try again. The possible enumeration values are "{}".""#,
+                        StringComparison::NAMES.join(",")
+                    ),
+                },
+            )?;
+            Ok(Value::Comparer(mode.into()))
+        }
+        ("stringcomparer", _)
+            if key.eq_ignore_ascii_case("Create") || key.eq_ignore_ascii_case("FromComparison") =>
+        {
+            Err(missing())
+        }
         ("cultureinfo" | "globalization.cultureinfo", [Value::String(s)])
             if new || key.eq_ignore_ascii_case("GetCultureInfo") =>
         {

@@ -78,7 +78,10 @@ pub struct ManagedObject(Payload);
 impl ManagedObject {
     pub fn type_name(&self) -> String {
         match &self.0 {
-            Payload::Instance(o) => o.borrow().ty.get().full_name(),
+            Payload::Instance(o) => {
+                let o = o.borrow();
+                metadata::closed_name(&o.ty, &o.type_args, None)
+            }
             Payload::Method { .. } => "System.Management.Automation.PSMethod".into(),
         }
     }
@@ -130,6 +133,12 @@ pub(super) struct Runtime {
     heap: heap::Heap,
     objects: HashMap<*const (), Handle>,
     arrays: HashMap<Handle, hao_vm::Array>,
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.chars()
+        .map(super::ordinal_uppercase)
+        .eq(b.chars().map(super::ordinal_uppercase))
 }
 
 fn key(name: &str) -> String {
@@ -205,7 +214,7 @@ impl Target {
                 let method = m.get();
                 if method.is_public()
                     && method.is_static() == self.instance.is_none()
-                    && method.name.eq_ignore_ascii_case(name)
+                    && same_name(&method.name, name)
                     && !result
                         .iter()
                         .any(|it: &Entry<Method>| it.get().signature == method.signature)
@@ -294,7 +303,13 @@ impl Runtime {
                     })
                     .map(|a| self.signature(a.trim()))
                     .collect::<Result<Vec<_>>>()?;
-                (format!("{}`{}", key(base), types.len()), types)
+                let base = key(base);
+                let def = if self.types.contains_key(&base) && base.contains('`') {
+                    base
+                } else {
+                    format!("{base}`{}", types.len())
+                };
+                (def, types)
             } else {
                 (key(name), vec![])
             };
@@ -324,11 +339,11 @@ impl Runtime {
         inst: Instantiation,
         env: &environment::Environment,
     ) -> Result<Option<Vm>> {
-        let intrinsics = hao_vm::DefaultIntrinsics {
+        let intrinsics = heap::TracingIntrinsics(hao_vm::DefaultIntrinsics {
             env,
             io: None,
             resources: None,
-        };
+        });
         let machine = self.console.machine(self.limits.heap_bytes);
         let options = VmOptions {
             vm: Some(&machine),
@@ -385,6 +400,22 @@ impl Runtime {
 impl Frame<'_> {
     pub fn has_managed_type(&self, name: &str) -> bool {
         !self.session.managed.types.is_empty() && self.session.managed.target(name).is_ok()
+    }
+
+    /// Canonical CLR type name with closed arguments, as returned by Type.ToString.
+    pub fn managed_type_name(&self, name: &str) -> Option<String> {
+        if self.session.managed.types.is_empty() {
+            return None;
+        }
+        let target = self.session.managed.target(name).ok()?;
+        Some(metadata::closed_name(&target.ty, &target.types, None))
+    }
+
+    /// Type.FullName includes assembly identities for closed generic arguments.
+    pub fn managed_full_name(&self, name: &str) -> Option<String> {
+        let rt = &self.session.managed;
+        let target = rt.target(name).ok()?;
+        Some(metadata::closed_name(&target.ty, &target.types, Some(rt)))
     }
 
     pub fn is_managed(&self, receiver: &Value) -> bool {
@@ -463,7 +494,11 @@ impl Frame<'_> {
                 .invoke_managed(&receiver, &getter, &[], &[])?
                 .ok_or(ManagedError::Stale);
         }
-        let Some(method) = target.methods(name).into_iter().next() else {
+        let name = if let Some(method) = target.methods(name).into_iter().next() {
+            Rc::from(method.get().name.as_str())
+        } else if let Some(fallback) = target.fallback(name) {
+            Rc::from(fallback.name())
+        } else {
             return Ok(
                 if target.instance.is_some() && matches!(key(name).as_str(), "COUNT" | "LENGTH") {
                     Value::Int32(1)
@@ -472,7 +507,6 @@ impl Frame<'_> {
                 },
             );
         };
-        let name = Rc::from(method.get().name.as_str());
         Ok(Value::Object(self.allocate(Object::Managed(Box::new(
             ManagedObject(Payload::Method { receiver, name }),
         )))))
@@ -549,17 +583,11 @@ impl Frame<'_> {
             .iter()
             .map(|s| self.session.managed.signature(s))
             .collect::<Result<Vec<_>>>()?;
-        if target.instance.is_some() && generic.is_empty() && target.methods(name).is_empty() {
-            match (key(name).as_str(), args) {
-                ("GETTYPE", []) => {
-                    return Ok(Some(Value::Type(target.ty.get().full_name().into())));
-                }
-                ("TOSTRING", []) => {
-                    return Ok(Some(Value::String(target.ty.get().full_name().into())));
-                }
-                ("EQUALS", [other]) => return Ok(Some(Value::Boolean(receiver == other))),
-                _ => {}
-            }
+        if generic.is_empty()
+            && let Some(fallback) = target.fallback(name)
+            && target.methods(name).is_empty()
+        {
+            return fallback.invoke(&target, receiver, args).map(Some);
         }
         let (method, inst) = self.select_method(&target, name, &method_types, args, casts)?;
         let mut arguments = Vec::with_capacity(args.len() + 1);
@@ -607,15 +635,16 @@ impl Frame<'_> {
             failed: std::cell::Cell::new(false),
         };
         let result = self.session.managed.execute(method, &args, inst, &env);
+        let mut pending = bridge::Exports::default();
         let export = result
             .as_ref()
             .ok()
             .and_then(Option::as_ref)
-            .map(|v| self.export(v, &ret));
+            .map(|v| self.export(v, &ret, &mut pending));
         if let Some(Ok(Value::Object(h))) = &export {
             mirrors.push(*h)
         }
-        let sync = self.sync_arrays(mirrors);
+        let sync = self.sync_arrays(mirrors, pending);
         result?;
         sync?;
         if ret == Sig::VOID {

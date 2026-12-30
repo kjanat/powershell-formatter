@@ -2,9 +2,10 @@ using System;
 using System.Collections.Generic;
 
 namespace Example {
-    public interface ITransform { int Apply(int input); }
+    public interface ITransform { int Apply(int input); int MÉTHOD(); }
     public abstract class Transform : ITransform {
         public abstract int Apply(int input);
+        public int MÉTHOD() => 23;
         public int Twice(int input) => Apply(Apply(input));
     }
     public sealed class Counter : Transform {
@@ -60,6 +61,26 @@ namespace Example {
         public static long Utc() => DateTime.UtcNow.Ticks;
         public static void Unsupported() { GC.Collect(); }
         public static void Ignore(object[] graph) { }
+        public static object[] Covariant() => new string[]{"a"};
+        private static object[] graph;
+        public static object[] BadExport() {
+            graph = new object[3];
+            graph[0] = 7;
+            graph[1] = new List<int>{42};
+            graph[2] = graph;
+            return graph;
+        }
+        public static bool ListIntact() => graph[1] != null;
+        public static object[] Recover() { graph[1] = "ok"; return graph; }
+        private static IEnumerator<int> savedList;
+        private static IEnumerator<int> savedArray;
+        public static void SaveEnumerators() {
+            savedList = new List<int>{42,43}.GetEnumerator();
+            savedArray = ((IEnumerable<int>)new int[]{17,18}).GetEnumerator();
+        }
+        public static int NextList() => savedList.MoveNext() ? savedList.Current : -1;
+        public static int NextArray() => savedArray.MoveNext() ? savedArray.Current : -1;
+        public static void ClearEnumerators() { savedList = null; savedArray = null; }
         public static int OnlyValue<T>(T item) where T: struct => 11;
         public static int Comparable<T>() where T: IComparable, IComparable<T> => 41;
         public static int RequiresBase<T, U>() where T: U => 42;

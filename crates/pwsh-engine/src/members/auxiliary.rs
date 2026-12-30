@@ -2,8 +2,8 @@ use super::*;
 use crate::data;
 use crate::data::Argument as _;
 use crate::members::catalog::Operation as Op;
+use crate::utf16::Utf16;
 use pwsh_runtime::Output;
-use pwsh_runtime::enums::CompareOptions;
 use pwsh_runtime::enums::NativeEnum;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -192,7 +192,8 @@ pub(super) fn serialize(
     };
 
     let fields = match receiver {
-        Value::Comparer(mode) => {
+        Value::Comparer(comparer) => {
+            let mode = comparer.mode();
             let ignore = mode.ignore_case();
             let mut fields = Vec::new();
             if mode.ordinal() {
@@ -201,19 +202,12 @@ pub(super) fn serialize(
                     .map_err(runtime)?;
             } else {
                 let culture =
-                    pwsh_runtime::CultureInfo::from(if mode.current() { "en-US" } else { "" });
+                    pwsh_runtime::CultureInfo::new(comparer.culture(), true, mode.current());
                 fields.push((
                     "_compareInfo",
                     Value::CultureComponent(culture.component("CompareInfo")),
                 ));
-                fields.push((
-                    "_options",
-                    Value::from(if ignore {
-                        CompareOptions::IGNORE_CASE
-                    } else {
-                        CompareOptions::NONE
-                    }),
-                ));
+                fields.push(("_options", Value::from(comparer.options())));
             }
             fields.push(("_ignoreCase", Value::Boolean(ignore)));
             fields
@@ -236,8 +230,10 @@ pub(super) fn serialize(
             let Object::Dictionary(d) = frame.inspect(*source).map_err(runtime)? else {
                 return Err(invalid());
             };
-            let comparer =
-                Value::Comparer(pwsh_runtime::enums::StringComparison::OrdinalIgnoreCase);
+            let comparer = d
+                .comparer()
+                .string_comparer()
+                .map_or(Value::Null, Value::Comparer);
             if d.order() == Order::Ordered {
                 let capacity = frame.initial_capacity(*source).map_err(runtime)?;
                 let view = frame.view(*source, ViewKind::Entries).map_err(runtime)?;
@@ -256,17 +252,25 @@ pub(super) fn serialize(
                 let (keys, values): (Vec<_>, Vec<_>) =
                     d.entries().map(|(k, v)| (k.clone(), v.clone())).unzip();
                 let capacity = d.hash_size();
-                vec![
+                let mut fields = vec![
                     ("LoadFactor", Value::Single(0.72)),
                     ("Version", Value::Int32(version as i32)),
-                    ("KeyComparer", comparer),
+                ];
+                // Hashtable serializes the two legacy fields for a null comparer.
+                if comparer == Value::Null {
+                    fields.extend([("Comparer", Value::Null), ("HashCodeProvider", Value::Null)]);
+                } else {
+                    fields.push(("KeyComparer", comparer));
+                }
+                fields.extend([
                     ("HashSize", size(capacity, span)?),
                     ("Keys", Value::Object(frame.array(keys).map_err(runtime)?)),
                     (
                         "Values",
                         Value::Object(frame.array(values).map_err(runtime)?),
                     ),
-                ]
+                ]);
+                fields
             }
         }
         _ => return Err(invalid()),
@@ -334,7 +338,7 @@ pub(super) fn comparison(
 ) -> Result<Value, Error> {
     // Use the string adapter for all text comparisons and hashes so that
     // collation, ordinal casing, UTF-16 and the process hash seed agree.
-    let mut text_call = |text: &[u16], operands: &[Value]| {
+    let text_call = |frame: &mut Frame<'_>, text: &[u16], operands: &[Value]| {
         let member =
             catalog::lookup_operation(Receiver::String, method).expect("shared text method");
         let overload =
@@ -365,31 +369,39 @@ pub(super) fn comparison(
                 if bound { "0" } else { "other" },
                 args.len(),
             )?);
-            text_call(c.encode_utf16(&mut [0; 2]), &[rhs, mode.clone()])
+            text_call(frame, c.encode_utf16(&mut [0; 2]), &[rhs, mode.clone()])
         }
-        (Value::Comparer(mode), Op::Equals, [left, right]) => {
-            // The first argument selects Equals(String,String) or
-            // Equals(Object,Object). Only the former coerces the right side.
-            let args = [right.clone(), Value::from(*mode)];
-            match left {
-                Value::String(s) => text_call(&crate::utf16::Utf16::encode(s), &args),
-                Value::Utf16(units) => text_call(units, &args),
-                _ => Ok(Value::Boolean(equal(frame, left, right))),
+        (Value::Comparer(comparer), Op::Equals, [left, right]) => {
+            // Only the string overload coerces the right operand.
+            let Some(left) = Utf16::string(left) else {
+                return Ok(Value::Boolean(equal(frame, left, right)));
+            };
+            if *right == Value::NullString {
+                return Ok(Value::Boolean(false));
             }
+            let right = data::bind_utf16(frame, right, span).ok_or_else(|| Error::Invocation {
+                span,
+                id: "MethodCountCouldNotFindBest",
+                message: invoke::count_error(method.name(), args.len()),
+            })?;
+            Ok(Value::Boolean(
+                strings::Mode::from_comparer(comparer)
+                    .compare(&left, &right)
+                    .is_eq(),
+            ))
         }
-        (Value::Comparer(mode), Op::GetHashCode, [value]) => {
-            let args = [Value::from(*mode)];
-            match value {
-                Value::Null | Value::NullString => Err(exception(
+        (Value::Comparer(comparer), Op::GetHashCode, [value]) => {
+            if matches!(value, Value::Null | Value::NullString) {
+                return Err(exception(
                     "ArgumentNullException",
                     "Value cannot be null. (Parameter 'obj')".into(),
-                )),
-                Value::String(s) => text_call(&crate::utf16::Utf16::encode(s), &args),
-                Value::Utf16(units) => text_call(units, &args),
-                _ => Ok(Value::Int32(
-                    scalars::hash(value).unwrap_or_else(|| hash(frame, value)),
-                )),
+                ));
             }
+            let hash = match Utf16::string(value) {
+                Some(units) => strings::Mode::from_comparer(comparer).hash(&units),
+                None => scalars::hash(value).unwrap_or_else(|| hash(frame, value)),
+            };
+            Ok(Value::Int32(hash))
         }
         _ => Err(Error::Invocation {
             span,

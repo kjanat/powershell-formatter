@@ -20,6 +20,12 @@ pub(super) const ORDERED_ITEM_RANGE: &str = "Index was out of range. Must be non
 pub(super) const ORDERED_SET_RANGE: &str =
     "Specified argument was out of the range of valid values. (Parameter 'index')";
 
+pub(super) fn capacity_error(n: i32) -> String {
+    format!(
+        "capacity ('{n}') must be a non-negative value. (Parameter 'capacity')\nActual value was {n}."
+    )
+}
+
 pub(super) fn type_name(name: &str) -> Option<String> {
     let (base, suffix) = name.split_at(name.find('[').unwrap_or(name.len()));
     let name = base.to_ascii_lowercase();
@@ -970,6 +976,12 @@ pub(super) fn set_index(
                         id: "System.ArgumentOutOfRangeException",
                         message: ORDERED_SET_RANGE.into(),
                     })
+            } else if let Some(n) = map.invalid_ordered_capacity() {
+                Err(Error::Invocation {
+                    span,
+                    id: "System.ArgumentOutOfRangeException",
+                    message: capacity_error(n),
+                })
             } else {
                 frame.set_key(*h, key, value).map_err(|e| {
                     if e == pwsh_runtime::Error::IndexOutOfBounds {
