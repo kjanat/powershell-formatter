@@ -22,7 +22,7 @@ FUZZ_SECONDS ?= 60
 FUZZ_HOST ?= $(shell rustc +nightly --print host-tuple)
 
 .PHONY: \
-	fmt fmt-check lint rust-build rust-test rust-check doc-test kani bench \
+	fmt fmt-check lint rust-build rust-test formatter-deps rust-check doc-test kani bench \
 	schema schema-check wasm-plugin wasm-formatter wasm host-parity \
 	dprint-e2e oracle-test oracle-audit oracles ast-oracle runtime-oracles check-runtime-oracles refresh-powershell fuzz fuzz-smoke \
 	install npm-build npm-test typecheck npm-check \
@@ -41,7 +41,15 @@ lint:
 rust-build:
 	$(CARGO) build --workspace --all-targets --all-features
 
-rust-test:
+# Check normal and build edges, including target-specific and optional ones.
+formatter-deps:
+	@tree=$$($(CARGO) tree --locked --all-features --target all --edges normal,build --prefix none \
+		-p psfmt -p pwsh-formatter -p pwsh-formatter-wasm -p dprint-plugin-pwsh); \
+	if grep -E '^pwsh-(engine|runtime|icu) ' <<< "$$tree"; then \
+		echo "Execution dependencies reached the formatter" >&2; exit 1; \
+	fi
+
+rust-test: formatter-deps
 	$(CARGO) nextest run --workspace
 	$(CARGO) test --workspace --doc
 
@@ -120,7 +128,14 @@ runtime-oracles:
 check-runtime-oracles:
 	$(ORACLE_ENV) pwsh -NoProfile -File tests/powershell-oracle/check-runtime.ps1
 
-# Explicit opt-in. Review tests/execution/manifest.json and its runner first.
+.PHONY: check-operands refresh-operands
+check-operands:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/execution/dump-operands.ps1
+
+refresh-operands:
+	$(ORACLE_ENV) pwsh -NoProfile -File tests/execution/dump-operands.ps1 -Refresh
+
+# Explicit opt-in. Review the execution manifest, operand literals and runners first.
 refresh-powershell:
 	$(ORACLE_ENV) $(MAKE) refresh-powershell-pinned
 
@@ -133,6 +148,7 @@ refresh-powershell-pinned:
 	pwsh -NoProfile -File tests/powershell-oracle/dump-ast.ps1 -Path tests/powershell-oracle/ast/linux/decl-configuration.ps1 -OutPath tests/powershell-oracle/ast/linux/decl-configuration.json
 	node tests/corpus/check.mjs --refresh
 	pwsh -NoProfile -File tests/execution/dump-execution.ps1 -Refresh
+	pwsh -NoProfile -File tests/execution/dump-operands.ps1 -Refresh
 
 oracles: ast-oracle
 	pwsh -NoProfile -File tests/powershell-oracle/generate.ps1

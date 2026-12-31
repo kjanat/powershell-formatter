@@ -2,17 +2,22 @@
 //! CLR names stored in the heap, independent of aliases in the script.
 use crate::Error;
 use crate::expressions::enumerable;
+use crate::limits;
 use crate::utf16::Buffer;
 use crate::utf16::Utf16;
+use num_bigint::BigInt;
+use num_traits::FromPrimitive;
+use num_traits::ToPrimitive;
 use pwsh_ast::Constant;
-use pwsh_ast::Nested;
-use pwsh_ast::Node;
 use pwsh_ast::Span;
+use pwsh_runtime::Array;
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Decimal;
 use pwsh_runtime::Frame;
+use pwsh_runtime::NamedElement;
 use pwsh_runtime::Object;
 use pwsh_runtime::Order;
+use pwsh_runtime::TypeModifiers;
 use pwsh_runtime::Value;
 use pwsh_runtime::split_array_type;
 
@@ -24,6 +29,15 @@ pub(super) fn capacity_error(n: i32) -> String {
     format!(
         "capacity ('{n}') must be a non-negative value. (Parameter 'capacity')\nActual value was {n}."
     )
+}
+
+// Script array names allow vectors and rectangular arrays. A rank-one
+// non-vector ([*]), pointer or byref requires reflection.
+pub(super) fn array_suffix(suffix: &str) -> Option<TypeModifiers> {
+    if !suffix.bytes().all(|b| matches!(b, b'[' | b']' | b',')) {
+        return None;
+    }
+    suffix.parse().ok()
 }
 
 pub(super) fn type_name(name: &str) -> Option<String> {
@@ -43,6 +57,7 @@ pub(super) fn type_name(name: &str) -> Option<String> {
         "float" | "single" => "Single",
         "double" => "Double",
         "decimal" => "Decimal",
+        "bigint" | "numerics.biginteger" => "Numerics.BigInteger",
         "string" => "String",
         "object" => "Object",
         "type" => "Type",
@@ -54,7 +69,7 @@ pub(super) fn type_name(name: &str) -> Option<String> {
     {
         return None;
     }
-    let canonical = format!("{base}{suffix}");
+    let canonical = format!("{base}{}", array_suffix(suffix)?.as_str());
     Value::default_for(&canonical)?;
     Some(canonical)
 }
@@ -81,6 +96,10 @@ pub(super) fn constant(literal: &Constant, span: Span) -> Result<Value, Error> {
     // The parser already applied radix, unit, suffix and rounding rules.
     let text = &literal.value;
     let value = match literal.type_name.as_str() {
+        "System.Numerics.BigInteger" => text
+            .parse::<BigInt>()
+            .ok()
+            .map(|n| Value::BigInteger(n.into())),
         "System.Decimal" => decimal(text).map(Value::Decimal),
         "System.Double" => text.parse().ok().map(Value::Double),
         "System.Boolean" => text.to_ascii_lowercase().parse().ok().map(Value::Boolean),
@@ -109,7 +128,7 @@ pub(super) fn max_value(name: &str, span: Span) -> Result<Value, Error> {
     })
 }
 
-fn integral(name: &str, n: i128) -> Option<Value> {
+pub(super) fn integral(name: &str, n: i128) -> Option<Value> {
     Some(match name {
         "Byte" => Value::Byte(n.try_into().ok()?),
         "SByte" => Value::SByte(n.try_into().ok()?),
@@ -127,10 +146,13 @@ fn integral(name: &str, n: i128) -> Option<Value> {
 // Use the literal parser for radix, units and suffixes. Conversion is
 // data-only: the constant must occupy the entire trimmed string. In
 // particular trailing statements, comments and parentheses are invalid.
-fn numeric_string(text: &str) -> Option<Value> {
+pub(super) fn numeric_string(text: &str) -> Option<Value> {
     let text = text.trim();
     if text.is_empty() {
         return Some(Value::Int32(0));
+    }
+    if let Ok(n) = text.parse::<i32>() {
+        return Some(Value::Int32(n));
     }
     if let Ok(n) = text.parse::<i64>() {
         return Some(Value::Int64(n));
@@ -139,26 +161,13 @@ fn numeric_string(text: &str) -> Option<Value> {
     if unsigned.eq_ignore_ascii_case("nan") || unsigned.eq_ignore_ascii_case("infinity") {
         return text.parse().ok().map(Value::Double);
     }
-    let parsed = pwsh_ast::parse(text);
-    if !parsed.is_valid() {
-        return None;
-    }
-    let ast = &parsed.ast;
-    let id = ast.find(ast.root(), Nested::Skip, |node| {
-        matches!(node, Node::ConstantExpression { .. })
-    })?;
-    let Node::ConstantExpression { value } = &ast[id] else {
-        return None;
-    };
-    if ast.text(id) != text {
-        return None;
-    }
-    constant(value, ast.span(id)).ok()
+    let literal = pwsh_ast::parse_numeric_literal(text)?;
+    constant(&literal, Span::new(0, text.len())).ok()
 }
 
 // When the inferred signed literal does not fit, PowerShell can still
 // parse an unsuffixed hex string at the destination integer's bit width.
-fn hex_integer(name: &str, text: &str) -> Option<Value> {
+pub(super) fn hex_integer(name: &str, text: &str) -> Option<Value> {
     let text = text.trim();
     let digits = text
         .strip_prefix("0x")
@@ -189,6 +198,7 @@ impl Argument for Value {
     fn code_unit(&self) -> Result<u16, String> {
         const LENGTH: &str = "String must be exactly one character long.";
         match self {
+            Value::BigInteger(_) => Err("Object must implement IConvertible.".into()),
             Value::Boolean(_) | Value::Decimal(_) | Value::Double(_) | Value::Single(_) => {
                 Err(format!(
                     "Invalid cast from '{}' to 'Char'.",
@@ -217,10 +227,43 @@ impl Argument for Value {
     }
 }
 
+pub(super) fn grouped_digits(whole: &str) -> bool {
+    let digits = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && digits.bytes().all(|b| b.is_ascii_digit() || b == b',')
+}
+
+// Explicit BigInteger conversions truncate fractions, unlike Int32 casts.
+pub(super) fn big_integer(value: &Value) -> Option<BigInt> {
+    match value {
+        Value::BigInteger(n) => Some((**n).clone()),
+        Value::Single(n) => BigInt::from_f32(*n),
+        Value::Double(n) => BigInt::from_f64(*n),
+        Value::Decimal(n) => {
+            let magnitude = n.magnitude() / 10u128.pow(n.scale().into());
+            let integer = BigInt::from(magnitude);
+            Some(if n.negative { -integer } else { integer })
+        }
+        Value::String(s) => {
+            if let Some(literal) = numeric_string(s) {
+                big_integer(&literal)
+            } else {
+                let text = s.trim();
+                if !grouped_digits(text) {
+                    return None;
+                }
+                text.replace(',', "").parse().ok()
+            }
+        }
+        other => integer(other).map(BigInt::from),
+    }
+}
+
 pub(super) fn integer(value: &Value) -> Option<i128> {
     Some(match value {
         Value::Null | Value::AutomationNull => 0,
         Value::Boolean(b) => i128::from(*b),
+        Value::BigInteger(n) => n.to_i128()?,
         Value::Enum(n) => i128::from(n.bits()),
         Value::Char(n) | Value::UInt16(n) => i128::from(*n),
         Value::Byte(n) => i128::from(*n),
@@ -246,6 +289,7 @@ pub(super) fn integer(value: &Value) -> Option<i128> {
 
 pub(super) fn real(value: &Value) -> Option<f64> {
     match value {
+        Value::BigInteger(n) => n.to_f64(),
         Value::Single(n) => Some(f64::from(*n)),
         Value::Double(n) => Some(*n),
         Value::Decimal(d) => d.to_string().parse().ok(),
@@ -256,7 +300,7 @@ pub(super) fn real(value: &Value) -> Option<f64> {
 
 // PowerShell's cast of a floating-point value retains the binary value up to
 // Decimal's scale and coefficient limits. Literal decimals never pass through f64.
-fn float_decimal(number: f64) -> Option<Decimal> {
+pub(super) fn float_decimal(number: f64) -> Option<Decimal> {
     if !number.is_finite() || number.abs() >= 2f64.powi(96) {
         return None;
     }
@@ -291,6 +335,7 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
         | Value::DateOnly(_)
         | Value::TimeOnly(_)
         | Value::CultureComponent(_) => types::secondary_text(value)?,
+        Value::BigInteger(n) => n.to_string(),
         Value::Decimal(d) => d.to_string(),
         Value::Single(n) => pwsh_runtime::powershell_single(*n),
         Value::Double(n) => pwsh_runtime::powershell_double(*n),
@@ -298,24 +343,73 @@ pub(super) fn scalar_string(value: &Value) -> Option<String> {
     })
 }
 
-pub(super) fn join_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
-    match bind_string(frame, value, span)? {
-        ClrString::Text(text) => Some(text.to_string()),
-        ClrString::Utf16(units) => String::from_utf16(&units).ok(),
-        ClrString::Null => None,
-    }
+pub(super) fn join_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    Ok(match bind_string(frame, value, span)? {
+        Some(ClrString::Text(text)) => Some(text.to_string()),
+        Some(ClrString::Utf16(units)) => String::from_utf16(&units).ok(),
+        Some(ClrString::Null) | None => None,
+    })
 }
 
-// String parameters accept every CLR code unit. Only callers requiring
-// Rust text (e.g. diagnostic strings) should use join_string.
-pub(super) fn bind_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<ClrString> {
-    Some(match value {
-        Value::NullString => ClrString::Null,
-        Value::String(s) => ClrString::Text(s.clone()),
-        Value::Utf16(s) => ClrString::Utf16(s.clone()),
-        Value::Char(c @ 0xd800..=0xdfff) => ClrString::Utf16([*c].into()),
-        Value::Object(_) => ClrString::from_utf16(&bind_utf16(frame, value, span)?),
-        _ => scalar_string(value)?.into(),
+// A missing conversion is an overload choice. A host budget failure must
+// escape binding even when another overload would accept the argument.
+pub(super) fn bind_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<ClrString>, Error> {
+    let result = convert_string(frame, value, span, None)?;
+    if let Some(text) = &result {
+        limits::value(frame, &Value::from(text.clone()), span)?;
+    }
+    Ok(result)
+}
+
+// A b-bit nonzero magnitude is at least 2^(b-1). This lower bound
+// on log10(2) never rejects a value whose decimal rendering would fit.
+// Keep the sign separate and validate the actual digits after formatting.
+fn decimal_units(n: &BigInt) -> usize {
+    let digits =
+        u128::from(n.bits().saturating_sub(1)) * 301_029_995_663_981 / 1_000_000_000_000_000 + 1;
+    usize::try_from(digits + u128::from(n.sign() == num_bigint::Sign::Minus)).unwrap_or(usize::MAX)
+}
+
+// An array cast validates these conversions against a single running
+// projection shared by all layers. Standalone bindings use bind_string.
+fn convert_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<Option<ClrString>, Error> {
+    Ok(match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => Some(ClrString::from(
+            crate::members::metadata_text(frame, m, span)?,
+        )),
+        Value::NullString => Some(ClrString::Null),
+        Value::TypeSignature(s)
+            if s.definition().is_none() && s.modifiers().array_rank().is_none() =>
+        {
+            Some(ClrString::Null)
+        }
+        Value::TypeSignature(s) => {
+            crate::members::types::signature_text(frame, s, span)?.map(ClrString::from)
+        }
+        Value::String(s) => Some(ClrString::Text(s.clone())),
+        Value::Utf16(s) => Some(ClrString::Utf16(s.clone())),
+        Value::Char(c @ 0xd800..=0xdfff) => Some(ClrString::Utf16([*c].into())),
+        Value::Object(_) => {
+            checked_utf16(frame, value, span, projected)?.map(|s| ClrString::from_utf16(&s))
+        }
+        Value::BigInteger(n) => {
+            preflight_decimal(frame, n, span, projected)?;
+            Some(ClrString::from(n.to_string()))
+        }
+        _ => scalar_string(value).map(ClrString::from),
     })
 }
 
@@ -325,51 +419,154 @@ pub(super) fn bind_utf16<'a>(
     frame: &mut Frame<'_>,
     value: &'a Value,
     span: Span,
-) -> Option<Utf16<'a>> {
-    let h = match value {
-        Value::NullString => return None,
-        Value::String(_) | Value::Utf16(_) => return Utf16::string(value),
-        Value::Char(c) => return Some(Utf16::unit(*c)),
-        Value::Rune(c) => return Some(Utf16::rune(*c)),
-        Value::Object(h) => *h,
-        _ => return Some(Utf16::encode(&scalar_string(value)?)),
+) -> Result<Option<Utf16<'a>>, Error> {
+    checked_utf16(frame, value, span, None)
+}
+
+pub(super) fn preflight_decimal(
+    frame: &Frame<'_>,
+    n: &BigInt,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<(), Error> {
+    let units = decimal_units(n);
+    if let Some(base) = projected {
+        limits::string(frame, units, span)?;
+        limits::heap_total(frame, base.saturating_add(limits::text_bytes(units)), span)
+    } else {
+        limits::materialized_string(frame, units, span)
+    }
+}
+
+fn checked_utf16<'a>(
+    frame: &mut Frame<'_>,
+    value: &'a Value,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<Option<Utf16<'a>>, Error> {
+    let result = match encode_argument(frame, value, span, projected) {
+        // A stale list view cannot be converted. The caller chooses the
+        // conversion error (cast or method argument) for this context.
+        Err(Error::Invocation {
+            id: "ExceptionInGetEnumerator" | "BadEnumeration",
+            ..
+        }) => None,
+        result => result?,
     };
-    match frame.inspect(h).ok()? {
-        Object::Dictionary(_) => {
-            return Some(Utf16::encode(
-                &crate::members::type_name(frame, value, span).ok()?,
-            ));
+    if let Some(units) = &result {
+        limits::string(frame, units.len(), span)?;
+    }
+    Ok(result)
+}
+
+fn encode_argument<'a>(
+    frame: &mut Frame<'_>,
+    value: &'a Value,
+    span: Span,
+    projected: Option<usize>,
+) -> Result<Option<Utf16<'a>>, Error> {
+    let h = match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => {
+            return Ok(Some(Utf16::encode(&crate::members::metadata_text(
+                frame, m, span,
+            )?)));
         }
-        Object::Member(_) => return Some(Utf16::encode(&members_string(frame, value, span)?)),
+        Value::NullString => return Ok(None),
+        Value::TypeSignature(s) => {
+            return Ok(
+                crate::members::types::signature_text(frame, s, span)?.map(|s| Utf16::encode(&s))
+            );
+        }
+        Value::String(_) | Value::Utf16(_) => return Ok(Utf16::string(value)),
+        Value::Char(c) => return Ok(Some(Utf16::unit(*c))),
+        Value::Rune(c) => return Ok(Some(Utf16::rune(*c))),
+        Value::Object(h) => *h,
+        Value::BigInteger(n) => {
+            preflight_decimal(frame, n, span, projected)?;
+            return Ok(Some(Utf16::encode(&n.to_string())));
+        }
+        _ => return Ok(scalar_string(value).map(|s| Utf16::encode(&s))),
+    };
+    match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+        Object::Dictionary(_) => {
+            return Ok(Some(Utf16::encode(&crate::members::type_name(
+                frame, value, span,
+            )?)));
+        }
+        Object::Member(_) => {
+            return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s)));
+        }
         _ => {}
     }
     // A cast joins the top-level elements using the output field
     // separator. Nested containers use ToString(), even for self-references.
-    let items = enumerable(frame, value.clone(), span).ok()?;
-    let mut units = Buffer::with_capacity(items.len());
+    // Read one element at a time, so a small string budget does not require
+    // copying a large array of aliases before the first check.
+    let mut stream = match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+        Object::Array(_) | Object::StringCollection(_) | Object::List(_) | Object::View(_) => {
+            crate::Stream::collection(frame, value, span)?.ok_or(Error::Unsupported(span))?
+        }
+        _ => return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s))),
+    };
+    // A repeated alias contributes its text once per occurrence to the
+    // join. Guard each append using one snapshot of the fixed input graph.
+    let base = projected.or_else(|| {
+        frame
+            .execution_limits()
+            .heap_bytes
+            .map(|_| frame.heap_bytes())
+    });
+    let check = |frame: &Frame<'_>, units: usize| {
+        limits::string(frame, units, span)?;
+        if let Some(base) = base {
+            limits::heap_total(frame, base.saturating_add(limits::text_bytes(units)), span)?;
+        }
+        Ok::<(), Error>(())
+    };
+    let mut units = Buffer::default();
     let field_separator = frame.output_field_separator.clone();
     let separator = field_separator
         .as_ref()
         .map_or(Utf16::Borrowed(&[32]), Utf16::clr);
-    for (i, item) in items.iter().enumerate() {
-        if i != 0 {
+    let mut first = true;
+    while let Some(item) = stream.next(frame)? {
+        if !first {
+            check(frame, units.len().saturating_add(separator.len()))?;
             units.extend_from_slice(&separator);
         }
-        match item {
-            Value::NullString => {}
-            Value::Char(c) => units.push(*c),
-            Value::Utf16(s) => units.extend_from_slice(s),
-            Value::String(s) => units.extend(s.encode_utf16()),
-            Value::Object(_) => units.extend(members_string(frame, item, span)?.encode_utf16()),
-            _ => units.extend(scalar_string(item)?.encode_utf16()),
-        }
+        first = false;
+        let part = match &item {
+            Value::NullString => continue,
+            Value::Char(c) => Utf16::unit(*c),
+            Value::Utf16(_) | Value::String(_) => Utf16::string(&item).unwrap(),
+            Value::BigInteger(n) => {
+                check(frame, units.len().saturating_add(decimal_units(n)))?;
+                Utf16::encode(&n.to_string())
+            }
+            Value::TypeSignature(signature) => {
+                check(frame, units.len().saturating_add(signature.units()))?;
+                Utf16::encode(&signature.to_string())
+            }
+            Value::Metadata(m) if m.closed_owner.is_some() => {
+                Utf16::encode(&crate::members::metadata_text(frame, m, span)?)
+            }
+            other => {
+                let text = if matches!(other, Value::Object(_)) {
+                    members_string(frame, other, span)?
+                } else {
+                    scalar_string(other)
+                };
+                let Some(text) = text else { return Ok(None) };
+                Utf16::encode(&text)
+            }
+        };
+        check(frame, units.len().saturating_add(part.len()))?;
+        units.extend_from_slice(&part);
     }
-    // When the separator's ToString returned CLR null, PowerShell can
-    // return an empty join but falls back to ToString for nonempty output.
     if !units.is_empty() && matches!(field_separator, Some(ClrString::Null)) {
-        return Some(Utf16::encode(&members_string(frame, value, span)?));
+        return Ok(members_string(frame, value, span)?.map(|s| Utf16::encode(&s)));
     }
-    Some(Utf16::Encoded(units))
+    Ok(Some(Utf16::Encoded(units)))
 }
 
 fn truthy(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<bool, Error> {
@@ -526,6 +723,9 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
     if name == "Object" || value.scalar_type() == Some(name) {
         return Some(value);
     }
+    if name == "Numerics.BigInteger" {
+        return Some(Value::BigInteger(big_integer(&value)?.into()));
+    }
     if !matches!(name, "Boolean" | "Char" | "String")
         && let Value::String(s) = &value
     {
@@ -533,7 +733,6 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
         return scalar(frame, name, number, span).or_else(|| hex_integer(name, s));
     }
     Some(match name {
-        "String" => bind_string(frame, &value, span)?.into(),
         "Boolean" => Value::Boolean(value.boolean(frame, span).ok()?),
         "Single" => Value::Single(real(&value)? as f32),
         "Double" => Value::Double(real(&value)?),
@@ -544,6 +743,16 @@ fn scalar(frame: &mut Frame<'_>, name: &str, value: Value, span: Span) -> Option
         "Char" => Value::Char(value.code_unit().ok()?),
         _ => integral(name, integer(&value)?)?,
     })
+}
+
+fn array_element(name: &str, span: Span) -> Result<Option<(NamedElement, usize)>, Error> {
+    split_array_type(name)
+        .map(|(element, rank)| {
+            NamedElement::new(element)
+                .map(|element| (element, rank))
+                .map_err(|_| Error::Unsupported(span))
+        })
+        .transpose()
 }
 
 pub(super) fn convert(
@@ -565,31 +774,103 @@ pub(super) fn convert(
     };
     // Convert jagged arrays bottom up. Existing arrays of the requested type
     // retain identity, even when the same inner array appears multiple times.
-    enum Work<'a> {
-        Cast(&'a str, Value),
-        Finish(&'a str, usize),
+    enum Work {
+        Cast(Option<NamedElement>, Value),
+        Elements(NamedElement, crate::Stream),
+        Finish(NamedElement, usize),
     }
-    let mut work = vec![Work::Cast(&name, value)];
+    // A scalar cast needs no shared name. The root element owns all
+    // suffixes required by the layers we actually allocate.
+    let root = array_element(&name, span)?;
+    let mut heap = frame
+        .execution_limits()
+        .heap_bytes
+        .map(|_| frame.heap_usage());
+    let mut work = vec![Work::Cast(None, value)];
     let mut results = Vec::new();
-    let mut remaining = MAX_ARRAY_ITEMS;
+    let mut total = 0usize;
+    // Reserve capacity for every in-flight layer, even before its child
+    // conversions finish. Aliased arrays of the requested type skip this
+    // charge because the cast returns the existing handle.
+    let mut charge = |frame: &Frame<'_>,
+                      heap: &mut Option<pwsh_runtime::HeapUsage>,
+                      element: &NamedElement,
+                      len: usize| {
+        limits::collection(frame, len, span)?;
+        total = total.checked_add(len).ok_or_else(unsupported)?;
+        limits::total(frame, total, span)?;
+        if let Some(usage) = heap {
+            element.project_arrays(usage, 1, len, 1);
+            limits::heap_total(frame, usage.bytes(), span)?;
+        }
+        Ok::<(), Error>(())
+    };
     while let Some(step) = work.pop() {
         match step {
-            Work::Cast(name, value) => {
+            Work::Elements(element, mut stream) => {
+                if let Some(value) = stream.next(frame)? {
+                    work.push(Work::Elements(element.clone(), stream));
+                    work.push(Work::Cast(Some(element), value));
+                }
+            }
+            Work::Cast(target, value) => {
+                let name = target.as_ref().map_or(name.as_str(), NamedElement::as_str);
                 if name == "Boolean" {
                     results.push(Value::Boolean(value.boolean(frame, span)?));
                     continue;
                 }
-                let Some((element, rank)) = split_array_type(name) else {
-                    results.push(match (name, value) {
+                let layer = match &target {
+                    Some(target) => target.peel(),
+                    None => root.clone(),
+                };
+                let Some((layer, rank)) = layer else {
+                    let converted = match (name, value) {
+                        ("String", value) => convert_string(
+                            frame,
+                            &value,
+                            span,
+                            heap.as_ref().map(pwsh_runtime::HeapUsage::bytes),
+                        )?
+                        .ok_or_else(unsupported)?
+                        .into(),
                         ("Type", value) => crate::members::types::convert_type(frame, value, span)?,
+                        ("Numerics.BigInteger", value @ Value::String(_)) => {
+                            let n = big_integer(&value).ok_or_else(|| {
+                                let text = scalar_string(&value).unwrap();
+                                Error::Invocation {
+                                    span,
+                                    id: "InvalidCastFromStringToInteger",
+                                    message: format!(
+                                        r#"Cannot convert value "{text}" to type "System.Numerics.BigInteger". Error: "The value could not be parsed.""#
+                                    ),
+                                }
+                            })?;
+                            Value::BigInteger(n.into())
+                        }
+                        ("Char", Value::BigInteger(n)) => {
+                            return Err(Error::Invocation {
+                                span,
+                                id: "InvalidCastIConvertible",
+                                message: format!(
+                                    r#"Cannot convert value "{n}" to type "System.Char". Error: "Object must implement IConvertible.""#
+                                ),
+                            });
+                        }
                         ("Decimal", Value::String(s)) => decimal_text(frame, &s, span)?,
                         ("Decimal", Value::Utf16(s)) => {
                             decimal_text(frame, &String::from_utf16_lossy(&s), span)?
                         }
                         (_, value) => scalar(frame, name, value, span).ok_or_else(unsupported)?,
-                    });
+                    };
+                    limits::per_value(frame, &converted, span)?;
+                    if let Some(usage) = &mut heap {
+                        usage.value(&converted);
+                        limits::heap_total(frame, usage.bytes(), span)?;
+                    }
+                    results.push(converted);
                     continue;
                 };
+                let element = layer.as_str();
                 if matches!(value, Value::Null | Value::AutomationNull) {
                     results.push(Value::Null);
                     continue;
@@ -632,20 +913,27 @@ pub(super) fn convert(
                         ),
                     });
                 }
-                work.push(Work::Finish(element, results.len()));
+                work.push(Work::Finish(layer.clone(), results.len()));
                 if element == "Char"
                     && let Value::Utf16(s) = &value
                 {
-                    remaining = remaining.checked_sub(s.len()).ok_or_else(unsupported)?;
+                    charge(frame, &mut heap, &layer, s.len())?;
                     results.extend(s.iter().copied().map(Value::Char));
                 } else if element == "Char"
                     && let Value::String(s) = &value
                 {
-                    remaining = remaining
-                        .checked_sub(s.encode_utf16().count())
-                        .ok_or_else(unsupported)?;
+                    charge(frame, &mut heap, &layer, s.encode_utf16().count())?;
                     results.extend(s.encode_utf16().map(Value::Char));
                 } else {
+                    if let Value::Object(h) = &value
+                        && let Ok(Object::Array(array)) = frame.inspect(*h)
+                    {
+                        // Check the whole layer before visiting it. A cursor
+                        // avoids staging a copy and a work item per element.
+                        charge(frame, &mut heap, &layer, array.len())?;
+                        work.push(Work::Elements(layer, crate::Stream::Array(*h, 0)));
+                        continue;
+                    }
                     let entries = enumerable(frame, value.clone(), span).map_err(|error| {
                         let Error::Invocation { message, .. } = error else {
                             return error;
@@ -660,16 +948,23 @@ pub(super) fn convert(
                             message,
                         }
                     })?;
-                    remaining = remaining
-                        .checked_sub(entries.len())
-                        .ok_or_else(unsupported)?;
-                    work.extend(entries.into_iter().rev().map(|v| Work::Cast(element, v)));
+                    charge(frame, &mut heap, &layer, entries.len())?;
+                    work.extend(
+                        entries
+                            .into_iter()
+                            .rev()
+                            .map(|v| Work::Cast(Some(layer.clone()), v)),
+                    );
                 }
             }
             Work::Finish(element, start) => {
-                let items = results.split_off(start);
+                let items = if start == 0 {
+                    std::mem::take(&mut results)
+                } else {
+                    results.split_off(start)
+                };
                 let handle = frame
-                    .typed_array(element, vec![items.len()], items)
+                    .named_array(element, vec![items.len()], items)
                     .map_err(|_| unsupported())?;
                 results.push(Value::Object(handle));
             }
@@ -677,10 +972,6 @@ pub(super) fn convert(
     }
     results.pop().ok_or_else(unsupported)
 }
-
-// Limit materialization before allocating. A valid Int32 length can exceed
-// the host's address space, especially with several jagged dimensions.
-pub(super) const MAX_ARRAY_ITEMS: usize = 1 << 20;
 
 pub(super) fn new_array(
     frame: &mut Frame<'_>,
@@ -690,13 +981,18 @@ pub(super) fn new_array(
 ) -> Result<Value, Error> {
     let unsupported = || Error::Unsupported(span);
     let canonical = type_name(name).ok_or_else(unsupported)?;
-    let mut name = canonical.as_str();
+    let mut next = array_element(&canonical, span)?;
     let mut dims = args;
     let mut layers = Vec::new();
+    let mut heap = frame
+        .execution_limits()
+        .heap_bytes
+        .map(|_| frame.heap_usage());
     let mut parents = 1usize;
     let mut total = 0usize;
     while !dims.is_empty() {
-        let (element, rank) = split_array_type(name).ok_or_else(unsupported)?;
+        let (layer, rank) = next.ok_or_else(unsupported)?;
+        next = layer.peel();
         // CLR's multiple-length jagged overloads only traverse vectors.
         if rank > 1 && (!layers.is_empty() || dims.len() != rank) {
             return Err(unsupported());
@@ -712,27 +1008,52 @@ pub(super) fn new_array(
             .copied()
             .try_fold(1usize, usize::checked_mul)
             .ok_or_else(unsupported)?;
-        layers.push((element, lengths, parents, len));
-        parents = parents.checked_mul(len).ok_or_else(unsupported)?;
-        total = total.checked_add(parents).ok_or_else(unsupported)?;
-        if total > MAX_ARRAY_ITEMS {
+        if lengths.iter().any(|&n| n > pwsh_runtime::Array::MAX_LENGTH) {
             return Err(unsupported());
         }
+        if parents != 0 {
+            limits::collection(frame, len, span)?;
+        }
+        if let Some(usage) = &mut heap {
+            layer.project_arrays(usage, rank, len, parents);
+        }
+        layers.push((layer, lengths, parents, len));
+        limits::total(
+            frame,
+            total.saturating_add(parents.saturating_mul(len)),
+            span,
+        )?;
+        parents = parents.checked_mul(len).ok_or_else(unsupported)?;
+        total = total.checked_add(parents).ok_or_else(unsupported)?;
         dims = rest;
-        name = element;
+    }
+    // Each inner array occupies a slot, including every empty child in
+    // e.g. new(n,0). The default value is immutable and shared across leaves.
+    let (element, ..) = layers.last().ok_or_else(unsupported)?;
+    let default = Value::default_for(element.as_str()).ok_or_else(unsupported)?;
+    if let Some(mut usage) = heap {
+        if parents != 0 {
+            usage.value(&default);
+        }
+        limits::heap_total(frame, usage.bytes(), span)?;
     }
     // A jagged constructor with multiple lengths creates distinct inner
     // arrays, whereas [int[][]]::new(n) leaves n null references.
     let mut children: Option<std::vec::IntoIter<Value>> = None;
     for (element, dimensions, parents, len) in layers.into_iter().rev() {
-        let mut arrays = Vec::with_capacity(parents);
+        let mut arrays = Vec::new();
+        arrays
+            .try_reserve_exact(parents)
+            .map_err(|_| unsupported())?;
         for _ in 0..parents {
-            let items = match &mut children {
-                Some(children) => children.take(len).collect(),
-                None => vec![Value::default_for(element).ok_or_else(unsupported)?; len],
-            };
+            let mut items = Vec::new();
+            items.try_reserve_exact(len).map_err(|_| unsupported())?;
+            match &mut children {
+                Some(children) => items.extend(children.take(len)),
+                None => items.resize(len, default.clone()),
+            }
             let h = frame
-                .typed_array(element, dimensions.clone(), items)
+                .named_array(element.clone(), dimensions.clone(), items)
                 .map_err(|_| unsupported())?;
             arrays.push(Value::Object(h));
         }
@@ -781,7 +1102,13 @@ pub(super) fn index(
     let indices = enumerable(frame, key, span)?;
     let object = match target {
         Value::Object(h) => Some(frame.inspect(*h).map_err(|_| unsupported())?),
-        Value::Null => return Err(unsupported()),
+        Value::Null | Value::AutomationNull => {
+            return Err(Error::Invocation {
+                span,
+                id: "NullArray",
+                message: "Cannot index into a null array.".into(),
+            });
+        }
         _ => None,
     };
     if let Value::Object(h) = target
@@ -799,11 +1126,40 @@ pub(super) fn index(
         // IList slices index each element independently. Missing positions
         // and invalidated range getters yield null without enumeration.
         let count = frame.list_count(*h).unwrap_or(0);
+        if slice {
+            limits::array::<Value>(frame, indices.len(), span)?;
+            if frame.execution_limits().heap_bytes.is_some() && count != 0 {
+                // A SyncRoot read can lazily box entries. Reserve their
+                // identities and the result together before the first read.
+                let mut selected = Vec::new();
+                for key in &indices {
+                    if let Some(i) = position(count, subscript(key).ok_or_else(unsupported)?) {
+                        selected.push(i);
+                    }
+                }
+                let growth = frame
+                    .list_slice_growth_bytes(*h, &selected)
+                    .map_err(|_| unsupported())?;
+                limits::heap(
+                    frame,
+                    growth.saturating_add(Array::allocation_bytes("Object", 1, indices.len())),
+                    span,
+                )?;
+            }
+        }
         let mut values = Vec::with_capacity(indices.len());
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;
             let value = match position(count, n) {
-                Some(i) => frame.list_item(*h, i).map_err(|_| unsupported())?,
+                Some(i) => {
+                    if !slice && frame.execution_limits().heap_bytes.is_some() {
+                        let growth = frame
+                            .list_item_growth_bytes(*h, i)
+                            .map_err(|_| unsupported())?;
+                        limits::heap(frame, growth, span)?;
+                    }
+                    frame.list_item(*h, i).map_err(|_| unsupported())?
+                }
                 None => Value::Null,
             };
             if !slice {
@@ -818,10 +1174,16 @@ pub(super) fn index(
     }
     if matches!(object, Some(Object::View(_))) {
         let entries = enumerable(frame, target.clone(), span)?;
+        let mut budget = slice
+            .then(|| crate::operators::ArrayBudget::new(frame, "Object", span))
+            .transpose()?;
         let mut values = Vec::new();
         for key in indices {
             let n = subscript(&key).ok_or_else(unsupported)?;
             if let Some(i) = position(entries.len(), n) {
+                if let Some(budget) = &mut budget {
+                    budget.check(frame, values.len() + 1)?;
+                }
                 values.push(entries[i].clone())
             }
         }
@@ -849,6 +1211,7 @@ pub(super) fn index(
         if !matches!(indices.first(), Some(Value::Object(_))) {
             return element(&indices);
         }
+        limits::array::<Value>(frame, indices.len(), span)?;
         for coords in indices {
             let Value::Object(h) = coords else {
                 return Err(unsupported());
@@ -859,6 +1222,9 @@ pub(super) fn index(
             output.push(element(coords)?);
         }
     } else {
+        let mut budget = slice
+            .then(|| crate::operators::ArrayBudget::new(frame, "Object", span))
+            .transpose()?;
         for key in &indices {
             let n = || subscript(key).ok_or_else(unsupported);
             let value = match object {
@@ -884,6 +1250,9 @@ pub(super) fn index(
                 _ => position(1, n()?).map(|_| target.clone()),
             };
             if let Some(value) = value {
+                if let Some(budget) = &mut budget {
+                    budget.check(frame, output.len() + 1)?;
+                }
                 output.push(value);
             }
         }
@@ -931,14 +1300,33 @@ pub(super) fn set_index(
                 coordinates(coords, rank, span)?
             };
             let index = array.offset(&coords).ok_or_else(unsupported)?;
-            let element = array.element_type().to_owned();
+            // Interface and base-class slots can store a boxed value as is.
+            // Concrete slots still require PowerShell conversion (in
+            // particular, a null assigned to a string becomes empty).
+            let element = array.element_type();
+            let boxed = matches!(element, "ValueType" | "Enum" | "Array")
+                || pwsh_runtime::TypeId::find(element)
+                    .is_some_and(pwsh_runtime::TypeId::is_interface);
+            if array.element_signature().is_some()
+                || (boxed && frame.validate_element(element, &value).is_ok())
+            {
+                return frame
+                    .replace(*h, index, value)
+                    .map_err(|_| Error::Invocation {
+                        span,
+                        id: "InvalidCastException",
+                        message: "Object cannot be stored in an array of this type.".into(),
+                    });
+            }
+            let element = element.to_owned();
             let value = convert(frame, &element, value, span)?;
             frame.replace(*h, index, value).map_err(|_| unsupported())
         }
         Object::StringCollection(items) => {
             let index = position(items.len(), subscript(&key).ok_or_else(unsupported)?)
                 .ok_or_else(unsupported)?;
-            let text = bind_string(frame, &value, span).ok_or_else(unsupported)?;
+            let text = bind_string(frame, &value, span)?.ok_or_else(unsupported)?;
+            limits::value(frame, &Value::from(text.clone()), span)?;
             frame
                 .replace_string(*h, index, text)
                 .map_err(|_| unsupported())
@@ -969,6 +1357,14 @@ pub(super) fn set_index(
             if let Value::Int32(i) = key
                 && map.order() == Order::Ordered
             {
+                if frame.execution_limits().heap_bytes.is_some()
+                    && (i as usize) < map.entries().len()
+                {
+                    let growth = frame
+                        .dictionary_index_heap_growth(*h, i as usize, true)
+                        .map_err(|_| unsupported())?;
+                    limits::heap(frame, growth, span)?;
+                }
                 frame
                     .set_key_at(*h, i as usize, value)
                     .map_err(|_| Error::Invocation {
@@ -983,6 +1379,13 @@ pub(super) fn set_index(
                     message: capacity_error(n),
                 })
             } else {
+                if !matches!(key, Value::Null | Value::AutomationNull) {
+                    if map.get_key(frame.key(&key)).is_none() {
+                        limits::dictionary_key_insert(frame, map, &key, span)?;
+                    } else if frame.execution_limits().heap_bytes.is_some() {
+                        limits::heap(frame, map.replacement_heap_growth(frame.key(&key)), span)?;
+                    }
+                }
                 frame.set_key(*h, key, value).map_err(|e| {
                     if e == pwsh_runtime::Error::IndexOutOfBounds {
                         Error::Invocation {
@@ -1000,10 +1403,15 @@ pub(super) fn set_index(
     }
 }
 
-fn members_string(frame: &mut Frame<'_>, value: &Value, span: Span) -> Option<String> {
-    match crate::members::invoke(frame, value.clone(), "ToString", &[], span).ok()?? {
-        Value::String(s) => Some(s.to_string()),
-        _ => None,
+fn members_string(
+    frame: &mut Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    match crate::members::invoke(frame, value.clone(), "ToString", &[], span) {
+        Ok(Some(Value::String(s))) => Ok(Some(s.to_string())),
+        Err(e @ Error::ResourceLimit { .. }) => Err(e),
+        _ => Ok(None),
     }
 }
 

@@ -235,3 +235,54 @@ fn command_fractions_respect_word_and_member_boundaries() {
     let source = "cmd $x.5";
     assert_eq!(tokenize(source).tokens.last().unwrap().text(source), "5");
 }
+
+#[test]
+fn interpolation_lookup_respects_bounds_and_reports_absolute_quote_escapes() {
+    let source = "before ) é $(`“ 🎉 $(x(2)) \"\"\"\" ”“ ) $(tail";
+    let cursor = Cursor::new(source);
+    let at = source.find("$(").unwrap();
+    let end = source.find(") $(tail").unwrap() + 1;
+    let outer = cursor.subexpression(Span::new(at, source.len())).unwrap();
+    assert!(outer.complete);
+    assert_eq!(outer.span, Span::new(at, end));
+    let quotes: Vec<_> = outer.quote_escapes.iter().map(|s| s.text(source)).collect();
+    assert_eq!(quotes, ["`", "\"", "\"", "”"]);
+    let inner = source.find("$(x").unwrap();
+    let nested = cursor.nested(Span::new(inner, end)).unwrap();
+    let found = nested.subexpression(Span::new(inner, end)).unwrap();
+    assert!(found.complete && found.quote_escapes.is_empty());
+    assert_eq!(found.span.text(source), "$(x(2))");
+    assert!(nested.subexpression(outer.span).is_none());
+    assert!(
+        nested
+            .subexpression(Span::new(inner, source.len()))
+            .is_none()
+    );
+    assert!(nested.subexpression(Span::new(inner, inner + 1)).is_none());
+    let partial = cursor
+        .subexpression(Span::new(at, source.find('“').unwrap()))
+        .unwrap();
+    assert!(!partial.complete && partial.quote_escapes.is_empty());
+    let tail = cursor
+        .subexpression(Span::new(end + 1, source.len()))
+        .unwrap();
+    assert!(!tail.complete);
+    assert_eq!(tail.span.text(source), "$(tail");
+}
+
+#[test]
+fn deeply_nested_interpolation_reuses_the_match_index_across_cursors() {
+    let depth = 32_768;
+    let source = "\"$(".repeat(depth) + "1" + &")\"".repeat(depth);
+    let cursor = Cursor::new(&source);
+    for level in 0..depth {
+        let start = 3 * level;
+        let end = source.len() - 2 * level;
+        let mut nested = cursor.nested(Span::new(start, end)).unwrap();
+        let token = nested.advance().unwrap();
+        assert_eq!(token.span, Span::new(start, end));
+        let found = nested.subexpression(Span::new(start + 1, end - 1)).unwrap();
+        assert!(found.complete && found.quote_escapes.is_empty());
+        assert_eq!(found.span, Span::new(start + 1, end - 1));
+    }
+}

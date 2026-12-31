@@ -429,25 +429,24 @@ impl Call<'_> {
                 "The value cannot be an empty string. (Parameter 'oldValue')".into(),
             ));
         }
-        let mut result = Buffer::with_capacity(text.len());
+        let budget = OutputBudget::new(frame, self.span);
+        let mut result = Buffer::default();
         let mut start = 0;
         mode.visit_matches(text, &old, |found| {
             if found.start < start {
                 return Ok(true);
             }
-            if result
+            let len = result
                 .len()
                 .saturating_add(found.start - start)
-                .saturating_add(new.len())
-                > data::MAX_ARRAY_ITEMS
-            {
-                return Err(Error::Unsupported(self.span));
-            }
+                .saturating_add(new.len());
+            budget.string(len)?;
             result.extend_from_slice(&text[start..found.start]);
             result.extend_from_slice(&new);
             start = found.end;
             Ok(true)
         })?;
+        budget.string(result.len().saturating_add(text.len() - start))?;
         result.extend_from_slice(&text[start..]);
         from_units(&result, self.span)
     }

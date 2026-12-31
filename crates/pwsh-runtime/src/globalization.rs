@@ -117,6 +117,16 @@ struct ComparerData {
 }
 
 impl StringComparer {
+    pub(super) fn allocation_id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn account(&self, usage: &mut crate::HeapUsage) {
+        if usage.unique(&self.0) {
+            self.0.culture.account(usage);
+        }
+    }
+
     pub fn new(mode: StringComparison) -> Self {
         use StringComparison::*;
         // CurrentCulture creates a new object per read. The other four

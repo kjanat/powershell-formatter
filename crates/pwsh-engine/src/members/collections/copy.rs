@@ -1,4 +1,5 @@
 use super::*;
+use pwsh_runtime::enums::EnumKind;
 
 const SINGLE: &str = "Only single dimensional arrays are supported for the requested action.";
 const CAST: &str = "At least one element in the source array could not be cast down to the destination array type.";
@@ -18,10 +19,19 @@ impl Call<'_> {
             Object::Array(a) => Ok(a.to_vec()),
             Object::StringCollection(items) => Ok(items.iter().cloned().map(Value::from).collect()),
             Object::View(v) if v.kind != ViewKind::Entries => Ok(enumerate_view(frame, *v)),
-            Object::View(_) | Object::List(_) => frame.list_boxes(h).map_err(|e| self.runtime(e)),
+            Object::View(_) | Object::List(_) => {
+                self.check_boxes(frame, h)?;
+                frame.list_boxes(h).map_err(|e| self.runtime(e))
+            }
             Object::Dictionary(map) => {
                 // Snapshot the table before allocating the destination's
                 // independent DictionaryEntry boxes in the same frame.
+                let bytes = pwsh_runtime::Session::slot_bytes() + size_of::<(Value, Value)>();
+                crate::limits::heap(
+                    frame,
+                    bytes.saturating_mul(map.lookup_entries().len()),
+                    self.span,
+                )?;
                 let pairs = map.lookup_entries().cloned().collect::<Vec<_>>();
                 pairs
                     .into_iter()
@@ -39,10 +49,12 @@ impl Call<'_> {
 
     pub(super) fn copy(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {
         let mut element = "Object".to_owned();
+        let mut source_type = None;
         let mut rank = 1;
         let src = match frame.inspect(self.h).map_err(|e| self.runtime(e))? {
             Object::Array(a) => {
                 element = a.element_type().to_owned();
+                source_type = Some(a.element_type_ref());
                 rank = a.dimensions().len();
                 Source::Array
             }
@@ -153,14 +165,25 @@ impl Call<'_> {
             };
             return Err(self.fail("ArgumentException", detail));
         }
-        let widen = super::super::invoke::can_widen(&element, &ty);
-        if src == Source::Array
-            && element != ty
-            && element != "Object"
-            && ty != "Object"
-            && !widen
-            && !signed_pair(&element, &ty)
-            && !(element.ends_with(']') && ty.ends_with(']'))
+        let signature = a.element_signature().map(|s| s.signature().clone());
+        // Array.Copy uses the underlying primitive for enum-to-primitive
+        // and enum-to-enum copies. Boxing into object or an interface must
+        // still preserve the enum type.
+        let from_enum = EnumKind::resolve(&element);
+        let to_enum = EnumKind::resolve(&ty);
+        let from = if from_enum.is_some() {
+            "Int32"
+        } else {
+            &element
+        };
+        let to = if to_enum.is_some() { "Int32" } else { &ty };
+        let widen = super::super::invoke::can_widen(from, to);
+        let reinterpret_bits = signed_pair(from, to);
+        let primitive_copy = widen || reinterpret_bits || (from == to && from_enum != to_enum);
+
+        if let Some(source) = source_type
+            && !primitive_copy
+            && !reflection::copy_compatible(source, a.element_type_ref())
         {
             return Err(self.fail(
                 "ArrayTypeMismatchException",
@@ -191,10 +214,22 @@ impl Call<'_> {
                 } else {
                     v
                 }
-            } else if widen {
-                data::convert(frame, &ty, v, self.span)?
-            } else if signed_pair(&element, &ty) {
-                reinterpret(v)
+            } else if primitive_copy {
+                let v = match v {
+                    Value::Enum(n) => Value::Int32(n.bits()),
+                    v => v,
+                };
+                let v = if widen {
+                    data::convert(frame, to, v, self.span)?
+                } else if reinterpret_bits {
+                    reinterpret(v)
+                } else {
+                    v
+                };
+                match (to_enum, v) {
+                    (Some(kind), Value::Int32(bits)) => Value::Enum(kind.from_storage(bits)),
+                    (_, v) => v,
+                }
             } else {
                 v
             };
@@ -205,22 +240,44 @@ impl Call<'_> {
                         "Object cannot be stored in an array of this type.",
                     ));
                 }
-                return Err(self.cast_error(frame, &value, &ty));
+                return Err(self.cast_error(frame, &value, &ty, signature.as_ref()));
             }
         }
         Ok(None)
     }
 
-    fn cast_error(&self, frame: &Frame<'_>, v: &Value, ty: &str) -> Error {
-        if ty == "String" || ty.ends_with(']') {
-            let name = type_name(frame, v, self.span).unwrap_or_default();
-            (self.exception)(
-                "InvalidCastException",
-                format!("Unable to cast object of type '{name}' to type 'System.{ty}'."),
-            )
-        } else {
-            self.fail("InvalidCastException", CAST)
+    fn cast_error(
+        &self,
+        frame: &Frame<'_>,
+        v: &Value,
+        ty: &str,
+        signature: Option<&pwsh_runtime::TypeSignature>,
+    ) -> Error {
+        if signature.is_none() && ty != "String" && !ty.ends_with(']') {
+            return self.fail("InvalidCastException", CAST);
         }
+        // CLR diagnostics use Type.ToString(), not the assembly-qualified
+        // FullName. Check the graph's display cost before rendering it.
+        let render = |sig: &pwsh_runtime::TypeSignature| {
+            crate::limits::materialized_string(frame, sig.units(), self.span)
+                .map(|()| sig.to_string())
+        };
+        let target = match signature.map(render).transpose() {
+            Ok(Some(name)) => name,
+            Ok(None) => format!("System.{ty}"),
+            Err(e) => return e,
+        };
+        let actual = match runtime_type(frame, v, self.span).and_then(|actual| match actual {
+            pwsh_runtime::TypeRef::Signature(sig) => render(&sig),
+            pwsh_runtime::TypeRef::Named(name) => Ok(name.to_string()),
+        }) {
+            Ok(name) => name,
+            Err(e) => return e,
+        };
+        (self.exception)(
+            "InvalidCastException",
+            format!("Unable to cast object of type '{actual}' to type '{target}'."),
+        )
     }
 
     pub(super) fn to_array(
@@ -228,10 +285,53 @@ impl Call<'_> {
         frame: &mut Frame<'_>,
         items: Vec<Value>,
     ) -> Result<Output, Error> {
+        let converted = match self.args {
+            [arg @ (Value::Type(_) | Value::String(_))] => {
+                reflection::array_element(arg, self.span)
+            }
+            _ => None,
+        };
+        let args = converted.as_ref().map_or(self.args, std::slice::from_ref);
         let name;
-        let ty = match self.args {
+        let ty = match args {
             [] => "Object",
             [Value::Null] => return Err(self.null("type")),
+            [Value::TypeSignature(element)] => {
+                if element.open() {
+                    return Err(self.fail(
+                        "NotSupportedException",
+                        "Cannot create arrays of open type.",
+                    ));
+                }
+                if !element.can_be_array_element() {
+                    return Err(self.fail("NotSupportedException", "Type is not supported."));
+                }
+                if element.modifiers().last() == Some(pwsh_runtime::TypeModifier::Pointer)
+                    || (element.definition().is_none() && element.modifiers().is_empty())
+                {
+                    return Err(self.fail(
+                        "ArrayTypeMismatchException",
+                        "Source array type cannot be assigned to destination array type.",
+                    ));
+                }
+                check_signature_array(frame, element, items.len(), self.span)?;
+                let kind = pwsh_runtime::SignatureElement::new(
+                    element.clone(),
+                    |frame, value, element| {
+                        runtime_type(frame, value, Span::default()).is_ok_and(|actual| {
+                            reflection::type_assignable(
+                                actual,
+                                pwsh_runtime::TypeRef::Signature(element.clone()),
+                            )
+                        })
+                    },
+                )
+                .map_err(|e| self.runtime(e))?;
+                let h = frame
+                    .signature_array(kind, items)
+                    .map_err(|e| self.runtime(e))?;
+                return Ok(Some(Value::Object(h)));
+            }
             [Value::Type(name)] => name.strip_prefix("System.").unwrap_or(name),
             [arg] => {
                 let text = data::scalar_string(arg)
@@ -248,15 +348,13 @@ impl Call<'_> {
         };
         if ty != "Object" {
             for v in &items {
-                if v.scalar_type() == Some(ty)
-                    || *v == Value::Null && (ty == "String" || ty.ends_with(']'))
-                    || matches!(v,Value::Object(h) if matches!(frame.inspect(*h),Ok(Object::Array(a)) if a.assignable_to(ty)))
-                {
+                if frame.validate_element(ty, v).is_ok() {
                     continue;
                 }
-                return Err(self.cast_error(frame, v, ty));
+                return Err(self.cast_error(frame, v, ty, None));
             }
         }
+        crate::limits::typed_array(frame, ty, 1, items.len(), self.span)?;
         let h = frame
             .typed_array(ty, vec![items.len()], items)
             .map_err(|e| self.runtime(e))?;

@@ -8,7 +8,7 @@ use crate::OperatorKind;
 use crate::RedirectionStream as Stream;
 
 impl Parser<'_> {
-    pub(super) fn redirection(&mut self, redirections: &mut Vec<NodeId>) -> bool {
+    pub(super) async fn redirection(&mut self, redirections: &mut Vec<NodeId>) -> bool {
         let mode = self.input.mode();
         let Some(token) = self.take(K::Operator(OperatorKind::Redirection)) else {
             return false;
@@ -28,7 +28,7 @@ impl Parser<'_> {
             None
         } else {
             self.input.set_mode(Mode::CommandArgs);
-            Some(self.redirect_target(token.span))
+            Some(self.redirect_target(token.span).await)
         };
         self.input.set_mode(mode);
 
@@ -77,8 +77,8 @@ impl Parser<'_> {
         true
     }
 
-    fn redirect_target(&mut self, operator: Span) -> NodeId {
-        self.command_argument(false).unwrap_or_else(|| {
+    async fn redirect_target(&mut self, operator: Span) -> NodeId {
+        self.command_argument(false).await.unwrap_or_else(|| {
             // MissingFileSpecification is complete, even at EOF. Only the
             // diagnostic is empty. The error node covers the operator.
             self.error(

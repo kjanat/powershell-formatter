@@ -8,10 +8,29 @@ use crate::data::Argument as _;
 use pwsh_runtime::ClrString;
 use pwsh_runtime::Output;
 use pwsh_runtime::SerializationField;
-use std::rc::Rc;
+use pwsh_runtime::TypeRef;
 
 fn invalid(_: pwsh_runtime::Error) -> Error {
     Error::InvalidArgumentHandle
+}
+
+// GetObjectData can change the type before adding its first field. Apply
+// the same budget check as a direct SetType call before either path commits.
+pub(super) fn set_type(
+    frame: &mut Frame<'_>,
+    h: Handle,
+    ty: TypeRef,
+    span: Span,
+) -> Result<(), Error> {
+    if frame.execution_limits().heap_bytes.is_some()
+        && let Object::SerializationInfo(info) = frame.inspect(h).map_err(invalid)?
+        && info.object_type != ty
+    {
+        let mut usage = frame.heap_usage();
+        ty.account(&mut usage);
+        crate::limits::heap_total(frame, usage.bytes(), span)?;
+    }
+    frame.set_serialization_type(h, ty).map_err(invalid)
 }
 
 pub(super) fn add(
@@ -19,15 +38,28 @@ pub(super) fn add(
     h: Handle,
     name: ClrString,
     value: Value,
-    ty: Option<Rc<str>>,
+    ty: Option<TypeRef>,
     span: Span,
     exception: &dyn Fn(&'static str, String) -> Error,
 ) -> Result<(), Error> {
     let declared = match ty {
         Some(ty) => ty,
         None if value == Value::Null => "System.Object".into(),
-        None => type_name(frame, &value, span)?.into(),
+        None => runtime_type(frame, &value, span)?,
     };
+    if let Object::SerializationInfo(info) = frame.inspect(h).map_err(invalid)?
+        && info.field(&name).is_none()
+    {
+        crate::limits::collection(frame, info.fields.len() + 1, span)?;
+        if frame.execution_limits().heap_bytes.is_some() {
+            let mut usage = frame.heap_usage();
+            usage.clr(&name);
+            declared.account(&mut usage);
+            usage.value(&value);
+            usage.add_bytes(info.field_growth_bytes());
+            crate::limits::heap_total(frame, usage.bytes(), span)?;
+        }
+    }
     if !frame
         .add_field(
             h,
@@ -58,30 +90,23 @@ pub(super) fn property(
         Object::SerializationInfo(info) => {
             return Ok(Some(match key {
                 Property::MemberCount => size(info.fields.len(), span)?,
-                Property::ObjectType => Value::Type(info.object_type.clone()),
-                Property::FullTypeName => info
-                    .full_name
-                    .clone()
-                    .map(Value::from)
-                    .unwrap_or_else(|| string(info.object_type.clone())),
-                Property::AssemblyName => {
-                    info.assembly.clone().map(Value::from).unwrap_or_else(|| {
-                        let assembly = if info
-                            .object_type
-                            .starts_with("System.Management.Automation.")
-                        {
-                            catalog::AUTOMATION
-                        } else if info
-                            .object_type
-                            .starts_with("System.Collections.Specialized.")
-                        {
-                            catalog::SPECIALIZED
-                        } else {
-                            catalog::CORE
-                        };
-                        string(assembly.trim_start_matches(", "))
-                    })
-                }
+                Property::ObjectType => info.object_type.clone().into(),
+                Property::FullTypeName => match &info.full_name {
+                    Some(name) => name.clone().into(),
+                    None => {
+                        let ty = Value::from(info.object_type.clone());
+                        return reflection::property(frame, &ty, Property::FullName, span);
+                    }
+                },
+                Property::AssemblyName => match &info.assembly {
+                    Some(name) => name.clone().into(),
+                    None => string(
+                        info.object_type
+                            .assembly()
+                            .map_err(|_| Error::Unsupported(span))?
+                            .name(),
+                    ),
+                },
                 Property::IsAssemblyNameSetExplicit => Value::Boolean(info.assembly.is_some()),
                 Property::IsFullTypeNameSetExplicit => Value::Boolean(info.full_name.is_some()),
                 _ => return Ok(None),
@@ -96,6 +121,11 @@ pub(super) fn property(
         }
         Object::FieldCursor(c) if key == Property::Current => {
             return Ok(Some(if c.current().is_some() {
+                crate::limits::heap(
+                    frame,
+                    pwsh_runtime::Session::slot_bytes() + size_of::<SerializationField>(),
+                    span,
+                )?;
                 Value::Object(frame.current_field(h).map_err(invalid)?)
             } else {
                 Value::Null
@@ -116,7 +146,7 @@ pub(super) fn property(
     Ok(match key {
         Property::Name => Some(field.name.clone().into()),
         Property::Value => Some(field.value.clone()),
-        Property::ObjectType => Some(Value::Type(field.declared.clone())),
+        Property::ObjectType => Some(field.declared.clone().into()),
         _ => None,
     })
 }
@@ -124,14 +154,14 @@ pub(super) fn property(
 fn convert(
     frame: &mut Frame<'_>,
     v: &Value,
-    target: Rc<str>,
+    target: TypeRef,
     call: &Call<'_>,
 ) -> Result<Value, Error> {
     if v == &Value::Null {
         return Err(call.null("value"));
     }
     if call.overload.params.last() == Some(&Param::Type)
-        && target.as_ref() == type_name(frame, v, call.span)?
+        && target == runtime_type(frame, v, call.span)?
     {
         return Ok(v.clone());
     }
@@ -145,7 +175,7 @@ fn convert(
             .map(|v| v.unwrap_or(Value::Null));
     }
     let provider = Value::Culture("".into());
-    let args = [Value::Type(target), provider];
+    let args = [Value::from(target), provider];
     if v.scalar_type().is_some() || matches!(v, Value::DateTime(_) | Value::Enum(..)) {
         if let Value::Type(name) = &args[0]
             && matches!(name.as_ref(), "System.DBNull" | "System.Empty")
@@ -235,6 +265,11 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
     }
     match (op, call.args) {
         (Op::GetEnumerator, []) => {
+            crate::limits::heap(
+                frame,
+                pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::FieldCursor>(),
+                call.span,
+            )?;
             return Ok(Some(Value::Object(frame.field_cursor(h).map_err(invalid)?)));
         }
         (Op::MoveNext | Op::Reset, []) => {
@@ -243,11 +278,12 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
         }
         (Op::SetType, [ty]) => {
             let ty = call.type_argument(frame, ty, 0)?;
-            frame.set_serialization_type(h, ty).map_err(invalid)?;
+            set_type(frame, h, ty, call.span)?;
             return Ok(None);
         }
         (Op::WriteAssemblyName | Op::WriteFullTypeName, [v]) => {
             let text = call.text(frame, v, "value")?;
+            crate::limits::value(frame, &Value::from(text.clone()), call.span)?;
             frame
                 .set_serialization_name(h, op == Op::WriteAssemblyName, text)
                 .map_err(invalid)?;
@@ -275,7 +311,7 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
         )?;
         return Ok(None);
     }
-    let target: Rc<str> = match rest {
+    let target: TypeRef = match rest {
         [ty] if op == Op::GetValue => call.type_argument(frame, ty, 1)?,
         [] => format!(
             "System.{}",
@@ -301,14 +337,17 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
     // GetValue uses the recorded type for assignability. The typed
     // getters instead unbox a match and invoke the converter on a mismatch.
     if op == Op::GetValue
-        && (field.value == Value::Null || reflection::assignable(&field.declared, &target))
+        && (field.value == Value::Null
+            || reflection::type_assignable(field.declared.clone(), target.clone()))
     {
         return Ok(Some(field.value.clone()));
     }
     if op == Op::GetString && field.value == Value::Null {
         return Ok(Some(Value::Null));
     }
-    if target == field.declared {
+    if target == field.declared
+        && let TypeRef::Named(target) = &target
+    {
         if field.value == Value::Null {
             return Err((call.exception)(
                 "NullReferenceException",
@@ -320,7 +359,8 @@ pub(super) fn invoke(frame: &mut Frame<'_>, h: Handle, call: &Call<'_>) -> Resul
             return Ok(data::integer(&field.value).map(|v| Value::Int32(v as i32)));
         }
         let source = type_name(frame, &field.value, call.span)?;
-        if source != target.as_ref() {
+        let target = target.as_ref();
+        if source != target {
             return Err((call.exception)(
                 "InvalidCastException",
                 format!("Unable to cast object of type '{source}' to type '{target}'."),

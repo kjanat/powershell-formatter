@@ -947,6 +947,7 @@ name = "pwsh-ast"
 version = "0.2.0"
 dependencies = [
  "bitflags",
+ "bumpalo",
  "num-bigint",
  "num-traits",
  "pwsh-parser",
@@ -958,8 +959,12 @@ dependencies = [
 name = "pwsh-engine"
 version = "0.2.0"
 dependencies = [
+ "icu_properties",
+ "num-bigint",
+ "num-traits",
  "pwsh-ast",
  "pwsh-runtime",
+ "rust_decimal",
  "serde",
  "serde_json",
  "smallvec",
@@ -1016,6 +1021,8 @@ dependencies = [
  "hashbrown 0.17.2",
  "icu_collator",
  "icu_locale",
+ "num-bigint",
+ "pwsh-ast",
  "pwsh-icu",
  "sha1",
  "tz-rs",

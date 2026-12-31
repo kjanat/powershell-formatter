@@ -21,6 +21,34 @@ assert!(!tokens.tokens.is_empty());
 assert!(!structure.root.children.is_empty());
 ```
 
+## Host budgets
+
+`parse` and `tokenize` have no configured limits. For untrusted or interactive
+input, pass a `ParseLimits` value to `parse_with_limits` or
+`tokenize_with_limits`. Each field defaults to `None`.
+
+```rust
+use pwsh_parser::{ParseLimits, parse_with_limits};
+
+let limits = ParseLimits {
+    input_bytes: Some(1_000_000),
+    nesting_depth: Some(64),
+    diagnostics: Some(10),
+};
+let result = parse_with_limits(&"(".repeat(20), limits);
+assert!(result.is_incomplete);
+assert!(result.diagnostics_truncated);
+assert_eq!(result.diagnostics.len(), 10);
+```
+
+The byte budget counts UTF-8 bytes. Exceeding it returns a single opaque
+token for the file. The depth budget counts open delimiter pairs, excluding
+the root. The first excessive opener and the remaining input become one
+opaque token. Concatenating the token texts still recovers the source.
+The diagnostic budget covers lexical messages followed by unclosed openers
+in innermost-first order. Check `is_incomplete` even if no messages are
+retained. A zero diagnostic budget suppresses all messages.
+
 ## Parser-controlled scanning
 
 Use `Cursor` when grammar context determines token boundaries. For example,
@@ -44,6 +72,8 @@ operator kind and `text(source)` preserves spelling. Pair each `checkpoint`
 with `commit` or `rewind` in reverse order. Rewinding restores the delimiter
 stack, modes, trivia and diagnostics. For interpolation, `nested(span)` creates
 an independent scanner bounded by that span with absolute byte offsets and
-UTF-16 positions. `finish` returns the complete lossless token stream.
+UTF-16 positions. `subexpression(remaining)` finds the matching close of
+an interpolated `$(...)` and the quote escapes inside it. Nested cursors
+share the source indexes. `finish` returns the complete lossless token stream.
 
 See the [project README](../../README.md) for the complete formatter project.

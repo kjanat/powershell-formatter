@@ -3,6 +3,7 @@ mod blocks;
 mod classes;
 mod command;
 mod directives;
+mod driver;
 mod expression;
 mod flow;
 mod interpolation;
@@ -23,10 +24,25 @@ use crate::SyntaxToken;
 use crate::Token;
 use crate::TokenKind as K;
 pub use number::parse_decimal;
+
 use pwsh_parser::Cursor;
 use pwsh_parser::DiagnosticCode;
 use pwsh_parser::Operator as Op;
 use pwsh_parser::ScanMode as Mode;
+
+/// Read exactly one numeric literal, without invoking the script grammar.
+/// The scanner enforces the same sign, suffix and token boundaries as a
+/// PowerShell expression.
+#[must_use]
+pub fn parse_numeric_literal(source: &str) -> Option<crate::Constant> {
+    let mut cursor = Cursor::new(source);
+    cursor.set_mode(Mode::ExprOperand);
+    let token = cursor.advance()?;
+    if token.kind != K::Number || token.span != Span::new(0, source.len()) {
+        return None;
+    }
+    number::parse(source)
+}
 
 // PowerShell accepts case-insensitive prefixes for keyword parameters.
 // Callers supply names in resolution order (e.g. PSSnapin before PSEdition).
@@ -39,7 +55,42 @@ fn option_name(raw: &str, names: &[&'static str]) -> Option<&'static str> {
     })
 }
 
-const MAX_DEPTH: usize = 64;
+/// Optional per-parse budgets. None leaves that resource unbounded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseLimits {
+    /// UTF-8 bytes before scanning and copying the source.
+    pub input_bytes: Option<usize>,
+    /// Nested grammar transitions. The root and flat chains cost no depth.
+    pub grammar_depth: Option<usize>,
+    /// Longest type path, counting the leaf and each array or generic wrapper.
+    pub type_depth: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseResource {
+    InputBytes,
+    GrammarDepth,
+    TypeDepth,
+}
+
+/// A host budget stopped parsing. No partial tree is published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseLimitError {
+    pub resource: ParseResource,
+    pub limit: usize,
+    pub span: Span,
+}
+
+impl std::fmt::Display for ParseLimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "parse budget {:?} exceeded limit {} at byte {}",
+            self.resource, self.limit, self.span.start
+        )
+    }
+}
+impl std::error::Error for ParseLimitError {}
 
 /// Which part of parsing produced a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,24 +187,62 @@ pub fn parse_with_casing(
     context: ParseContext<'_>,
     uppercase: fn(char) -> char,
 ) -> ParseResult {
-    let mut p = Parser::new(source);
+    parse_with_options(source, context, uppercase, ParseLimits::default()).expect("unlimited parse")
+}
+
+/// Parse with host-selected limits and the standalone grammar and casing.
+pub fn parse_with_limits(
+    source: &str,
+    limits: ParseLimits,
+) -> Result<ParseResult, ParseLimitError> {
+    parse_with_options(
+        source,
+        ParseContext::default(),
+        crate::ordinal::ordinal_uppercase,
+        limits,
+    )
+}
+
+/// Combine host keyword metadata, identifier casing and optional budgets.
+pub fn parse_with_options(
+    source: &str,
+    context: ParseContext<'_>,
+    uppercase: fn(char) -> char,
+    limits: ParseLimits,
+) -> Result<ParseResult, ParseLimitError> {
+    if let Some(limit) = limits.input_bytes
+        && source.len() > limit
+    {
+        return Err(ParseLimitError {
+            resource: ParseResource::InputBytes,
+            limit,
+            span: Span::new(0, source.len()),
+        });
+    }
+    let strings = bumpalo::Bump::new();
+    let driver = std::rc::Rc::new(driver::Driver::default());
+    let mut p = Parser::new(source, &strings, std::rc::Rc::downgrade(&driver), limits);
     p.uppercase = uppercase;
     p.context = context;
-    let root = p.script(None);
+    let (mut p, root) = driver.run(p)?;
+    p.merge_substitution_errors();
     let scan = p.input.finish();
     scan_errors(&mut p.errors, scan.diagnostics, source.len());
     // PowerShell reports syntax failures before validation of the resulting tree.
     p.errors.extend(p.semantic_errors);
-    ParseResult {
+    Ok(ParseResult {
         ast: p
             .tree
             .finish_with_tokens(root, scan.tokens)
             .expect("one connected script"),
         errors: p.errors,
-    }
+    })
 }
 
 struct Parser<'a> {
+    limits: ParseLimits,
+    driver: std::rc::Weak<driver::Driver<'a>>,
+    strings: &'a bumpalo::Bump,
     uppercase: fn(char) -> char,
     context: ParseContext<'a>,
     source: &'a str,
@@ -161,21 +250,37 @@ struct Parser<'a> {
     tree: Builder,
     errors: Vec<ParseError>,
     semantic_errors: Vec<ParseError>,
+    substitution_errors: Vec<(usize, Vec<ParseError>)>,
+    incomplete_substitution: bool,
+    quotes: Option<interpolation::QuoteView>,
+    attribute_ends: std::collections::HashMap<usize, usize>,
     depth: usize,
     in_workflow: bool,
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(
+        source: &'a str,
+        strings: &'a bumpalo::Bump,
+        driver: std::rc::Weak<driver::Driver<'a>>,
+        limits: ParseLimits,
+    ) -> Self {
         Self {
+            driver,
+            strings,
+            limits,
             uppercase: crate::ordinal::ordinal_uppercase,
             context: ParseContext::default(),
             in_workflow: false,
             source,
             input: Cursor::new(source),
-            tree: Builder::new(source),
+            tree: Builder::for_parser(source),
             errors: Vec::new(),
             semantic_errors: Vec::new(),
+            substitution_errors: Vec::new(),
+            incomplete_substitution: false,
+            quotes: None,
+            attribute_ends: Default::default(),
             depth: 0,
         }
     }
@@ -312,25 +417,6 @@ impl Parser<'_> {
         let span = self.missing(id, at);
         self.add(span, Node::ErrorExpression { nested_ast: None })
     }
-
-    // Only recursive grammar transitions spend this budget. Flat operator
-    // chains, lists, and postfix access are iterative. Stop on a statement
-    // boundary so the next statement remains available to the caller.
-    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> NodeId) -> NodeId {
-        if self.depth >= MAX_DEPTH {
-            let start = self.input.position();
-            while !matches!(self.kind(), None | Some(K::Semicolon | K::Newline)) {
-                self.input.advance();
-            }
-            let span = Span::new(start, self.input.position());
-            self.error("ScriptTooComplicated", span);
-            return self.add(span, Node::ErrorExpression { nested_ast: None });
-        }
-        self.depth += 1;
-        let id = parse(self);
-        self.depth -= 1;
-        id
-    }
 }
 
 fn scan_errors(
@@ -338,6 +424,12 @@ fn scan_errors(
     diagnostics: Vec<pwsh_parser::Diagnostic>,
     end: usize,
 ) {
+    if diagnostics.is_empty() {
+        return;
+    }
+    // Scan failures precede trailing missing delimiters. Merge this batch
+    // once, even when thousands of productions unwind at EOF.
+    let mut lexical = Vec::new();
     for d in diagnostics {
         let id = match d.code {
             DiagnosticCode::UnterminatedString => "TerminatorExpectedAtEndOfString",
@@ -362,8 +454,8 @@ fn scan_errors(
             synthetic_eof: false,
             incomplete_input: d.span.end == end,
         };
-        // The outer string token is scanned before PowerShell starts its
-        // nested parser. Keep the missing quote ahead of nested syntax errors.
+        // A missing quote consumes the rest of this cursor, so at most
+        // one diagnostic per cursor needs to precede nested syntax errors.
         if d.code == DiagnosticCode::UnterminatedString
             && let Some(i) = errors.iter().position(|e| {
                 e.id == "IncompleteDollarSubexpressionReference" && d.span.contains(e.span.start)
@@ -371,13 +463,14 @@ fn scan_errors(
         {
             errors.insert(i + 1, error);
         } else {
-            // An unterminated token is scanned before its enclosing
-            // productions unwind and diagnose missing delimiters.
-            let index = errors
-                .iter()
-                .rposition(|e| !e.incomplete_input || e.phase == DiagnosticPhase::Lexical)
-                .map_or(0, |i| i + 1);
-            errors.insert(index, error);
+            lexical.push(error);
         }
+    }
+    if !lexical.is_empty() {
+        let index = errors
+            .iter()
+            .rposition(|e| !e.incomplete_input || e.phase == DiagnosticPhase::Lexical)
+            .map_or(0, |i| i + 1);
+        errors.splice(index..index, lexical);
     }
 }

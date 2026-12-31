@@ -10,8 +10,12 @@ pub(super) fn enumerable(
     }
     if let Value::Object(h) = value {
         match frame.inspect(h) {
-            Ok(Object::Array(a)) => return Ok(a.to_vec()),
+            Ok(Object::Array(a)) => {
+                limits::collection(frame, a.len(), span)?;
+                return Ok(a.to_vec());
+            }
             Ok(Object::StringCollection(items)) => {
+                limits::collection(frame, items.len(), span)?;
                 return Ok(items.iter().cloned().map(Value::from).collect());
             }
             Ok(Object::List(_) | Object::View(_)) => {
@@ -31,13 +35,14 @@ fn drain(
 ) -> Result<Vec<Value>, Error> {
     let mut items = Vec::new();
     while let Some(item) = members::cursors::next(frame, cursor, span)? {
+        limits::collection(frame, items.len() + 1, span)?;
         items.push(item);
     }
     Ok(items)
 }
 
 pub(super) fn read(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -48,17 +53,19 @@ pub(super) fn read(
 // Allocate a cell only for a variable whose reference or boxed identity
 // escapes. Typed [ref] wrappers share this cell across assignments.
 fn variable_cell(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
     value: &Value,
 ) -> Option<(pwsh_runtime::Handle, pwsh_runtime::VariableKind)> {
-    let key = super::variable_key(variable(ast, id).ok()?);
-    let scope = ancestors(scopes).find(|s| s.variables.contains_key(&key))?;
+    let Op::Load(key) = ast.op(id) else {
+        return None;
+    };
+    let scope = ancestors(scopes).find(|s| s.variables.contains_key(key.as_ref()))?;
     let mut cells = scope.references.borrow_mut();
     let cell = *cells
-        .entry(key)
+        .entry(key.to_string())
         .or_insert_with(|| frame.reference(value.clone()).expect("live variable"));
     let kind = if scope.caller.is_none() {
         pwsh_runtime::VariableKind::Session
@@ -76,25 +83,36 @@ fn array(frame: &mut Frame<'_>, values: Vec<Value>) -> Value {
     )
 }
 
-pub(super) fn range(a: i32, b: i32) -> impl Iterator<Item = i32> {
-    let step = if a <= b { 1i64 } else { -1 };
-    (0..=a.abs_diff(b)).map(move |i| (i64::from(a) + step * i64::from(i)) as i32)
-}
-
 fn binary(
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
-    op: &str,
+    op: Binary,
     l: Value,
     r: Value,
     span: Span,
 ) -> Result<Value, Error> {
-    if op == "+" && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
+    if matches!(l, Value::Null | Value::AutomationNull) {
+        match op {
+            Binary::Add => return Ok(r),
+            Binary::Multiply => return Ok(Value::Null),
+            _ => {}
+        }
+    }
+    if op == Binary::Multiply && matches!(l, Value::String(_) | Value::Utf16(_)) {
+        return operators::repeat(frame, &l, &r, span);
+    }
+    if op == Binary::Add && matches!(l, Value::String(_) | Value::Utf16(_) | Value::Char(_)) {
         if matches!(r, Value::Object(_)) {
             refresh_separator(scopes, frame, span)?;
         }
-        let left = data::bind_string(frame, &l, span).ok_or(Error::Unsupported(span))?;
-        let right = data::bind_string(frame, &r, span).ok_or(Error::Unsupported(span))?;
+        let left = data::bind_string(frame, &l, span)?.ok_or(Error::Unsupported(span))?;
+        let right = data::bind_string(frame, &r, span)?.ok_or(Error::Unsupported(span))?;
+        let units = |part: &ClrString| match part {
+            ClrString::Null => 0,
+            ClrString::Text(s) => s.encode_utf16().count(),
+            ClrString::Utf16(s) => s.len(),
+        };
+        limits::materialized_string(frame, units(&left).saturating_add(units(&right)), span)?;
         if let (ClrString::Text(a), ClrString::Text(b)) = (&left, &right) {
             return Ok(Value::String(format!("{a}{b}").into()));
         }
@@ -109,123 +127,215 @@ fn binary(
         }
         return Ok(Value::from_utf16(&units));
     }
-    let (Value::Int32(a), Value::Int32(b)) = (l, r) else {
-        return Err(Error::Unsupported(span));
-    };
-    let n = match op {
-        ".." => {
-            if a.abs_diff(b) as usize >= data::MAX_ARRAY_ITEMS {
-                return Err(Error::Unsupported(span));
-            }
-            return Ok(array(frame, range(a, b).map(Value::Int32).collect()));
+    if let Binary::Compare(relation, ignore_case) = op {
+        if matches!(r, Value::Object(_)) {
+            refresh_separator(scopes, frame, span)?;
         }
-        "*" => i64::from(a) * i64::from(b),
-        "+" => i64::from(a) + i64::from(b),
-        "-" => i64::from(a) - i64::from(b),
-        _ => return Err(Error::Unsupported(span)),
-    };
-    Ok(i32::try_from(n).map_or(Value::Double(n as f64), Value::Int32))
+        return operators::compare(frame, relation, ignore_case, &l, &r, span);
+    }
+    if op == Binary::Range {
+        let range = range::Range::new(frame, &l, &r, span)?;
+        let values = range.materialize(frame, span)?;
+        return Ok(array(frame, values));
+    }
+    operators::arithmetic(frame, op, &l, &r, span)
+}
+
+enum Work {
+    Visit(NodeId),
+    Unary(compile::Unary, Span),
+    Binary(Binary, Span),
+    Drain(Span, usize),
+    Insert(pwsh_runtime::Handle, Span),
+    Apply(NodeId, usize),
+}
+
+fn schedule(
+    ast: &Program,
+    frame: &mut Frame<'_>,
+    id: NodeId,
+    work: &mut Vec<Work>,
+    values: &mut Vec<Option<Value>>,
+) -> Result<(), Error> {
+    let start = values.len();
+    work.push(Work::Apply(id, start));
+    let mut visit = |n| work.push(Work::Visit(n));
+    match &ast[id] {
+        Node::MemberExpression {
+            expression,
+            member,
+            is_static: false,
+            ..
+        } => {
+            if name(ast, *member).is_err() {
+                visit(*member);
+            }
+            visit(*expression);
+        }
+        Node::InvokeMemberExpression {
+            expression,
+            arguments,
+            is_static,
+            ..
+        } => {
+            for n in arguments.iter().flatten().rev() {
+                visit(*n)
+            }
+            if !is_static {
+                visit(*expression)
+            }
+        }
+        Node::IndexExpression { target, index, .. } => {
+            visit(*index);
+            visit(*target)
+        }
+        Node::ConvertExpression { child, .. } => visit(*child),
+        Node::ArrayLiteral { elements } => {
+            limits::array::<Value>(frame, elements.len(), ast.span(id))?;
+            for n in elements.iter().rev() {
+                visit(*n)
+            }
+        }
+        Node::ArrayExpression { sub_expression } => {
+            let Node::StatementBlock {
+                statements,
+                traps: None,
+            } = &ast[*sub_expression]
+            else {
+                return Err(Error::Unsupported(ast.span(id)));
+            };
+            for n in statements.iter().rev() {
+                work.push(Work::Drain(ast.span(*n), start));
+                work.push(Work::Visit(*n));
+            }
+        }
+        Node::Hashtable { key_value_pairs } => {
+            // Insert immediately after each pair. A duplicate
+            // prevents later expressions from running.
+            work.pop();
+            let hint = frame
+                .execution_limits()
+                .collection_items
+                .unwrap_or(usize::MAX);
+            limits::heap_slot(frame, ast.span(id))?;
+            let h = frame.dictionary(Order::Unordered);
+            frame
+                .set_initial_capacity(h, key_value_pairs.len().min(hint))
+                .map_err(|_| Error::Unsupported(ast.span(id)))?;
+            values.push(Some(Value::Object(h)));
+            for pair in key_value_pairs.iter().rev() {
+                work.push(Work::Insert(h, ast.span(pair.key)));
+                work.push(Work::Visit(pair.value));
+                work.push(Work::Visit(pair.key));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // Postorder evaluation keeps long chains off the native call stack. A void
 // method emits nothing as a statement and yields null in a value context.
 pub(super) fn eval(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     root: NodeId,
 ) -> Result<Option<Value>, Error> {
-    enum Work {
-        Visit(NodeId),
-        Drain(Span),
-        Insert(pwsh_runtime::Handle, Span),
-        Apply(NodeId, usize),
+    if frame.execution_limits().heap_bytes.is_none() {
+        return evaluate(ast, scopes, frame, root, None);
     }
+    let base = frame.replace_execution_heap(Default::default());
+    frame.replace_execution_heap(base.clone());
+    let result = evaluate(ast, scopes, frame, root, Some(&base));
+    frame.replace_execution_heap(base);
+    result
+}
+
+fn evaluate(
+    ast: &Program,
+    scopes: &[Scope<'_>],
+    frame: &mut Frame<'_>,
+    root: NodeId,
+    base: Option<&pwsh_runtime::HeapUsage>,
+) -> Result<Option<Value>, Error> {
     let mut work = vec![Work::Visit(root)];
     let mut values: Vec<Option<Value>> = Vec::new();
+    let push =
+        |values: &mut Vec<Option<Value>>, frame: &Frame<'_>, result: Option<Value>, span: Span| {
+            if let Some(value) = &result {
+                limits::value(frame, value, span)?;
+            }
+            values.push(result);
+            Ok::<(), Error>(())
+        };
+    let mut consumed = false;
     while let Some(task) = work.pop() {
+        // Consumers need the combined cost of all operands. Drop that
+        // snapshot before visiting the next sibling so dead temporaries
+        // cannot be charged against its literals.
+        let consuming = !matches!(task, Work::Visit(_));
+        if let Some(base) = base
+            && (consumed || consuming)
+        {
+            let mut active = base.clone();
+            for v in values.iter().flatten() {
+                active.value(v);
+            }
+            frame.replace_execution_heap(active);
+            limits::heap(frame, 0, ast.span(root))?;
+        }
+        consumed = consuming;
         let id = match task {
             Work::Visit(id) => {
-                let start = values.len();
-                work.push(Work::Apply(id, start));
-                let mut visit = |n| work.push(Work::Visit(n));
-                match &ast[id] {
-                    Node::Pipeline { .. } => visit(single(ast, id)?),
-                    Node::CommandExpression {
-                        expression,
-                        redirections,
-                    } if redirections.is_empty() => visit(*expression),
-                    Node::ParenExpression { pipeline } => visit(*pipeline),
-                    Node::MemberExpression {
-                        expression,
-                        member,
-                        is_static: false,
-                        ..
-                    } => {
-                        if name(ast, *member).is_err() {
-                            visit(*member);
-                        }
-                        visit(*expression);
-                    }
-                    Node::InvokeMemberExpression {
-                        expression,
-                        arguments,
-                        is_static,
-                        ..
-                    } => {
-                        for n in arguments.iter().flatten().rev() {
-                            visit(*n)
-                        }
-                        if !is_static {
-                            visit(*expression)
-                        }
-                    }
-                    Node::IndexExpression { target, index, .. } => {
-                        visit(*index);
-                        visit(*target)
-                    }
-                    Node::BinaryExpression { left, right, .. } => {
-                        visit(*right);
-                        visit(*left)
-                    }
-                    Node::ConvertExpression { child, .. } | Node::UnaryExpression { child, .. } => {
-                        visit(*child)
-                    }
-                    Node::ArrayLiteral { elements } => {
-                        for n in elements.iter().rev() {
-                            visit(*n)
-                        }
-                    }
-                    Node::ArrayExpression { sub_expression } => {
-                        let Node::StatementBlock {
-                            statements,
-                            traps: None,
-                        } = &ast[*sub_expression]
-                        else {
-                            return Err(Error::Unsupported(ast.span(id)));
+                match ast.op(id) {
+                    Op::Constant(slot) => push(
+                        &mut values,
+                        frame,
+                        Some(ast.constants[*slot].clone()),
+                        ast.span(id),
+                    )?,
+                    Op::Load(key) => {
+                        let value = match key.as_ref() {
+                            "NULL" => Value::Null,
+                            "TRUE" => Value::Boolean(true),
+                            "FALSE" => Value::Boolean(false),
+                            _ => lookup(scopes, frame, key)
+                                .cloned()
+                                .or_else(|| crate::commands::default_preference(key))
+                                .unwrap_or(Value::Null),
                         };
-                        for n in statements.iter().rev() {
-                            work.push(Work::Drain(ast.span(*n)));
-                            work.push(Work::Visit(*n));
-                        }
+                        push(&mut values, frame, Some(value), ast.span(id))?;
                     }
-                    Node::Hashtable { key_value_pairs } => {
-                        // Insert immediately after each pair. A duplicate
-                        // prevents later expressions from running.
-                        work.pop();
-                        let h = frame.dictionary(Order::Unordered);
-                        frame
-                            .set_initial_capacity(h, key_value_pairs.len())
-                            .map_err(|_| Error::Unsupported(ast.span(id)))?;
-                        values.push(Some(Value::Object(h)));
-                        for pair in key_value_pairs.iter().rev() {
-                            work.push(Work::Insert(h, ast.span(pair.key)));
-                            work.push(Work::Visit(pair.value));
-                            work.push(Work::Visit(pair.key));
-                        }
+                    Op::Forward(child) => work.push(Work::Visit(*child)),
+                    Op::Unary(op, child) => {
+                        work.push(Work::Unary(*op, ast.span(id)));
+                        work.push(Work::Visit(*child));
                     }
-                    _ => {}
+                    Op::Binary(op, left, right) => {
+                        work.push(Work::Binary(*op, ast.span(id)));
+                        work.push(Work::Visit(*right));
+                        work.push(Work::Visit(*left));
+                    }
+                    Op::Unsupported(span) => return Err(Error::Unsupported(*span)),
+                    Op::Adapter => {
+                        schedule(ast, frame, id, &mut work, &mut values)?;
+                    }
+                    _ => return Err(Error::Unsupported(ast.span(id))),
                 }
+                continue;
+            }
+            Work::Unary(op, span) => {
+                let value = values.pop().unwrap().unwrap_or(Value::Null);
+                let result = operators::unary(frame, op, value, span)?;
+                push(&mut values, frame, Some(result), span)?;
+                continue;
+            }
+            Work::Binary(op, span) => {
+                let right = values.pop().unwrap().unwrap_or(Value::Null);
+                let left = values.pop().unwrap().unwrap_or(Value::Null);
+                let result = binary(scopes, frame, op, left, right, span)?;
+                push(&mut values, frame, Some(result), span)?;
                 continue;
             }
             Work::Insert(h, span) => {
@@ -250,25 +360,38 @@ pub(super) fn eval(
                         ),
                     });
                 }
+                if let Ok(Object::Dictionary(d)) = frame.inspect(h) {
+                    limits::dictionary_key_insert(frame, d, &key, span)?;
+                }
                 frame
                     .set_key(h, key, value)
                     .map_err(|_| Error::Unsupported(span))?;
                 continue;
             }
-            Work::Drain(span) => {
-                // Capture each statement before a later one moves the same
-                // cursor or mutates a collection it returned.
-                if let Some(value) = values.pop().unwrap() {
-                    let items = if let Value::Object(h) = value
-                        && matches!(
-                            frame.inspect(h),
-                            Ok(Object::Enumerator(_) | Object::FieldCursor(_))
-                        ) {
-                        drain(frame, h, span)?
+            Work::Drain(span, start) => {
+                // Capture before the next statement moves a cursor. Charge
+                // only this expression's portion of the evaluation stack.
+                if let Some(value) = values.pop().unwrap()
+                    && value != Value::AutomationNull
+                {
+                    if let Some(mut stream) = Stream::collection(frame, &value, span)? {
+                        let allowance = limits::remaining_heap(frame);
+                        while let Some(item) = stream.next(frame)? {
+                            let count = values.len() - start + 1;
+                            limits::collection(frame, count, span)?;
+                            if let Some(available) = allowance
+                                && (matches!(stream, Stream::Cursor(..))
+                                    || count > available / size_of::<Value>())
+                            {
+                                limits::items::<Value>(frame, count, span)?;
+                            }
+                            limits::per_value(frame, &item, span)?;
+                            values.push(Some(item));
+                        }
                     } else {
-                        enumerable(frame, value, span)?
-                    };
-                    values.extend(items.into_iter().map(Some));
+                        limits::materialized_items::<Value>(frame, values.len() - start + 1, span)?;
+                        values.push(Some(value));
+                    }
                 }
                 continue;
             }
@@ -277,36 +400,24 @@ pub(super) fn eval(
         let (id, start) = id;
         let span = ast.span(id);
         let unsupported = || Error::Unsupported(span);
-        match &ast[id] {
-            Node::Pipeline { .. } | Node::ParenExpression { .. } => continue,
-            Node::CommandExpression { redirections, .. } if redirections.is_empty() => continue,
-            _ => {}
-        }
         let args = values.split_off(start);
         if matches!(&ast[id], Node::ArrayExpression { .. }) {
+            limits::array::<Value>(frame, args.len(), span)?;
             let items = args.into_iter().flatten().collect();
             values.push(Some(array(frame, items)));
             continue;
         }
         let mut args = args.into_iter().map(|v| v.unwrap_or(Value::Null));
         let result = match &ast[id] {
-            Node::VariableExpression { .. } => {
-                let key = super::variable_key(variable(ast, id)?);
-                match key.as_str() {
-                    "NULL" => Value::Null,
-                    "TRUE" => Value::Boolean(true),
-                    "FALSE" => Value::Boolean(false),
-                    _ => lookup(scopes, frame, &key)
-                        .cloned()
-                        .or_else(|| crate::commands::default_preference(&key))
-                        .unwrap_or(Value::Null),
-                }
+            Node::ArrayLiteral { .. } => {
+                limits::array::<Value>(frame, args.len(), span)?;
+                array(frame, args.collect())
             }
-            Node::ConstantExpression { value } => data::constant(value, span)?,
-            Node::StringConstantExpression { value, .. } => Value::String(value.as_str().into()),
-            Node::ArrayLiteral { .. } => array(frame, args.collect()),
             Node::TypeExpression { type_name } => {
-                if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                if let Some(declared) = frame
+                    .try_managed_type_name(&type_name.full_name)
+                    .map_err(|e| members::managed_error(span, e))?
+                {
                     Value::Type(declared.into())
                 } else {
                     members::types::literal(&type_name.full_name, span)?
@@ -356,15 +467,38 @@ pub(super) fn eval(
                     else {
                         return Err(unsupported());
                     };
-                    let entries: Vec<_> = map
-                        .entries()
-                        .map(|(k, v)| (k.to_owned(), v.clone()))
-                        .collect();
+                    let count = map.entries().len();
+                    limits::heap_slot(frame, span)?;
                     let ordered = frame.dictionary(Order::Ordered);
                     frame
-                        .set_initial_capacity(ordered, entries.len())
+                        .set_initial_capacity(ordered, count)
                         .map_err(|_| unsupported())?;
-                    for (k, v) in entries {
+                    // Copy handles one at a time instead of staging another table.
+                    let mut remaining = limits::remaining_heap(frame);
+                    for i in 0..count {
+                        let Object::Dictionary(source) =
+                            frame.inspect(h).map_err(|_| unsupported())?
+                        else {
+                            unreachable!()
+                        };
+                        let (k, v) = source
+                            .entries()
+                            .nth(i)
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .unwrap();
+                        if let Some(left) = &mut remaining {
+                            let Object::Dictionary(dest) =
+                                frame.inspect(ordered).map_err(|_| unsupported())?
+                            else {
+                                unreachable!()
+                            };
+                            let bytes =
+                                dest.key_insertion_heap_growth(matches!(k, Value::Object(_)));
+                            if *left < bytes {
+                                limits::heap(frame, bytes, span)?;
+                            }
+                            *left = left.saturating_sub(bytes);
+                        }
                         frame.set_key(ordered, k, v).map_err(|_| unsupported())?;
                     }
                     Value::Object(ordered)
@@ -376,7 +510,7 @@ pub(super) fn eval(
                         if value == Value::AutomationNull {
                             Value::Null
                         } else {
-                            data::bind_string(frame, &value, span)
+                            data::bind_string(frame, &value, span)?
                                 .ok_or_else(|| Error::Invocation {
                                     span,
                                     id: "InvalidCastFromAnyTypeToString",
@@ -397,20 +531,6 @@ pub(super) fn eval(
                 let keys = args.next().unwrap();
                 data::index(frame, &target, keys, span)?
             }
-            Node::BinaryExpression { operator, .. } => binary(
-                scopes,
-                frame,
-                operator.extent.text(ast.source()),
-                args.next().unwrap(),
-                args.next().unwrap(),
-                span,
-            )?,
-            Node::UnaryExpression { operator, .. } if operator.kind == "Minus" => {
-                match args.next().unwrap() {
-                    Value::Int32(n) => Value::Int32(n.checked_neg().ok_or_else(unsupported)?),
-                    _ => return Err(unsupported()),
-                }
-            }
             Node::MemberExpression {
                 expression,
                 member,
@@ -421,9 +541,15 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                    if frame
+                        .try_has_managed_type(&type_name.full_name)
+                        .map_err(|e| members::managed_error(span, e))?
+                    {
                         frame
-                            .managed_member(Value::Type(declared.into()), name(ast, *member)?)
+                            .managed_member(
+                                Value::Type(type_name.full_name.as_str().into()),
+                                name(ast, *member)?,
+                            )
                             .map_err(|e| members::managed_error(span, e))?
                     } else {
                         members::types::static_field(
@@ -467,21 +593,25 @@ pub(super) fn eval(
                     let Node::TypeExpression { type_name } = &ast[*expression] else {
                         return Err(unsupported());
                     };
-                    if let Some(declared) = frame.managed_type_name(&type_name.full_name) {
+                    if frame
+                        .try_has_managed_type(&type_name.full_name)
+                        .map_err(|e| members::managed_error(span, e))?
+                    {
                         let types = generic_type_arguments
                             .iter()
                             .flatten()
                             .map(|t| t.full_name.as_str())
                             .collect::<Vec<_>>();
-                        values.push(members::managed_call(
+                        let result = members::managed_call(
                             frame,
-                            &Value::Type(declared.into()),
+                            &Value::Type(type_name.full_name.as_str().into()),
                             key,
                             &types,
                             &args.collect::<Vec<_>>(),
                             span,
-                            arguments.as_deref().map(|ids| (ast, ids)),
-                        )?);
+                            arguments.as_deref().map(|ids| (&**ast, ids)),
+                        )?;
+                        push(&mut values, frame, result, span)?;
                         continue;
                     }
                     if generic_type_arguments.is_some() {
@@ -508,31 +638,33 @@ pub(super) fn eval(
                             .iter()
                             .map(|t| t.full_name.as_str())
                             .collect::<Vec<_>>();
-                        values.push(members::managed_call(
+                        let result = members::managed_call(
                             frame,
                             &receiver,
                             key,
                             &types,
                             &args.collect::<Vec<_>>(),
                             span,
-                            arguments.as_deref().map(|ids| (ast, ids)),
-                        )?);
+                            arguments.as_deref().map(|ids| (&**ast, ids)),
+                        )?;
+                        push(&mut values, frame, result, span)?;
                         continue;
                     }
-                    values.push(members::invoke_expression(
+                    let result = members::invoke_expression(
                         frame,
                         receiver,
                         key,
                         &args.collect::<Vec<_>>(),
                         span,
-                        arguments.as_deref().map(|ids| (ast, ids)),
-                    )?);
+                        arguments.as_deref().map(|ids| (&**ast, ids)),
+                    )?;
+                    push(&mut values, frame, result, span)?;
                     continue;
                 }
             }
             _ => return Err(unsupported()),
         };
-        values.push(Some(result));
+        push(&mut values, frame, Some(result), span)?;
     }
     Ok(values.pop().unwrap())
 }

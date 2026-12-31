@@ -42,6 +42,15 @@ function Get-Fields($Object, $Names) {
 	return $fields
 }
 
+function Get-TypeFields([ITypeName]$Value) {
+	return [ordered]@{
+		name         = $Value.Name
+		fullName     = $Value.FullName
+		assemblyName = $Value.AssemblyName
+		extent       = Get-Extent $Value.Extent
+	}
+}
+
 function Convert-Field($Value) {
 	if ($null -eq $Value) { return $null }
 	if ($Value -is [Ast]) {
@@ -63,18 +72,23 @@ function Convert-Field($Value) {
 		}
 	}
 	if ($Value -is [ITypeName]) {
-		$typeName = [ordered]@{
-			name         = $Value.Name
-			fullName     = $Value.FullName
-			assemblyName = $Value.AssemblyName
-			extent       = Get-Extent $Value.Extent
-		}
+		$typeName = Get-TypeFields $Value
 		if ($Value -is [GenericTypeName]) {
 			$typeName.typeName = Convert-Field $Value.TypeName
 			$typeName.arguments = Convert-Field $Value.GenericArguments
 		}
 		elseif ($Value -is [ArrayTypeName]) {
-			$typeName.element = Convert-Field $Value.ElementType
+			# Preserve each intermediate array without nesting the JSON
+			# beyond ConvertTo-Json's maximum depth.
+			$element = $Value.ElementType
+			$layers = @(while ($element -is [ArrayTypeName]) {
+					$layer = Get-TypeFields $element
+					$layer.rank = $element.Rank
+					$layer
+					$element = $element.ElementType
+				})
+			if ($layers.Count) { $typeName.layers = $layers }
+			$typeName.element = Convert-Field $element
 			$typeName.rank = $Value.Rank
 		}
 		return $typeName

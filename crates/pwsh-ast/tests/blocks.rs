@@ -74,16 +74,23 @@ fn statement_lists_separate_traps_from_output() {
 }
 
 #[test]
-fn deep_blocks_stop_at_the_grammar_limit() {
-    for prefix in [
-        "function f {",
-        "while ($true) {",
-        "try {",
-        "switch ($x) { default {",
+fn deep_blocks_use_the_host_grammar_budget() {
+    for (prefix, suffix) in [
+        ("function f {", "}"),
+        ("while ($true) {", "}"),
+        ("try {", "} finally {}"),
+        ("switch ($x) { default {", "}}"),
     ] {
-        let source = prefix.repeat(1000) + &"}".repeat(2000);
+        let source = prefix.repeat(1000) + &suffix.repeat(1000);
         let result = parse(&source);
-        assert!(result.errors.iter().any(|e| e.id == "ScriptTooComplicated"));
+        assert!(result.is_valid(), "{prefix} {:?}", result.errors.first());
+        let limits = pwsh_ast::ParseLimits {
+            grammar_depth: Some(128),
+            ..Default::default()
+        };
+        assert!(
+            matches!(pwsh_ast::parse_with_limits(&source, limits), Err(e) if e.resource==pwsh_ast::ParseResource::GrammarDepth && e.limit==128)
+        );
     }
 }
 
@@ -145,5 +152,30 @@ fn duplicate_names_use_ordinal_case_without_expansion() {
         let errors = parse(source).errors;
         assert_eq!(errors.len(), 1, "{source}: {errors:?}");
         assert_eq!((errors[0].id, errors[0].span.text(source)), (id, duplicate));
+    }
+}
+
+#[test]
+fn nested_attribute_arguments_share_declaration_lookahead() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let n = 8192;
+            for body in ["1", "[CmdletBinding()]param() 1", "[Flags()]enum E { X }"] {
+                let source = "[A({".repeat(n) + body + &"})]$x".repeat(n);
+                let result = parse(&source);
+                assert!(result.is_valid(), "{body} {:?}", result.errors.first());
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn conditional_index_does_not_close_a_declaration_attribute() {
+    for source in ["[A({${x}?[0]})]param()", "[A({${x}?[0]})]class C {}"] {
+        let result = parse(source);
+        assert!(result.is_valid(), "{source} {:?}", result.errors);
     }
 }

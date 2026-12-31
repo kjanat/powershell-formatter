@@ -4,16 +4,19 @@ use crate::NodeId;
 use crate::Span;
 use bitflags::bitflags;
 
+mod text;
+pub use text::AstText;
+pub(crate) use text::Insertion;
+
 /// Type spelling and resolution-independent information for an ITypeName.
-/// Parsed paths contain at most 64 type names, including the leaf.
-/// Manually built types have no depth limit. Cloning, debug formatting and
+/// Parsed components share normalized text. Cloning, debug formatting and
 /// destruction use iterative walks. Debug output keeps type names compact
 /// even when the enclosing value is pretty-printed.
 pub struct TypeName {
     pub extent: Span,
-    pub name: String,
-    pub full_name: String,
-    pub assembly_name: Option<String>,
+    pub name: AstText,
+    pub full_name: AstText,
+    pub assembly_name: Option<std::sync::Arc<str>>,
     pub is_generic: bool,
     pub array_rank: Option<usize>,
     /// The type before the final array or generic suffix, and its arguments.
@@ -78,15 +81,23 @@ impl std::fmt::Debug for TypeName {
         while let Some(frame) = pending.pop() {
             match frame {
                 Name(ty) => {
+                    // Nested aggregates share their root's spelling. Print its
+                    // full text once and retain each leaf and component span.
+                    write!(f, "TypeName {{ extent: {:?}, ", ty.extent)?;
+                    if std::ptr::eq(ty, self)
+                        || ty.components.is_none()
+                        || !ty.name.shares_text(&self.name)
+                    {
+                        write!(
+                            f,
+                            "name: {:?}, full_name: {:?}, assembly_name: {:?}, ",
+                            ty.name, ty.full_name, ty.assembly_name,
+                        )?;
+                    }
                     write!(
                         f,
-                        "TypeName {{ extent: {:?}, name: {:?}, full_name: {:?}, assembly_name: {:?}, is_generic: {:?}, array_rank: {:?}, components: ",
-                        ty.extent,
-                        ty.name,
-                        ty.full_name,
-                        ty.assembly_name,
-                        ty.is_generic,
-                        ty.array_rank
+                        "is_generic: {:?}, array_rank: {:?}, components: ",
+                        ty.is_generic, ty.array_rank
                     )?;
                     if let Some(parts) = &ty.components {
                         f.write_str("Some(TypeComponents { base: ")?;
@@ -134,11 +145,12 @@ impl TypeComponents {
 
 impl TypeName {
     pub(crate) fn remap(&mut self, map: &impl Fn(Span) -> Span) {
-        self.extent = map(self.extent);
-        if let Some(parts) = &mut self.components {
-            parts.base.remap(map);
-            for arg in &mut parts.arguments {
-                arg.remap(map);
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            ty.extent = map(ty.extent);
+            if let Some(parts) = &mut ty.components {
+                pending.push(&mut parts.base);
+                pending.extend(&mut parts.arguments);
             }
         }
     }
@@ -408,7 +420,7 @@ nodes! {
     ConstantExpression {} (value: Constant),
     StringConstantExpression {} (value: String, string_constant_type: StringConstantType),
     ExpandableStringExpression { nested_expressions: Vec<NodeId> } (
-        value: String, string_constant_type: StringConstantType,
+        value: AstText, string_constant_type: StringConstantType,
         // UTF-8 byte ranges in Value, before, between and after the substitutions.
         literal_segments: Vec<std::ops::Range<usize>>,
     ),

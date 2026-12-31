@@ -164,6 +164,8 @@ fn pipeline_contracts() {
     for (name, values) in [
         ("function-output", &[2, 4, 6][..]),
         ("range", &[2, 4, 6, 8, 10]),
+        ("branch", &[14]),
+        ("branch-flow", &[3, 2, 1, 3]),
     ] {
         let records = values
             .iter()
@@ -401,6 +403,50 @@ fn coverage_counts_only_matching_cases() {
     assert_eq!(classify([&correct]).0, Support::Supported);
 }
 
+// Like the AST audit, check both sides of each reviewed difference and
+// compare every other field unchanged. The matrix still counts the original
+// mismatch, so intentional divergences never earn parity credit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Difference {
+    path: String,
+    upstream: Value,
+    native: Value,
+}
+
+#[test]
+fn reviewed_execution_differences_are_exact() {
+    let mut differences: BTreeMap<String, Vec<Difference>> =
+        serde_json::from_str(include_str!("../../../tests/execution/differences.json")).unwrap();
+    for (case, fixture) in SNAPSHOT["cases"].as_object().unwrap() {
+        let input: Vec<String> = serde_json::from_value(fixture["input"].clone()).unwrap();
+        let actual = native_result(fixture["source"].as_str().unwrap(), &input).unwrap();
+        let Some(changes) = differences.remove(case) else {
+            compare(case, &actual).unwrap();
+            continue;
+        };
+        let mut expected = fixture["result"].clone();
+        let mut paths = BTreeSet::new();
+        assert!(!changes.is_empty());
+        for change in changes {
+            let path = change.path;
+            assert!(paths.insert(path.clone()));
+            let field = expected
+                .pointer_mut(&path)
+                .expect("existing recording field");
+            assert_eq!(*field, change.upstream, "{case} {path} changed upstream");
+            assert_ne!(*field, change.native);
+            *field = change.native;
+        }
+        projection::compare(case, &expected, &actual).unwrap();
+    }
+    assert!(
+        differences.is_empty(),
+        "unknown cases: {:?}",
+        differences.keys()
+    );
+}
+
 #[test]
 fn matrix_requires_native_evidence() {
     let matrix: BTreeMap<String, BTreeMap<String, Feature>> = serde_json::from_str(MATRIX).unwrap();
@@ -578,9 +624,27 @@ fn record(frame: &pwsh_runtime::Frame<'_>, event: pwsh_engine::Event) -> Result<
 }
 
 fn native_result(source: &str, input: &[String]) -> Result<Value, String> {
+    let result = run_with_heap_policy(source, input, None);
+    assert_eq!(
+        run_with_heap_policy(source, input, Some(usize::MAX)),
+        result,
+        "heap accounting changed execution of {source}"
+    );
+    result
+}
+
+fn run_with_heap_policy(
+    source: &str,
+    input: &[String],
+    heap_bytes: Option<usize>,
+) -> Result<Value, String> {
     use pwsh_engine::Error;
     use std::ops::ControlFlow;
     let mut session = pwsh_runtime::Session::default();
+    session.set_execution_limits(pwsh_engine::ExecutionLimits {
+        heap_bytes,
+        ..Default::default()
+    });
     let mut records = Vec::new();
     let result = pwsh_engine::execute(&mut session, source, input, |frame, event| {
         // Snapshot at emission, before any subsequent mutation of the graph.

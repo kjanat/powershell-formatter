@@ -40,21 +40,6 @@ impl<'a> Substitution<'a> {
     }
 
     pub fn result(&self, member: &catalog::Member) -> Cow<'static, str> {
-        // A closed catalogue row has no FullName for a method-owned
-        // parameter. Consult its definition's open result template.
-        if member.generic != 0
-            && member.result.is_empty()
-            && let Some(def) = catalog::lookup(generic(self.owner))
-            && let Some(origin) = def.member(member.token)
-            && !origin.result.is_empty()
-        {
-            let bindings = Self {
-                owner: self.owner,
-                definition: Some(def),
-                args: generics::type_arguments(self.owner),
-            };
-            return bindings.resolve_member(origin.result, Some(origin));
-        }
         self.resolve_member(member.result, Some(member))
     }
 
@@ -63,7 +48,10 @@ impl<'a> Substitution<'a> {
         template: &'b str,
         method: Option<&catalog::Member>,
     ) -> Cow<'b, str> {
-        if self.definition.is_none() || template.is_empty() || template.contains("[[") {
+        if template.is_empty()
+            || template.contains("[[")
+            || (self.definition.is_none() && method.is_none_or(|m| m.generic == 0))
+        {
             return Cow::Borrowed(template);
         }
         let base = root(template);
@@ -76,7 +64,10 @@ impl<'a> Substitution<'a> {
         if let Some(m) = method
             && let Some(index) = method_parameters(m).position(|name| name == base)
         {
-            return Cow::Owned(format!("!!{index}:{}:{}{suffix}", m.token, m.declaring));
+            // The method parameter belongs to the open declaration, even
+            // when reflected through two different closed receivers.
+            let owner = generic(m.declaring);
+            return Cow::Owned(format!("!!{index}:{}:{owner}{suffix}", m.token));
         }
         if let Some(arg) = self.argument(base) {
             return Cow::Owned(format!("{arg}{suffix}"));
@@ -87,7 +78,9 @@ impl<'a> Substitution<'a> {
         let args = generics::arguments(params)
             .map(|arg| self.resolve_member(arg, method))
             .collect::<Vec<_>>();
-        let mut name = generics::constructed(family, &args);
+        let Some(mut name) = generics::constructed(family, &args) else {
+            return Cow::Borrowed(template);
+        };
         name.push_str(suffix);
         Cow::Owned(name)
     }
@@ -104,31 +97,62 @@ impl<'a> Substitution<'a> {
         )
     }
 
+    pub fn result_type(
+        &self,
+        member: &catalog::Member,
+        closed: Option<&TypeSignature>,
+    ) -> Option<TypeRef> {
+        if closed.is_none() || member.result.is_empty() {
+            return type_ref(&self.result(member));
+        }
+        self.member_type(member.result, member, closed)
+    }
+
+    // Recurse only into catalogue templates. A substituted parameter stays
+    // opaque even when its signature contains an arbitrarily large graph.
+    pub fn member_type(
+        &self,
+        template: &str,
+        member: &catalog::Member,
+        closed: Option<&TypeSignature>,
+    ) -> Option<TypeRef> {
+        let Some(sig) = closed.filter(|s| s.modifiers().is_empty()) else {
+            return type_ref(&self.resolve_member(template, Some(member)));
+        };
+        let base = root(template);
+        let suffix = &template[base.len()..];
+        let modifiers = suffix.parse::<TypeModifiers>().ok()?;
+        if Some(base) == sig.definition() {
+            return Some(TypeRef::Signature(sig.with_modifiers(modifiers)?));
+        }
+        if let Some(def) = self.definition
+            && let Some(i) = def.parameters.iter().position(|p| p.name == base)
+            && !method_parameters(member).any(|p| p == base)
+        {
+            let arg = sig.parameter(i)?;
+            return arg.with_modifiers(modifiers).ok();
+        }
+        if !base.contains("[[")
+            && let Some((family, params)) = base.strip_suffix(']').and_then(|b| b.split_once('['))
+        {
+            let args = generics::arguments(params)
+                .map(|p| self.member_type(p, member, closed))
+                .collect::<Option<Vec<_>>>()?;
+            return generics::signature(family, args, modifiers);
+        }
+        type_ref(&self.resolve_member(template, Some(member)))
+    }
+
     pub fn signature(&self, member: &catalog::Member) -> Cow<'static, str> {
         let text = member.text;
         if self.args.is_empty() {
             return Cow::Borrowed(text);
         }
-        // Explicit interface names such as IEnumerable<T>.GetEnumerator
-        // are metadata identifiers. Substitute only types in the signature.
-        let identifier = text
-            .find(member.name)
-            .map(|start| start..start + member.name.len());
         let mut result = String::new();
-        let mut offset = 0;
-        let mut depth = 0usize;
-        for (i, c) in text.char_indices() {
-            if c.is_alphanumeric() || c == '_' {
-                continue;
-            }
-            let token = &text[offset..i];
-            if !identifier
-                .as_ref()
-                .is_some_and(|range| range.contains(&offset))
+        signature_parts(member, |token, depth| {
+            if let Some(depth) = depth
                 && let Some(arg) = self.argument(token)
             {
-                // MethodInfo.ToString abbreviates primitive types except
-                // inside a constructed generic's argument list.
                 if depth == 0 && const_flag(&arg, Property::IsPrimitive) == Some(true) {
                     result.push_str(simple(&arg));
                 } else {
@@ -137,17 +161,44 @@ impl<'a> Substitution<'a> {
             } else {
                 result.push_str(token);
             }
-            match c {
-                '[' => depth += 1,
-                ']' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            result.push(c);
-            offset = i + c.len_utf8();
-        }
-        result.push_str(&text[offset..]);
+            Ok(())
+        })
+        .expect("writing to a String is infallible");
         Cow::Owned(result)
     }
+}
+
+// Explicit interface names such as IEnumerable<T>.GetEnumerator are
+// identifiers. Only type tokens participate in substitution.
+pub(super) fn signature_parts(
+    member: &catalog::Member,
+    mut emit: impl FnMut(&str, Option<usize>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let text = member.text;
+    let identifier = text
+        .find(member.name)
+        .map(|start| start..start + member.name.len());
+    let mut offset = 0;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            continue;
+        }
+        let token = &text[offset..i];
+        let substitute = !identifier
+            .as_ref()
+            .is_some_and(|range| range.contains(&offset))
+            && !method_parameters(member).any(|p| p == token);
+        emit(token, substitute.then_some(depth))?;
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        offset = i + c.len_utf8();
+        emit(&text[i..offset], None)?;
+    }
+    emit(&text[offset..], None)
 }
 
 pub(super) fn declared_on(m: &catalog::Member, owner: &str) -> bool {

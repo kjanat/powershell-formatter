@@ -54,6 +54,23 @@ pub(super) fn convert(
             let invalid = || wrong_type(frame, ty, call, "Type", 0, "conversionType");
             target = match ty {
                 Value::Type(t) => t.to_string(),
+                Value::TypeSignature(sig) => {
+                    let name = type_name(frame, receiver, call.span)?;
+                    let target = if sig.open() || sig.definition().is_none() {
+                        String::new()
+                    } else {
+                        crate::limits::materialized_string(
+                            frame,
+                            sig.full_name_units(),
+                            call.span,
+                        )?;
+                        sig.full_name()
+                    };
+                    return Err((call.exception)(
+                        "InvalidCastException",
+                        format!("Invalid cast from '{name}' to '{target}'."),
+                    ));
+                }
                 Value::String(t)
                     if matches!(identifier(t).as_str(), "DATETIME" | "SYSTEM.DATETIME") =>
                 {

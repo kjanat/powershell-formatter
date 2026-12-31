@@ -120,6 +120,7 @@ fn fingerprint(value: &Value, comparer: &DictionaryComparer) -> u64 {
             };
             bits.hash(&mut hash);
         }
+        Value::BigInteger(n) => n.hash(&mut hash),
         Value::Decimal(d) => d.normalized().hash(&mut hash),
         Value::DateTime(t) => t.ticks().hash(&mut hash),
         Value::Int32(n) | Value::DateOnly(n) => n.hash(&mut hash),
@@ -137,6 +138,7 @@ fn fingerprint(value: &Value, comparer: &DictionaryComparer) -> u64 {
         Value::CultureComponent(c) => c.hash(&mut hash),
         Value::Metadata(m) => m.hash(&mut hash),
         Value::Type(t) => t.hash(&mut hash),
+        Value::TypeSignature(t) => t.hash(&mut hash),
         Value::Comparer(c) => c.hash(&mut hash),
         Value::Enum(v) => v.hash(&mut hash),
         Value::Null | Value::AutomationNull | Value::NullString => {}
@@ -159,6 +161,131 @@ pub(crate) struct Entries {
 }
 
 impl Entries {
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        usage.boxed(self);
+        usage.add_items::<Pair>(self.pairs.capacity());
+        usage.add_items::<u64>(self.hashes.capacity());
+        usage.add_bytes(self.positions.allocation_size());
+        self.comparer.account(usage);
+        for (key, value) in &self.pairs {
+            usage.value(key);
+            usage.value(value);
+        }
+    }
+
+    // Cloning a Vec keeps the initialized elements. HashTable::clone
+    // preserves the buckets. All Rc contents remain shared.
+    pub(super) fn clone_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(size_of_val(&self.pairs[..]))
+            .saturating_add(size_of_val(&self.hashes[..]))
+            .saturating_add(self.positions.allocation_size())
+    }
+
+    // Frame::clone_dictionary reinserts entries one at a time. Vec growth
+    // starts from the number of entries at promotion for the hash buffer.
+    pub(super) fn rebuild_bytes(&self) -> usize {
+        let first_object = self
+            .iter()
+            .take(LINEAR_LIMIT)
+            .position(|(key, _)| matches!(key, Value::Object(_)));
+        let empty = Self::new(self.comparer.clone());
+        size_of::<Self>().saturating_add(empty.splice_growth(0..0, self.len(), first_object, false))
+    }
+
+    fn positions_bytes(required: usize) -> usize {
+        // Hashbrown reserves one empty bucket in eight. Each position
+        // has one control byte plus a platform-dependent trailing group.
+        // Get that fixed overhead from a tiny table, never by allocating
+        // a speculative index proportional to the requested count.
+        static GROUP: LazyLock<usize> = LazyLock::new(|| {
+            HashTable::<usize>::with_capacity(1).allocation_size() - 4 * (size_of::<usize>() + 1)
+        });
+        let buckets = required
+            .saturating_mul(8)
+            .div_ceil(7)
+            .max(4)
+            .checked_next_power_of_two()
+            .unwrap_or(usize::MAX);
+        buckets
+            .saturating_mul(size_of::<usize>() + 1)
+            .saturating_add(*GROUP)
+    }
+
+    pub(super) fn growth(&self, required: usize, object_key: bool) -> usize {
+        self.splice_growth(
+            self.len()..self.len(),
+            required - self.len(),
+            object_key.then_some(0),
+            false,
+        )
+    }
+
+    /// Mirror splice's three storage paths. Appends push individual pairs,
+    /// same-size edits replace in place and other edits splice the vectors.
+    /// The detached table's Vec clones start at length, not spare capacity.
+    pub(super) fn splice_growth(
+        &self,
+        range: Range<usize>,
+        added: usize,
+        first_object: Option<usize>,
+        after_clone: bool,
+    ) -> usize {
+        use crate::HeapUsage;
+        let required = self.len().saturating_sub(range.len()).saturating_add(added);
+        let append = range.start == self.len();
+        fn capacity<T>(mut current: usize, required: usize, append: bool) -> usize {
+            if append {
+                while current < required {
+                    current = HeapUsage::grown_capacity::<T>(current, current + 1);
+                }
+                current
+            } else {
+                HeapUsage::grown_capacity::<T>(current, required)
+            }
+        }
+        let pairs = if after_clone {
+            self.len()
+        } else {
+            self.pairs.capacity()
+        };
+        let hashes = if after_clone {
+            self.hashes.len()
+        } else {
+            self.hashes.capacity()
+        };
+        let mut bytes =
+            (capacity::<Pair>(pairs, required, append) - pairs).saturating_mul(size_of::<Pair>());
+        let mut initial = hashes;
+        let mut indexed = required;
+        if self.positions.is_empty() {
+            let at = if append {
+                if first_object.is_none() && required <= LINEAR_LIMIT {
+                    return bytes;
+                }
+                first_object
+                    .map_or(LINEAR_LIMIT, |i| self.len() + i)
+                    .min(LINEAR_LIMIT)
+            } else {
+                if range.len() == added && first_object.is_none() {
+                    return bytes;
+                }
+                self.len()
+            };
+            initial = HeapUsage::grown_capacity::<u64>(hashes, at);
+            indexed = indexed.max(at.saturating_add(1));
+        }
+        bytes = bytes.saturating_add(
+            (capacity::<u64>(initial, required, append) - hashes).saturating_mul(size_of::<u64>()),
+        );
+        if indexed > self.positions.capacity() {
+            bytes = bytes.saturating_add(
+                Self::positions_bytes(indexed).saturating_sub(self.positions.allocation_size()),
+            );
+        }
+        bytes
+    }
+
     pub(super) fn comparer(&self) -> &DictionaryComparer {
         &self.comparer
     }

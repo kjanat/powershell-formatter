@@ -52,6 +52,25 @@ change the result. Unclosed substitutions can still require further input.
 [Paired examples](../tests/powershell-oracle/ast/fixtures/recovery-substitution-offset.json)
 · [Additional recovery diagnostics](../tests/powershell-oracle/ast/fixtures/interpolation-recovery.json)
 
+### Nested quote escapes shift the error location
+
+Try the same parser probe with the following single-quoted input.
+
+```powershell
+$source = '"$( "$( ``"x``"; 1 + )")"'
+$source.IndexOf('+') + 1
+```
+
+The position immediately after the plus sign is 20. PowerShell 7.7.1
+reports `ExpectedValueExpression` at 18 and sets `IncompleteInput` to true.
+The nested expression's end also moves from 22 to 20. The two missing
+positions correspond to backticks removed during the outer scan. Rust maps
+the inner spans back to the original source and reports the missing operand
+at 20 with `IncompleteInput` false. This is an observed discrepancy.
+
+[Raw SDK result](../tests/powershell-oracle/ast/fixtures/recovery-escaped-offset.json)
+· [Reviewed location differences](../tests/powershell-oracle/ast/differences.json)
+
 ## 3. A forbidden clean block points to line zero
 
 The class example reports `NamedBlockNotAllowedInMethod`. PowerShell gives
@@ -85,6 +104,11 @@ expression `[decimal]1.1`. Both source strings fit exactly into a decimal.
 if necessary. An existing floating-point value still converts from its
 binary representation. The [native regression](../crates/pwsh-engine/tests/data.rs)
 checks both paths. This example earns no execution matrix credit.
+
+Grouped text in arithmetic can take the same detour. PowerShell evaluates
+`1d + '1,4.5e-2'` as `1.1449999999999999900079927784`. The native
+[operator test](../crates/pwsh-engine/tests/compiled.rs) keeps the exact
+base-ten result `1.145`.
 
 PowerShell 7.7.1 on .NET 11.0.1 also preserves the binary expansion when
 calling `ToDecimal($null)` on an existing floating-point number.
@@ -212,6 +236,55 @@ forms and keep the distinction when a reference escapes the function.
 [Regression tests](../crates/pwsh-engine/tests/collection_methods.rs)
 cover both forms and an escaped local.
 
+## Jagged array depth
+
+**Intentional divergence.** Rust accepts `[int` followed by 201 `[]` suffixes
+and a closing `]`. PowerShell 7.7.1 reports `ScriptTooComplicated` over the
+entire expression. A host that needs a depth budget can set
+[`ParseLimits::type_depth`](../crates/pwsh-runtime/README.md#parsing-and-binding).
+It counts the leaf and each wrapper along a path. The default has no cap.
+
+[PowerShell's semantic check](https://github.com/PowerShell/PowerShell/blob/v7.7.1/src/System.Management.Automation/engine/parser/SemanticChecks.cs#L345-L369)
+walks the outer array layers of type expressions and constraints. A terminal
+generic counts as one more layer. The check stops before its arguments.
+For example, 200 suffixes pass on `int` and fail on `List[int]`.
+
+Run this probe in a profile-free session. It parses text, constructs CLR
+types directly and allocates one outer slot at each boundary.
+
+```powershell
+$type = [int]
+foreach ($n in 1..256) {
+  $type = $type.MakeArrayType()
+  if ($n -notin 200, 201, 256) { continue }
+  $source = '[int' + ('[]' * $n) + ']'
+  $errors = $null
+  $null = [System.Management.Automation.Language.Parser]::ParseInput(
+    $source, [ref]$null, [ref]$errors)
+  $array = [array]::CreateInstance($type.GetElementType(), 1)
+  [pscustomobject]@{
+    Layers      = $n
+    Diagnostics = ($errors | ForEach-Object ErrorId) -join ', '
+    ExactType   = $array.GetType() -eq $type
+    Rank        = $array.Rank
+  }
+}
+```
+
+On .NET 11.0.1 all three allocations have the requested type and rank one.
+Only the 201- and 256-layer scripts produce a diagnostic. The CLR restricts
+**each individual array** to 32 dimensions. Rust reports
+`ArrayHasTooManyDimensions` for rank 33 and keeps the surrounding type.
+
+A related recovery difference concerns an unfinished suffix such as
+`[int[,`. Both parsers recover `int[,]` and report a missing bracket at
+offset 6. The SDK ends the recovered type at 7, one position past the
+source. Rust ends it at 6 so that slicing by its extent remains valid.
+
+[Raw SDK depth result](../tests/powershell-oracle/ast/fixtures/jagged-depth.json)
+· [Rank recovery](../tests/powershell-oracle/ast/fixtures/recovery-array-rank.json)
+· [Native boundary tests](../crates/pwsh-ast/tests/type_paths.rs)
+
 ## Maintaining the parser record
 
 Keep the raw SDK output unchanged. Record the exact upstream and native
@@ -280,3 +353,56 @@ The difference from today's +14:00 includes both a day and seconds.
 When .NET projects a sub-minute difference to hours and minutes it drops
 the whole day too. Whole-minute differences retain the day. The Rust
 host follows this conversion for compatibility with local dates.
+
+## Unsigned negation can lose precision
+
+The [operator-types case](../tests/execution/manifest.json) exercises the result
+type as well as the value. Run this example with `pwsh -NoProfile`.
+
+```powershell
+$u = 9007199254740993ul
+(-$u).GetType().FullName
+(-$u).ToString('R')
+$exact = - ([decimal]$u)
+$exact
+```
+
+PowerShell returns `System.Double` and `-9007199254740992`. Negating a
+nonzero unsigned integer underflows its original type, just as subtracting
+it from zero does. The promoted double cannot represent every integer above
+2⁵³. Negating unsigned zero keeps its unsigned type.
+
+**We treat the silent change in magnitude as a correctness bug.** This is
+our assessment, pending upstream confirmation. The engine keeps `Double`
+when it can represent the integer result exactly. Otherwise it promotes to
+`Decimal`, yielding `-9007199254740993` here. PowerShell gives the same
+exact value with the explicit cast above. If neither type can represent an
+integer result exactly, the engine reports overflow.
+
+The [reviewed difference](../tests/execution/differences.json) pins both
+values. The [matrix](../tests/execution/matrix.json) counts the discrepancy
+as partial compatibility.
+
+## Array method signatures containing function pointers
+
+PowerShell 7.7.1 can construct this array and reflect the full CLR type
+of its `Get` method. Reading the PowerShell overload display returns
+`$null`. Calling the getter explicitly reports `ExtendedTypeSystemException`
+with a null reference message. Indexing the missing display gives `NullArray`.
+
+```powershell
+$list = ([ordered]@{}).Keys.SyncRoot
+$p = [int].MakeFunctionPointerType(@([string]), $true).MakeArrayType()
+$d = [Action[int]].GetGenericTypeDefinition().MakeGenericType($p)
+$a = $list.ToArray($d)
+$a.Get.GetType().FullName
+$a.Get.OverloadDefinitions -eq $null
+$a.Get.get_OverloadDefinitions()
+$a.Set.OverloadDefinitions[0]
+```
+
+The null reference message looks like an upstream display bug. We preserve
+the CLR signature, property result and error IDs. Our explicit getter and
+`ToString()` diagnostics identify the function pointer array that PowerShell
+cannot spell in its overload display. The [regression](../crates/pwsh-engine/tests/closed_array_methods.rs)
+also checks that `Address` retains its assembly-qualified signature.

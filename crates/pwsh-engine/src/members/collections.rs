@@ -114,22 +114,13 @@ impl Call<'_> {
     }
 
     fn validate_entry(&self, frame: &Frame<'_>, pair: (&Value, &Value)) -> Result<(), Error> {
-        if pair.0 == &Value::AutomationNull {
-            if pair.1 == &Value::Null {
-                return Err(self.fail(
-                    "NullReferenceException",
-                    "Object reference not set to an instance of an object.",
-                ));
+        // CLR method invocation wraps the underlying exception.
+        super::validate_entry(frame, pair, self.span).map_err(|error| match error {
+            Error::Invocation { id, message, .. } => {
+                (self.exception)(id.trim_start_matches("System."), message)
             }
-            let ty = type_name(frame, pair.1, self.span)?;
-            return Err((self.exception)(
-                "InvalidCastException",
-                format!(
-                    "Unable to cast object of type '{ty}' to type 'System.Collections.DictionaryEntry'."
-                ),
-            ));
-        }
-        Ok(())
+            other => other,
+        })
     }
 
     fn dictionary(&self, frame: &mut Frame<'_>) -> Result<Output, Error> {
@@ -178,6 +169,7 @@ impl Call<'_> {
                         ),
                     ));
                 }
+                crate::limits::dictionary_key_insert(frame, map, key, self.span)?;
                 frame.insert_key(h, i, key.clone(), value.clone())
             }
             (Op::RemoveAt, [index]) => {
@@ -186,6 +178,12 @@ impl Call<'_> {
                     return Err(self.bad_value("index", i as i32, &format!("less than '{len}'")));
                 }
                 self.validate_entry(frame, map.entries().nth(i).unwrap())?;
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .dictionary_index_heap_growth(h, i, false)
+                        .map_err(|e| self.runtime(e))?;
+                    crate::limits::heap(frame, bytes, self.span)?;
+                }
                 frame.remove_key_at(h, i)
             }
             _ => return Err(Error::Unsupported(self.span)),
@@ -200,8 +198,26 @@ impl Call<'_> {
             unreachable!()
         };
         let len = items.len();
-        let text = |f: &mut Frame<'_>, v: &Value| {
-            data::bind_string(f, v, self.span).ok_or(Error::Unsupported(self.span))
+        let capacity = items.capacity();
+        let grow = |frame: &Frame<'_>, s: &pwsh_runtime::ClrString| -> Result<(), Error> {
+            crate::limits::collection(frame, len + 1, self.span)?;
+            if frame.execution_limits().heap_bytes.is_some() {
+                let mut usage = frame.heap_usage();
+                usage.clr(s);
+                usage.add_bytes(
+                    pwsh_runtime::HeapUsage::vec_growth::<pwsh_runtime::ClrString>(
+                        capacity,
+                        len + 1,
+                    ),
+                );
+                crate::limits::heap_total(frame, usage.bytes(), self.span)?;
+            }
+            Ok(())
+        };
+        let text = |f: &mut Frame<'_>, v: &Value| -> Result<_, Error> {
+            let s = data::bind_string(f, v, self.span)?.ok_or(Error::Unsupported(self.span))?;
+            crate::limits::value(f, &Value::from(s.clone()), self.span)?;
+            Ok(s)
         };
         match (self.method, self.args) {
             (Op::ReadItem | Op::Item, [i]) => {
@@ -209,6 +225,7 @@ impl Call<'_> {
             }
             (Op::Add, [v]) => {
                 let s = text(frame, v)?;
+                grow(frame, &s)?;
                 frame.insert_string(h, len, s)
             }
             (Op::Insert | Op::WriteItem, [i, v]) => {
@@ -216,6 +233,7 @@ impl Call<'_> {
                 let i = self.position(i, len, insert)?;
                 let s = text(frame, v)?;
                 if insert {
+                    grow(frame, &s)?;
                     frame.insert_string(h, i, s)
                 } else {
                     frame.replace_string(h, i, s)
@@ -300,9 +318,13 @@ impl Call<'_> {
                 Err(self.fail("NotSupportedException", "Collection was of a fixed size."))
             }
             (Op::Initialize, []) => Ok(None), // CLR value types with user constructors are not representable here.
+            (Op::Clear, []) if a.is_empty() => Ok(None),
             (Op::Clear, []) => {
-                let default =
-                    Value::default_for(a.element_type()).ok_or(Error::Unsupported(self.span))?;
+                let default = if a.element_signature().is_some_and(|ty| ty.accepts_null()) {
+                    Value::Null
+                } else {
+                    Value::default_for(a.element_type()).ok_or(Error::Unsupported(self.span))?
+                };
                 for i in 0..a.len() {
                     frame
                         .replace(self.h, i, default.clone())
@@ -401,6 +423,12 @@ pub(super) fn invoke(
         Object::View(_) | Object::List(_) => call.list(frame),
         Object::Entry(pair) => match (method, args) {
             (Op::WriteKey | Op::WriteValue, [v]) => {
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .entry_write_growth(h, method == Op::WriteKey, v)
+                        .map_err(|e| call.runtime(e))?;
+                    crate::limits::heap(frame, bytes, span)?;
+                }
                 frame
                     .set_entry(h, method == Op::WriteKey, v.clone())
                     .map_err(|e| call.runtime(e))?;

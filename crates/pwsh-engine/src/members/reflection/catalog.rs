@@ -2,6 +2,8 @@
 //! ordered references, retaining the CLR order for inherited members.
 
 use crate::members::Property;
+use pwsh_runtime::TypeFlags;
+use pwsh_runtime::TypeId;
 use pwsh_runtime::enums::GenericParameterAttributes;
 use pwsh_runtime::enums::TypeAttributes;
 
@@ -59,13 +61,12 @@ pub(super) struct Type {
     pub name: &'static str,
     pub base: &'static str,
     pub assembly: &'static str,
-    pub module: &'static str,
     pub guid: &'static str,
     pub token: i32,
     pub attributes: TypeAttributes,
     #[cfg(test)]
     pub attr_text: &'static str,
-    flags: u64,
+    pub id: TypeId,
     pub declaring: &'static str,
     pub interfaces: &'static str,
     pub definition: &'static str,
@@ -100,8 +101,8 @@ fn folded(name: &str) -> impl Iterator<Item = u8> + '_ {
 }
 
 impl Type {
-    pub fn flag(&self, bit: u64) -> bool {
-        self.flags & bit != 0
+    pub fn flag(&self, bit: TypeFlags) -> bool {
+        self.id.flags().contains(bit)
     }
     pub fn members(&self) -> impl Iterator<Item = &'static Member> + '_ {
         self.members.iter().map(|&i| &MEMBERS[i])
@@ -127,21 +128,16 @@ impl Type {
         indexed(self.mappings, interface)
     }
 }
-pub(super) fn lookup(name: &str) -> Option<&'static Type> {
-    TYPES
-        .binary_search_by_key(&name, |t| t.name)
-        .ok()
-        .map(|i| &TYPES[i])
+pub(super) fn by_id(id: TypeId) -> Option<&'static Type> {
+    TYPES.get(id.index())
 }
+
+pub(super) fn lookup(name: &str) -> Option<&'static Type> {
+    by_id(TypeId::lookup(name)?)
+}
+
 pub(super) fn find(name: &str) -> Option<&'static Type> {
-    let name = name
-        .get(..7)
-        .filter(|s| s.eq_ignore_ascii_case("System."))
-        .map_or(name, |_| &name[7..]);
-    let i = ALIASES
-        .binary_search_by(|(key, _)| key.bytes().cmp(folded(name)))
-        .ok()?;
-    Some(&TYPES[ALIASES[i].1])
+    by_id(TypeId::find(name)?)
 }
 
 #[cfg(test)]
@@ -174,6 +170,116 @@ mod tests {
                 assert_eq!(value.bits(), bits, "{}.{label}", ty.name);
                 assert_eq!(kind.from_bits(bits), Ok(value));
                 assert_eq!(value.type_name(), ty.name);
+            }
+        }
+    }
+
+    #[test]
+    fn method_parameters_retain_constraints_on_plain_and_constructed_types() {
+        let enum_type = lookup("System.Enum").unwrap();
+        let method = enum_type
+            .members()
+            .find(|m| m.name == "GetValues" && m.generic == 1)
+            .unwrap();
+        let p = enum_type.id.method_parameters(method.token).unwrap()[0];
+        assert_eq!(p.name, "TEnum");
+        assert!(
+            p.flags
+                .contains(GenericParameterAttributes::NON_NULLABLE_VALUE)
+        );
+        assert!(
+            p.flags
+                .contains(GenericParameterAttributes::DEFAULT_CONSTRUCTOR)
+        );
+        assert!(p.constraints.contains(&"System.Enum"));
+        assert!(p.constraints.contains(&"System.ValueType"));
+        let list = lookup("System.Collections.Generic.List`1[[System.Int32@C]]").unwrap();
+        let convert = list
+            .members()
+            .find(|m| m.name == "ConvertAll" && m.generic == 1)
+            .unwrap();
+        assert_eq!(list.id.method_parameter(convert.token, 0), Some("TOutput"));
+        assert_eq!(
+            list.id.method_parameter_flags(convert.token, 0),
+            Some(GenericParameterAttributes::NONE)
+        );
+        assert_eq!(list.id.method_parameter_flags(convert.token, 1), None);
+    }
+
+    #[test]
+    fn typed_lookup_preserves_member_owners_and_generic_definitions() {
+        for &id in TypeId::ALL {
+            if id.index() >= TypeId::MEMBER_COUNT {
+                assert!(
+                    !id.is_generic_definition(),
+                    "missing table for {}",
+                    id.name()
+                );
+                assert!(by_id(id).is_none());
+                assert!(lookup(id.name()).is_none());
+                continue;
+            }
+            let ty = by_id(id).unwrap();
+            assert_eq!(ty.id, id);
+            assert!(std::ptr::eq(lookup(id.name()).unwrap(), ty));
+            assert_eq!(ty.definition, id.definition().map_or("", |d| d.name()));
+            assert_eq!(ty.interfaces, id.interfaces().join("|"));
+            assert_eq!(ty.arguments, id.arguments().join("|"));
+            for method in ty.members().filter(|m| m.generic > 0) {
+                let arity = method.generic as usize;
+                assert_eq!(id.method_arity(method.token), Some(arity));
+                let owner = TypeId::lookup(method.declaring).unwrap();
+                assert_eq!(
+                    owner.method_parameters(method.token),
+                    id.method_parameters(method.token)
+                );
+                for (i, param) in id
+                    .method_parameters(method.token)
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                {
+                    assert_eq!(id.method_parameter(method.token, i), Some(param.name));
+                    assert_eq!(
+                        id.method_parameter_flags(method.token, i),
+                        Some(param.flags)
+                    );
+                    assert!(method.text.contains(param.name));
+                }
+                assert_eq!(id.method_parameter(method.token, arity), None);
+            }
+        }
+    }
+
+    #[test]
+    fn open_interface_maps_resolve_both_method_tables() {
+        for t in TYPES
+            .iter()
+            .filter(|t| t.id.is_generic_definition() && !t.id.is_interface())
+        {
+            for template in t.id.interfaces() {
+                let family = template.split('[').next().unwrap();
+                let interface = lookup(template).or_else(|| lookup(family)).unwrap();
+                let [source, target] = t
+                    .mapping(template)
+                    .unwrap_or_else(|| panic!("missing map {} -> {template}", t.name));
+                let tokens = |text: &str| {
+                    text.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<i32>().unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let source = tokens(source);
+                let target = tokens(target);
+                assert_eq!(source.len(), target.len());
+                for (from, to) in source.into_iter().zip(target) {
+                    assert!(interface.member(from).is_some(), "{template} token {from}");
+                    assert!(
+                        t.member(to).or_else(|| interface.member(to)).is_some(),
+                        "{} -> {template} token {to}",
+                        t.name
+                    );
+                }
             }
         }
     }

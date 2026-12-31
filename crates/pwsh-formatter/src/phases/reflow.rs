@@ -93,9 +93,12 @@ fn break_after_pipes(engine: &mut Engine<'_>, start: usize, end: usize) {
         if engine.opts.space_around_operator && super::whitespace::operator_in_set(engine, after) {
             continue;
         }
-        engine.gaps[after].line = LineState::Break {
-            cap_blanks: None,
-            strip_ws: true,
-        };
+        engine.set_line(
+            after,
+            LineState::Break {
+                cap_blanks: None,
+                strip_ws: true,
+            },
+        );
     }
 }

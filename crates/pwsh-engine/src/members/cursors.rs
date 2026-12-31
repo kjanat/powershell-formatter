@@ -8,6 +8,9 @@ use pwsh_runtime::Output;
 type Exception<'a> = &'a dyn Fn(&'static str, String) -> Error;
 use CursorKind::*;
 
+const CURSOR_BYTES: usize = pwsh_runtime::Session::slot_bytes() + size_of::<Enumerator>();
+const ENTRY_BYTES: usize = pwsh_runtime::Session::slot_bytes() + size_of::<(Value, Value)>();
+
 pub(super) fn type_name(kind: CursorKind) -> String {
     match kind {
         Array => "System.ArrayEnumerator".into(),
@@ -99,6 +102,10 @@ pub(super) fn create(
         Value::String(s) => {
             // The cursor escapes the call. Keep one compact immutable slice
             // instead of an arena array of boxed character values.
+            if frame.execution_limits().heap_bytes.is_some() {
+                let bytes = crate::limits::text_bytes(s.encode_utf16().count());
+                crate::limits::heap(frame, bytes.saturating_add(CURSOR_BYTES), span)?;
+            }
             let units = crate::utf16::Utf16::encode(s);
             return cursor(
                 frame,
@@ -112,6 +119,7 @@ pub(super) fn create(
         Value::Utf16(s) if method == Op::EnumerateRunes => (Runes, s.len(), 0),
         Value::Utf16(s) => (Chars, s.len(), 0),
         Value::Object(h) if let Ok(Object::Enumerator(e)) = frame.inspect(*h) => {
+            crate::limits::heap(frame, CURSOR_BYTES, span)?;
             let state = *e.clone();
             return Ok(Some(Value::Object(
                 frame.enumerator(state).map_err(|_| invalid())?,
@@ -146,6 +154,7 @@ pub(super) fn create(
     if let Some(h) = list {
         version=frame.list_version(h).map_err(|_|exception("InvalidOperationException","This range in the underlying list is invalid. A possible cause is that elements were removed.".into()))?;
     }
+    crate::limits::heap(frame, CURSOR_BYTES, span)?;
     cursor(frame, source.clone(), kind, start, end, version)
 }
 
@@ -224,7 +233,7 @@ pub(super) fn property(frame: &mut Frame<'_>, e: &Enumerator, key: Property) -> 
     (key == Property::Current).then(|| value.clone())
 }
 
-fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
+fn advance(frame: &mut Frame<'_>, e: &mut Enumerator, span: Span) -> Result<bool, Error> {
     if e.finished || e.next == e.end {
         e.current = None;
         e.finished = true;
@@ -232,6 +241,13 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
     }
     let i = e.next;
     let invalid = || Error::InvalidArgumentHandle;
+    let list_item = |frame: &mut Frame<'_>, h| {
+        if frame.execution_limits().heap_bytes.is_some() {
+            let bytes = frame.list_item_growth_bytes(h, i).map_err(|_| invalid())?;
+            crate::limits::heap(frame, bytes, span)?;
+        }
+        frame.list_item(h, i).map_err(|_| invalid())
+    };
     let value = match &e.source {
         Value::String(s) => {
             let c = s
@@ -258,7 +274,7 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
             | Object::View(DictionaryView {
                 kind: ViewKind::Entries,
                 ..
-            }) => frame.list_item(*h, i).map_err(|_| invalid())?,
+            }) => list_item(frame, *h)?,
             Object::Dictionary(_) | Object::View(_) => {
                 let map = match frame.inspect(*h).map_err(|_| invalid())? {
                     Object::View(v) => v.dictionary,
@@ -269,12 +285,13 @@ fn advance(frame: &mut Frame<'_>, e: &mut Enumerator) -> Result<bool, Error> {
                 // slot leaves an outstanding Current pointing at the old box.
                 if e.kind == Ordered {
                     let entries = frame.view(map, ViewKind::Entries).map_err(|_| invalid())?;
-                    frame.list_item(entries, i).map_err(|_| invalid())?
+                    list_item(frame, entries)?
                 } else {
                     let Object::Dictionary(d) = frame.inspect(map).map_err(|_| invalid())? else {
                         return Err(invalid());
                     };
                     let (k, v) = d.entries().nth(i).ok_or_else(invalid)?;
+                    crate::limits::heap(frame, ENTRY_BYTES, span)?;
                     Value::Object(frame.entry(k.clone(), v.clone()).map_err(|_| invalid())?)
                 }
             }
@@ -337,6 +354,7 @@ pub(super) fn invoke(
         return Ok(property(frame, &e, key));
     }
     if name == Op::Clone {
+        crate::limits::heap(frame, CURSOR_BYTES, span)?;
         return Ok(Some(Value::Object(
             frame.clone_enumerator(h).map_err(runtime)?,
         )));
@@ -371,7 +389,7 @@ pub(super) fn invoke(
             e.current = None;
             None
         }
-        Op::MoveNext => Some(Value::Boolean(advance(frame, &mut e)?)),
+        Op::MoveNext => Some(Value::Boolean(advance(frame, &mut e, span)?)),
         _ => {
             return Err(Error::Invocation {
                 span,
@@ -409,7 +427,14 @@ pub(crate) fn start(frame: &mut Frame<'_>, source: &Value, span: Span) -> Result
 }
 
 pub(crate) fn next(frame: &mut Frame<'_>, h: Handle, span: Span) -> Result<Option<Value>, Error> {
-    if matches!(frame.inspect(h), Ok(Object::FieldCursor(_))) {
+    if let Ok(Object::FieldCursor(fields)) = frame.inspect(h) {
+        if fields.has_next() {
+            crate::limits::heap(
+                frame,
+                pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::SerializationField>(),
+                span,
+            )?;
+        }
         if !frame
             .advance_field(h, false)
             .map_err(|_| Error::InvalidArgumentHandle)?
@@ -421,6 +446,30 @@ pub(crate) fn next(frame: &mut Frame<'_>, h: Handle, span: Span) -> Result<Optio
             .map(Value::Object)
             .map(Some)
             .map_err(|_| Error::InvalidArgumentHandle);
+    }
+    // A pipeline pulls MoveNext and Current together. Reserve both the
+    // retained cursor box and the independent DictionaryEntry result before
+    // consuming a record, so a failed allocation leaves the cursor in place.
+    if frame.execution_limits().heap_bytes.is_some()
+        && let Ok(Object::Enumerator(e)) = frame.inspect(h)
+        && !e.finished
+        && e.next < e.end
+        && matches!(e.kind, Hashtable | Ordered)
+        && let Value::Object(source) = e.source
+        && matches!(frame.inspect(source), Ok(Object::Dictionary(_)))
+    {
+        let retained = if e.kind == Hashtable {
+            ENTRY_BYTES
+        } else {
+            let i = e.next;
+            let entries = frame
+                .view(source, ViewKind::Entries)
+                .map_err(|_| Error::InvalidArgumentHandle)?;
+            frame
+                .list_item_growth_bytes(entries, i)
+                .map_err(|_| Error::InvalidArgumentHandle)?
+        };
+        crate::limits::heap(frame, retained.saturating_add(ENTRY_BYTES), span)?;
     }
     let error = |_, detail: String| Error::Invocation {
         span,

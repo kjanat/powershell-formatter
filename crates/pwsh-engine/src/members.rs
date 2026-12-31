@@ -9,6 +9,7 @@ mod collections;
 pub(super) mod cursors;
 mod extra;
 mod reflection;
+pub(crate) use reflection::metadata_text;
 mod scalars;
 pub(super) mod serialization;
 mod strings;
@@ -32,6 +33,7 @@ use pwsh_runtime::MemberKind;
 use pwsh_runtime::Object;
 use pwsh_runtime::Operation;
 use pwsh_runtime::Order;
+use pwsh_runtime::TypeRef;
 use pwsh_runtime::Value;
 use pwsh_runtime::ViewKind;
 
@@ -110,8 +112,8 @@ fn receiver_type(frame: &Frame<'_>, value: &Value) -> Option<Receiver> {
         Value::Enum(EnumValue::PSMemberTypes(_)) => Receiver::MemberType,
         Value::Enum(_) => Receiver::Comparison,
         Value::String(_) | Value::Utf16(_) => Receiver::String,
-        Value::Type(_) => Receiver::Type,
-        Value::Metadata(_) => Receiver::Secondary,
+        Value::Type(_) | Value::TypeSignature(_) => Receiver::Type,
+        Value::Metadata(_) | Value::BigInteger(_) => Receiver::Secondary,
         Value::Boolean(_) => Receiver::Boolean,
         Value::Int32(_) => Receiver::Int32,
         Value::Byte(_) => Receiver::Byte,
@@ -206,7 +208,13 @@ fn bound_method(frame: &Frame<'_>, member: &BoundMember) -> Option<&'static Memb
     catalog::lookup_operation(receiver_type(frame, &member.receiver)?, member.operation)
 }
 
-fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<String>, Error> {
+// PowerShell returns null for an unreadable OverloadDefinitions property.
+// Explicit getter and ToString calls surface the adapter error instead.
+fn signatures(
+    frame: &Frame<'_>,
+    m: &BoundMember,
+    span: Span,
+) -> Result<Option<Vec<String>>, Error> {
     let Member {
         signatures: definitions,
         ..
@@ -220,21 +228,37 @@ fn signatures(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<Vec<Stri
             Operation::Get | Operation::Set | Operation::Address
         )
     {
-        let element = a.element_type();
-        let ty = types::type_text(&format!("System.{element}"));
         let indices = vec!["int "; a.dimensions().len()].join(", ");
-        let signature = match m.operation {
-            Operation::Get => format!("{ty} Get({indices})"),
-            Operation::Set => format!("void Set({indices}, {ty} )"),
-            _ => {
-                let (prefix, _) = definitions[0].split_once(" Address(").unwrap();
-                let assembly = prefix.strip_prefix("System.Object").unwrap();
-                format!("System.{element}{assembly} Address({indices})")
-            }
+        let element = a.element_type_ref();
+        let signature = if m.operation == Operation::Address {
+            let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
+            let suffix = format!("&, {} Address({indices})", assembly.name());
+            render_method_type(frame, &element, "", &suffix, span)?
+        } else {
+            let ty = match element {
+                TypeRef::Signature(sig) => {
+                    let Some(text) = types::signature_text(frame, &sig, span)? else {
+                        return Ok(None);
+                    };
+                    text
+                }
+                TypeRef::Named(name) => types::argument_text(&name),
+            };
+            let (prefix, suffix) = if m.operation == Operation::Get {
+                (String::new(), format!(" Get({indices})"))
+            } else {
+                (format!("void Set({indices}, "), " )".to_owned())
+            };
+            let units = ty
+                .encode_utf16()
+                .count()
+                .saturating_add(prefix.len() + suffix.len());
+            crate::limits::materialized_string(frame, units, span)?;
+            format!("{prefix}{ty}{suffix}")
         };
-        return Ok(vec![signature]);
+        return Ok(Some(vec![signature]));
     }
-    Ok(definitions.iter().map(|s| (*s).to_owned()).collect())
+    Ok(Some(definitions.iter().map(|s| (*s).to_owned()).collect()))
 }
 
 fn string(s: impl Into<std::rc::Rc<str>>) -> Value {
@@ -245,6 +269,22 @@ fn size(count: usize, span: Span) -> Result<Value, Error> {
     i32::try_from(count)
         .map(Value::Int32)
         .map_err(|_| Error::Unsupported(span))
+}
+
+pub(super) fn check_signature_array(
+    frame: &Frame<'_>,
+    element: &pwsh_runtime::TypeSignature,
+    count: usize,
+    span: Span,
+) -> Result<(), Error> {
+    crate::limits::collection(frame, count, span)?;
+    if frame.execution_limits().heap_bytes.is_some() {
+        let mut usage = frame.heap_usage();
+        usage.value(&Value::TypeSignature(element.clone()));
+        usage.add_bytes(pwsh_runtime::Array::signature_allocation_bytes(count));
+        crate::limits::heap_total(frame, usage.bytes(), span)?;
+    }
+    Ok(())
 }
 
 pub(super) fn enumerate_view(frame: &mut Frame<'_>, view: DictionaryView) -> Vec<Value> {
@@ -297,6 +337,14 @@ fn dictionary_property(
     }))
 }
 
+fn check_binding(frame: &Frame<'_>, span: Span) -> Result<(), Error> {
+    crate::limits::heap(
+        frame,
+        pwsh_runtime::Session::slot_bytes() + size_of::<pwsh_runtime::BoundMember>(),
+        span,
+    )
+}
+
 // None means no member. A present member whose value is null participates
 // in member-access enumeration and shadows methods in the usual way.
 fn property(
@@ -323,10 +371,17 @@ fn property(
     }
     let id = Property::from_key(folded);
     if let Value::Type(name) = receiver
-        && let Some(declared) = frame.managed_type_name(name)
+        && let Some(declared) = frame
+            .try_managed_type_name(name)
+            .map_err(|e| managed_error(span, e))?
     {
         match id {
-            Property::FullName => return Ok(frame.managed_full_name(name).map(string)),
+            Property::FullName => {
+                return Ok(frame
+                    .try_managed_full_name(name)
+                    .map_err(|e| managed_error(span, e))?
+                    .map(string));
+            }
             Property::Name => {
                 let head = declared.split('[').next().unwrap();
                 return Ok(Some(string(head.rsplit(['.', '+']).next().unwrap())));
@@ -340,9 +395,8 @@ fn property(
         return Ok(Some(value));
     }
     if let Some(mut method) = resolve(frame, receiver, folded) {
-        method.receiver = frame
-            .copy_entry(method.receiver)
-            .map_err(|_| unsupported())?;
+        method.receiver = crate::limits::copy_entry(frame, method.receiver, span)?;
+        check_binding(frame, span)?;
         return Ok(Some(Value::Object(
             frame.bind(method).map_err(|_| unsupported())?,
         )));
@@ -370,8 +424,10 @@ fn adapted_property(
     if let Some(value) = auxiliary::property(receiver, folded) {
         return Ok(Some(value));
     }
-    if matches!(receiver, Value::Type(_) | Value::Metadata(_))
-        && let Some(value) = reflection::property(frame, receiver, folded, span)?
+    if matches!(
+        receiver,
+        Value::Type(_) | Value::TypeSignature(_) | Value::Metadata(_)
+    ) && let Some(value) = reflection::property(frame, receiver, folded, span)?
     {
         return Ok(Some(value));
     }
@@ -510,7 +566,9 @@ fn adapted_property(
                         })));
                     }
                     Property::OverloadDefinitions => {
-                        let definitions = signatures(frame, m, span)?;
+                        let Some(definitions) = signatures(frame, m, span)? else {
+                            return Ok(Some(Value::Null));
+                        };
                         return Ok(Some(Value::Object(frame.string_collection(definitions))));
                     }
                     _ => {}
@@ -554,45 +612,125 @@ pub(super) fn read(
     ) {
         return Err(Error::Unsupported(span));
     }
-    if let Some(found) = property(frame, &receiver, key, &folded, span)? {
-        return Ok(found);
-    }
-    // Enumerate missing members on collections. Track the active path so
-    // repeated aliases contribute independently and cycles cannot recurse.
-    let mut work = vec![(receiver, false)];
-    let mut path = Vec::new();
+    // Keep one cursor per active collection. Skip shared subtrees only
+    // when they yielded nothing and ran no managed getters. A nonempty
+    // result must appear once per alias, in enumeration order.
+    let mut stack: Vec<(pwsh_runtime::Handle, crate::Stream, usize)> = Vec::new();
+    let mut path = std::collections::HashSet::new();
+    let mut empty = std::collections::HashSet::new();
+    let mut progress = 0;
     let mut results = Vec::new();
-    while let Some((value, leaving)) = work.pop() {
-        if leaving {
-            path.pop();
-            continue;
-        }
-        if !path.is_empty()
-            && let Some(found) = property(frame, &value, key, &folded, span)?
-        {
-            results.extend(crate::expressions::enumerable(frame, found, span)?);
-            continue;
-        }
-        let Value::Object(h) = value else { continue };
-        if path.contains(&h) {
-            return Err(Error::Unsupported(span));
-        }
-        let items = match frame.inspect(h) {
-            Ok(Object::Array(a)) => a.to_vec(),
-            Ok(Object::StringCollection(items)) => items.iter().cloned().map(Value::from).collect(),
-            Ok(Object::View(_) | Object::List(_)) => {
-                crate::expressions::enumerable(frame, value.clone(), span)?
+    let mut projection = None;
+    let mut live = 0;
+    let mut value = receiver;
+    loop {
+        if let Some(found) = property(frame, &value, key, &folded, span)? {
+            if stack.is_empty() {
+                return Ok(found);
             }
-            _ => continue,
+            let managed = frame.is_managed(&value);
+            if managed {
+                // A getter can write through an alias to an earlier array.
+                // Any cached subtree could contain that array.
+                empty.clear();
+            }
+            let items = crate::expressions::enumerable(frame, found, span)?;
+            if !items.is_empty() || managed {
+                progress += 1;
+            }
+            let count = results.len().saturating_add(items.len());
+            crate::limits::collection(frame, count, span)?;
+            // Retain a single identity set across the projection. Refresh
+            // it after a getter can have changed the underlying heap.
+            if frame.execution_limits().heap_bytes.is_some()
+                && (projection.is_none() || live != frame.live_objects() || managed)
+            {
+                let mut usage = frame.heap_usage();
+                for item in &results {
+                    usage.value(item);
+                }
+                projection = Some(usage);
+                live = frame.live_objects();
+            }
+            for item in &items {
+                crate::limits::per_value(frame, item, span)?;
+                if let Some(usage) = &mut projection {
+                    usage.value(item);
+                }
+            }
+            if let Some(usage) = &projection {
+                let array = if count > 1 {
+                    pwsh_runtime::Array::allocation_bytes("Object", 1, count)
+                } else {
+                    0
+                };
+                crate::limits::heap_total(frame, usage.bytes().saturating_add(array), span)?;
+            }
+            results.extend(items);
+        } else if let Value::Object(h) = value
+            && !empty.contains(&h)
+            && matches!(
+                frame.inspect(h),
+                Ok(Object::Array(_)
+                    | Object::StringCollection(_)
+                    | Object::View(_)
+                    | Object::List(_))
+            )
+        {
+            if !path.insert(h) {
+                return Err(Error::Unsupported(span));
+            }
+            let stream =
+                crate::Stream::collection(frame, &value, span)?.ok_or(Error::Unsupported(span))?;
+            stack.push((h, stream, progress));
+        }
+        let next = loop {
+            let Some((h, stream, before)) = stack.last_mut() else {
+                break None;
+            };
+            if let Some(item) = stream.next(frame)? {
+                break Some(item);
+            }
+            if *before == progress {
+                empty.insert(*h);
+            }
+            path.remove(h);
+            stack.pop();
         };
-        path.push(h);
-        work.push((value, true));
-        work.extend(items.into_iter().rev().map(|v| (v, false)));
+        let Some(next) = next else { break };
+        value = next;
     }
     Ok(match results.len() {
         0 => Value::Null,
         1 => results.pop().unwrap(),
         _ => Value::Object(frame.array(results).map_err(|_| Error::Unsupported(span))?),
+    })
+}
+
+// The exposed OrderedDictionary backing list can contain a raw CLR
+// object. Both method calls and arithmetic unbox its entries on access.
+pub(super) fn validate_entry(
+    frame: &Frame<'_>,
+    (key, value): (&Value, &Value),
+    span: Span,
+) -> Result<(), Error> {
+    if *key != Value::AutomationNull {
+        return Ok(());
+    }
+    if *value == Value::Null {
+        return Err(Error::Invocation {
+            span,
+            id: "System.NullReferenceException",
+            message: "Object reference not set to an instance of an object.".into(),
+        });
+    }
+    let ty = type_name(frame, value, span)?;
+    Err(Error::Invocation {
+        span,
+        id: "System.InvalidCastException",
+        message: format!(
+            "Unable to cast object of type '{ty}' to type 'System.Collections.DictionaryEntry'."
+        ),
     })
 }
 
@@ -605,8 +743,24 @@ pub(super) fn diagnostic_text(frame: &Frame<'_>, key: &Value, span: Span) -> Str
         _ => {}
     }
     crate::data::scalar_string(key)
-        .or_else(|| type_name(frame, key, span).ok())
+        .or_else(|| type_name(frame, key, span).ok().map(|ty| display_type(&ty)))
         .unwrap_or_default()
+}
+
+// Keep the runtime type intact for GetType and serialization. Display
+// names can be exponentially larger and omit calling conventions.
+fn runtime_type(
+    frame: &Frame<'_>,
+    value: &Value,
+    span: Span,
+) -> Result<pwsh_runtime::TypeRef, Error> {
+    if let Value::Object(h) = value
+        && let Ok(Object::Array(array)) = frame.inspect(*h)
+        && let Some(ty) = array.runtime_type()
+    {
+        return Ok(ty);
+    }
+    Ok(type_name(frame, value, span)?.into())
 }
 
 pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<String, Error> {
@@ -617,6 +771,10 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
                 catalog::CORE
             ),
             Object::Array(a) if let Some(kind)=a.sequence()=>reflection::sequence_type(kind),
+            Object::Array(a) if let Some(sig) = a.type_signature() => {
+                crate::limits::materialized_string(frame, sig.full_name_units(), span)?;
+                sig.full_name()
+            }
             Object::Array(a) => format!(
                 "System.{}[{}]",
                 a.element_type(),
@@ -669,10 +827,37 @@ pub(super) fn type_name(frame: &Frame<'_>, value: &Value, span: Span) -> Result<
         Value::StreamingContext(_) => "System.Runtime.Serialization.StreamingContext".into(),
         Value::Comparer(name) => types::comparer_type(name).into(),
         Value::Enum(v) => v.type_name().to_owned(),
-        Value::Type(_) => "System.RuntimeType".to_owned(),
+        Value::Type(_) | Value::TypeSignature(_) => "System.RuntimeType".to_owned(),
         Value::Metadata(info) => info.type_name.to_string(),
         _ => format!("System.{}", value.scalar_type().ok_or(Error::Unsupported(span))?),
     })
+}
+
+// A closed argument can share a large graph. Count the complete output
+// before expanding the element, including the method and assembly names.
+fn render_method_type(
+    frame: &Frame<'_>,
+    element: &TypeRef,
+    prefix: &str,
+    suffix: &str,
+    span: Span,
+) -> Result<String, Error> {
+    let units = match element {
+        TypeRef::Signature(sig) => sig.full_name_units(),
+        TypeRef::Named(name) => name.encode_utf16().count(),
+    };
+    crate::limits::materialized_string(
+        frame,
+        units.saturating_add(prefix.len() + suffix.len()),
+        span,
+    )?;
+    let mut name = match element {
+        TypeRef::Signature(sig) => sig.full_name(),
+        TypeRef::Named(name) => name.to_string(),
+    };
+    name.insert_str(0, prefix);
+    name.push_str(suffix);
+    Ok(name)
 }
 
 fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String, Error> {
@@ -684,29 +869,37 @@ fn method_type(frame: &Frame<'_>, m: &BoundMember, span: Span) -> Result<String,
             Operation::Get | Operation::Set | Operation::Address
         )
     {
-        let mut args = vec!["[System.Int32@C]".to_owned(); a.dimensions().len()];
-        let element = format!("[System.{}@C]", a.element_type());
-        if m.operation == Operation::Address {
-            args.push(format!(
-                "[System.Management.Automation.PSReference`1[{element}]@P]"
-            ))
-        } else {
-            args.push(element);
-        }
-        if m.operation == Operation::Set {
-            args.push("[System.Management.Automation.VOID@P]".into())
-        }
-        if args.len() > 17 {
+        let rank = a.dimensions().len();
+        let arity = rank + 1 + usize::from(m.operation == Operation::Set);
+        if arity > 17 {
             return Ok(expand_type(
                 "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`1[[System.Management.Automation.PSNonBindableType@P]]@C]]@P]]",
             ));
         }
-        let full = format!(
-            "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{}[{}]@C]]@P]]",
-            args.len(),
-            args.join(",")
+        let mut prefix = format!(
+            "System.Management.Automation.PSMethod`1[[System.Management.Automation.MethodGroup`1[[System.Func`{arity}[{}",
+            "[System.Int32@C],".repeat(rank)
         );
-        return Ok(expand_type(&full));
+        let mut suffix = String::new();
+        if m.operation == Operation::Address {
+            prefix.push_str("[System.Management.Automation.PSReference`1[");
+            suffix.push_str("]@P]");
+        }
+        prefix.push('[');
+        if m.operation == Operation::Set {
+            suffix.push_str(",[System.Management.Automation.VOID@P]");
+        }
+        suffix.push_str("]@C]]@P]]");
+        let element = a.element_type_ref();
+        let assembly = element.assembly().map_err(|_| Error::Unsupported(span))?;
+        let suffix = format!(", {}]{suffix}", assembly.name());
+        return render_method_type(
+            frame,
+            &element,
+            &expand_type(&prefix),
+            &expand_type(&suffix),
+            span,
+        );
     }
     let Member {
         full_type: full, ..
@@ -798,6 +991,13 @@ pub(crate) fn managed_error(span: Span, err: pwsh_runtime::ManagedError) -> Erro
         ManagedError::NoOverload(_) => "MethodCountCouldNotFindBest",
         ManagedError::Ambiguous(_) => "MethodCountCouldNotFindBest",
         ManagedError::UnknownType(_) => "TypeNotFound",
+        ManagedError::BindingLimit { resource, limit } => {
+            return Error::ResourceLimit {
+                span,
+                resource: crate::Resource::ManagedBinding(*resource),
+                limit: *limit as u64,
+            };
+        }
         _ => "MethodInvocationException",
     };
     Error::Invocation {
@@ -828,12 +1028,22 @@ pub(super) fn managed_call(
             _ => None,
         }))
     }
+    // The managed binder stops at the first None and reports a conversion
+    // error. Preserve host policy failures across its Option-only callback.
+    let limit = std::cell::Cell::new(None);
     frame
         .invoke_managed_with(receiver, name, types, args, &casts, &|frame, value, ty| {
             if value.scalar_type() == Some(ty) || matches!(value, Value::NullString) {
                 return Some(value.clone());
             }
-            crate::data::convert(frame, ty, value.clone(), span).ok()
+            match crate::data::convert(frame, ty, value.clone(), span) {
+                Ok(value) => Some(value),
+                Err(error @ Error::ResourceLimit { .. }) => {
+                    limit.set(Some(error));
+                    None
+                }
+                Err(_) => None,
+            }
         })
-        .map_err(|e| managed_error(span, e))
+        .map_err(|e| limit.take().unwrap_or_else(|| managed_error(span, e)))
 }

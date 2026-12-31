@@ -552,7 +552,9 @@ fn returns(frame: &Frame<'_>, ty: &str, output: Option<&Value>) -> bool {
         "float" => matches!(value, Value::Single(_)),
         "char" | "System.Char&," => matches!(value, Value::Char(_)),
         "string" => matches!(value, Value::Utf16(_) | Value::String(_)),
-        "type" | "System.Reflection.TypeInfo" => matches!(value, Value::Type(_)),
+        "type" | "System.Reflection.TypeInfo" => {
+            matches!(value, Value::Type(_) | Value::TypeSignature(_))
+        }
         "System.Object[]" => {
             matches!(value, Value::Object(h) if matches!(frame.inspect(*h), Ok(Object::Array(a)) if a.assignable_to("Object[]")))
         }

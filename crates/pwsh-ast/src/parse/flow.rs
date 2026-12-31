@@ -23,17 +23,17 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn jump(&mut self) -> NodeId {
+    pub(super) async fn jump(&mut self) -> NodeId {
         let keyword = self.input.advance().unwrap();
         let arg = if matches!(keyword.kind, K::Keyword(Keyword::Break | Keyword::Continue)) {
-            self.command_argument(false)
+            self.command_argument(false).await
         } else if matches!(
             self.kind(),
             None | Some(K::Newline | K::Semicolon | K::RParen | K::RCurly)
         ) {
             None
         } else {
-            self.try_pipeline(false)
+            self.try_pipeline(false).await
         };
         let span = arg.map_or(keyword.span, |id| keyword.span.join(&self.span(id)));
         let node = match keyword.kind {
@@ -49,17 +49,21 @@ impl Parser<'_> {
         self.add(span, node)
     }
 
-    fn constraint(&mut self) -> NodeId {
-        let (span, type_name) = self.bracket_type();
+    async fn constraint(&mut self) -> NodeId {
+        let (span, type_name) = self.bracket_type().await;
         self.add(span, Node::TypeConstraint { type_name })
     }
 
-    pub(super) fn exception(&mut self) -> NodeId {
+    pub(super) async fn exception(&mut self) -> NodeId {
         let start = self.input.advance().unwrap();
         if start.kind == K::Keyword(Keyword::Trap) {
             self.newlines();
-            let trap_type = (self.kind() == Some(K::LBracket)).then(|| self.constraint());
-            let body = self.block();
+            let trap_type = if self.kind() == Some(K::LBracket) {
+                Some(self.constraint().await)
+            } else {
+                None
+            };
+            let body = self.block().await;
             return self.add(
                 start.span.join(&self.span(body)),
                 Node::TrapStatement { trap_type, body },
@@ -70,7 +74,7 @@ impl Parser<'_> {
             self.missing("MissingTryStatementBlock", start.span.end);
             return self.partial(start.span, vec![]);
         }
-        let body = self.block();
+        let body = self.block().await;
         let mut catch_clauses = vec![];
         loop {
             self.input.set_mode(Mode::StatementStart);
@@ -93,7 +97,7 @@ impl Parser<'_> {
             self.newlines_before(K::LBracket);
             let mut catch_types = vec![];
             while self.kind() == Some(K::LBracket) {
-                catch_types.push(self.constraint());
+                catch_types.push(self.constraint().await);
                 self.newlines_before(K::Comma);
                 if self.take(K::Comma).is_none() {
                     break;
@@ -108,7 +112,7 @@ impl Parser<'_> {
                 children.extend(catch_types);
                 return self.partial(start.span.join(&end), children);
             }
-            let body = self.block();
+            let body = self.block().await;
             catch_clauses.push(self.add(
                 catch.span.join(&self.span(body)),
                 Node::CatchClause {
@@ -127,7 +131,7 @@ impl Parser<'_> {
                 children.extend(catch_clauses);
                 return self.partial(start.span.join(&t.span), children);
             }
-            Some(self.block())
+            Some(self.block().await)
         } else {
             None
         };
@@ -146,15 +150,15 @@ impl Parser<'_> {
         )
     }
 
-    fn header_field(&mut self) -> Option<NodeId> {
+    async fn header_field(&mut self) -> Option<NodeId> {
         self.newlines();
         if matches!(self.kind(), None | Some(K::Semicolon | K::RParen)) {
             return None;
         }
-        self.try_pipeline(false)
+        self.try_pipeline(false).await
     }
 
-    pub(super) fn loop_statement(&mut self) -> NodeId {
+    pub(super) async fn loop_statement(&mut self) -> NodeId {
         let start = self.input.peek().unwrap().span;
         let label = self
             .take(K::Label)
@@ -175,7 +179,7 @@ impl Parser<'_> {
         let keyword = self.input.advance().unwrap().span;
         self.newlines();
         if kind == Keyword::Switch {
-            return self.switch_statement(start, keyword, label);
+            return self.switch_statement(start, keyword, label).await;
         }
         let mut parallel = false;
         let mut throttle_limit = None;
@@ -192,7 +196,7 @@ impl Parser<'_> {
                     Some("-throttlelimit") => {
                         // Only the last limit survives in the public tree.
                         self.rewind(before_flags);
-                        throttle_limit = self.command_argument(false);
+                        throttle_limit = self.command_argument(false).await;
                         if throttle_limit.is_none() {
                             self.missing("MissingThrottleLimit", t.span.end);
                         }
@@ -212,7 +216,7 @@ impl Parser<'_> {
         }
         let mut until = false;
         let do_body = if kind == Keyword::Do {
-            let body = self.block();
+            let body = self.block().await;
             self.input.set_mode(Mode::StatementStart);
             self.newlines();
             until = self.take(K::Keyword(Keyword::Until)).is_some();
@@ -245,7 +249,7 @@ impl Parser<'_> {
                 let end = self.missing("MissingVariableNameAfterForeach", self.input.position());
                 return self.partial(start.join(&end), vec![]);
             }
-            variable = Some(self.primary(false));
+            variable = Some(self.primary(false).await);
             self.input.set_mode(Mode::StatementStart);
             self.newlines();
             if let Some(in_token) = self.take(K::Keyword(Keyword::In)) {
@@ -263,20 +267,20 @@ impl Parser<'_> {
             self.newlines();
         }
         let condition = if kind == Keyword::For {
-            initializer = self.header_field();
+            initializer = self.header_field().await;
             // A newline can itself separate fields. After a semicolon,
             // leading newlines belong to the following field.
             if self.take(K::Semicolon).is_some() || self.take(K::Newline).is_some() {
-                let field = self.header_field();
+                let field = self.header_field().await;
                 if self.take(K::Semicolon).is_some() || self.take(K::Newline).is_some() {
-                    iterator = self.header_field()
+                    iterator = self.header_field().await
                 }
                 field
             } else {
                 None
             }
         } else {
-            Some(self.pipeline())
+            Some(self.pipeline().await)
         };
         self.newlines_before(K::RParen);
         let end = self.close(K::RParen, "MissingEndParenthesisAfterStatement");
@@ -308,7 +312,7 @@ impl Parser<'_> {
                     .collect(),
             );
         }
-        let body = self.block();
+        let body = self.block().await;
         let node = if let Some(variable) = variable {
             if let Some(flag) = invalid_flag {
                 return self.partial(start.join(&flag), vec![variable, condition.unwrap(), body]);
@@ -346,7 +350,12 @@ impl Parser<'_> {
         self.add(start.join(&self.span(body)), node)
     }
 
-    fn switch_statement(&mut self, start: Span, keyword: Span, label: Option<String>) -> NodeId {
+    async fn switch_statement(
+        &mut self,
+        start: Span,
+        keyword: Span,
+        label: Option<String>,
+    ) -> NodeId {
         // Keep the last spelling of each flag for a partial switch header.
         let mut header = std::collections::BTreeMap::new();
         let mut flags = SwitchFlags::empty();
@@ -391,7 +400,7 @@ impl Parser<'_> {
                     if filename.is_some() {
                         self.rewind(before_filename);
                     }
-                    filename = Some(self.command_argument(false).unwrap_or_else(|| {
+                    filename = Some(self.command_argument(false).await.unwrap_or_else(|| {
                         self.hole("MissingFilenameOption", self.input.position())
                     }));
                     flags.insert(SwitchFlags::FILE);
@@ -418,7 +427,7 @@ impl Parser<'_> {
         } else {
             let open = self.close(K::LParen, "MissingOpenParenthesisAfterKeyword");
             self.newlines();
-            let value = self.try_pipeline(false);
+            let value = self.try_pipeline(false).await;
             if value.is_none() {
                 self.missing("PipelineValueRequired", open.end);
             }
@@ -447,7 +456,7 @@ impl Parser<'_> {
                 let case = if t.text(self.source).eq_ignore_ascii_case("default") {
                     self.input.advance();
                     Case::Default(t)
-                } else if let Some(id) = self.command_argument(false) {
+                } else if let Some(id) = self.command_argument(false).await {
                     Case::Pattern(id)
                 } else {
                     break;
@@ -459,7 +468,7 @@ impl Parser<'_> {
                     invalid = true;
                     break;
                 }
-                let body = self.block();
+                let body = self.block().await;
                 // Only a default with a body counts as a clause. Report its
                 // body errors before checking for another default.
                 if let Case::Default(token) = &case {
@@ -498,7 +507,7 @@ impl Parser<'_> {
             for (case, body) in cases {
                 bodies.push(match case {
                     Case::Pattern(id) => id,
-                    Case::Default(token) => self.bareword(token),
+                    Case::Default(token) => self.bareword(token).await,
                 });
                 bodies.extend(body);
             }

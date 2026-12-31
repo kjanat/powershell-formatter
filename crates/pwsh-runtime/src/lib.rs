@@ -1,6 +1,11 @@
 #![doc = include_str!("../README.md")]
 
+mod accounting;
+mod heap;
+pub use heap::HeapUsage;
 mod managed;
+pub use managed::ManagedBindingLimits;
+pub use managed::ManagedBindingResource;
 pub use managed::ManagedError;
 pub use managed::ManagedLimits;
 pub use managed::ManagedObject;
@@ -49,12 +54,19 @@ pub fn invariant_lowercase(c: char) -> char {
 }
 
 mod float;
+pub use type_binding::static_types;
+mod type_binding;
+pub mod type_catalog;
+mod type_modifiers;
+mod type_signature;
 // Share identifier semantics without linking the syntax tree into the runtime.
 #[path = "../../pwsh-ast/src/ordinal.rs"]
 mod ordinal;
 
 pub use array::Array;
 pub use array::MetadataSequence;
+pub use array::NamedElement;
+pub use array::SignatureElement;
 pub use array::split_array_type;
 pub use collections::DictionaryComparer;
 pub use collections::Key;
@@ -62,6 +74,25 @@ pub use float::invariant_double;
 pub use float::invariant_single;
 pub use float::powershell_double;
 pub use float::powershell_single;
+pub use type_binding::CallingConvention;
+pub use type_binding::GenericArgument;
+pub use type_binding::GenericBinding;
+pub use type_binding::ParameterType;
+pub use type_binding::ReturnType;
+pub use type_binding::SignatureError;
+pub use type_catalog::AssemblyId;
+pub use type_catalog::DefinitionId;
+pub use type_catalog::ParameterInfo;
+pub use type_catalog::TypeFlags;
+pub use type_catalog::TypeId;
+pub use type_modifiers::ArrayRank;
+pub use type_modifiers::InvalidTypeModifiers;
+pub use type_modifiers::ModifierBuilder;
+pub use type_modifiers::TypeModifier;
+pub use type_modifiers::TypeModifiers;
+pub use type_signature::NamedType;
+pub use type_signature::TypeRef;
+pub use type_signature::TypeSignature;
 mod collation;
 pub use collation::Collator;
 mod globalization;
@@ -133,14 +164,17 @@ impl DateTime {
     }
 }
 
-/// A reflected CLR value. All links use type names and metadata tokens, never
-/// host pointers or session handles. These values are leaves for collection.
+/// A reflected CLR value. Its type names, signatures and metadata tokens
+/// are independent of session handles. These values are leaves for collection.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Metadata {
     pub type_name: Rc<str>,
     pub text: Rc<str>,
     pub name: Option<Rc<str>>,
     pub owner: Option<Rc<str>>,
+    /// Closed owner of a type handle, interface mapping or mapped method. The catalogue key in
+    /// `owner` identifies the definition for looking up method tokens.
+    pub closed_owner: Option<TypeSignature>,
     pub token: i32,
 }
 
@@ -177,10 +211,12 @@ pub enum Value {
     Single(f32),
     Double(f64),
     Decimal(Decimal),
+    BigInteger(Rc<num_bigint::BigInt>),
     /// One UTF-16 code unit, including either half of a surrogate pair.
     Char(u16),
     /// CLR type name, including the namespace and array rank if applicable.
     Type(Rc<str>),
+    TypeSignature(TypeSignature),
     String(Rc<str>),
     /// CLR strings that contain unpaired UTF-16 surrogates.
     Utf16(Rc<[u16]>),
@@ -344,13 +380,25 @@ pub struct Handle {
 #[must_use = "dropping the last retained root permits collection"]
 #[derive(Clone, Debug)]
 pub struct Retained {
-    value: Value,
+    value: RetainedValue,
     _root: Option<Rc<()>>,
+}
+
+// Inline scalars require no allocation. Host-held strings and other
+// heap-backed scalars must remain visible to the session across runs,
+// including when the host only enables accounting after retaining them.
+#[derive(Clone, Debug)]
+enum RetainedValue {
+    Inline(Value),
+    Shared(Rc<Value>),
 }
 
 impl Retained {
     pub fn value(&self) -> &Value {
-        &self.value
+        match &self.value {
+            RetainedValue::Inline(v) => v,
+            RetainedValue::Shared(v) => v,
+        }
     }
 }
 
@@ -467,10 +515,34 @@ struct Slot {
     object: Object,
 }
 
+/// Optional resource budgets for native PowerShell execution. Each field is
+/// independent. `None` imposes no host policy, while `Some(0)` permits zero.
+/// These do not change managed VM limits or restrict direct host heap operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExecutionLimits {
+    /// Aggregate native heap bytes for this session, including retained
+    /// roots, live execution values and container backing storage.
+    pub heap_bytes: Option<usize>,
+    /// Elements per materialization, including dictionary entries, pipeline
+    /// captures and the total slots of a single jagged construction or cast.
+    pub collection_items: Option<usize>,
+    /// UTF-16 code units in a string value.
+    pub string_units: Option<usize>,
+    /// Magnitude bits in an integer of type BigInteger. Zero uses zero bits.
+    pub big_integer_bits: Option<u64>,
+    /// Simultaneously active function invocations, excluding pipeline stages.
+    pub call_depth: Option<usize>,
+    /// Interpreter dispatches per execution, measured at cancellation points.
+    pub steps: Option<u64>,
+}
+
 /// One long-lived heap. Dropping the session invalidates all its handles,
 /// including retained ones. Slots are reused with a fresh process-wide ID.
 #[derive(Default)]
 pub struct Session {
+    parse_limits: pwsh_ast::ParseLimits,
+    execution_limits: ExecutionLimits,
+    retained_scalars: std::collections::HashMap<accounting::ScalarId, Weak<Value>>,
     culture: globalization::Culture,
     time_zone: Option<TimeZone>,
     clock: Option<std::time::SystemTime>,
@@ -488,9 +560,29 @@ pub struct Session {
 }
 
 impl Session {
+    /// Configure source parsing for subsequent engine calls. Already compiled
+    /// scripts have no parsing cost when executed.
+    pub fn set_parse_limits(&mut self, limits: pwsh_ast::ParseLimits) {
+        self.parse_limits = limits;
+    }
+
+    pub fn parse_limits(&self) -> pwsh_ast::ParseLimits {
+        self.parse_limits
+    }
+
+    /// Configure subsequent native executions, including calls to retained methods.
+    pub fn set_execution_limits(&mut self, limits: ExecutionLimits) {
+        self.execution_limits = limits;
+    }
+
+    pub fn execution_limits(&self) -> ExecutionLimits {
+        self.execution_limits
+    }
+
     pub fn frame(&mut self) -> Frame<'_> {
         Frame {
             session: self,
+            execution_heap: HeapUsage::default(),
             output_field_separator: None,
         }
     }
@@ -536,6 +628,7 @@ impl Session {
     }
 
     fn trace(&mut self, roots: &[Value]) {
+        self.retained_scalars.retain(|_, v| v.strong_count() != 0);
         // Mark on enqueue so a million aliases still need one work entry.
         self.marked.resize(self.slots.len(), false);
         self.marked.fill(false);
@@ -644,6 +737,7 @@ impl Session {
 /// on early error, cancellation or unwinding.
 pub struct Frame<'a> {
     session: &'a mut Session,
+    execution_heap: HeapUsage,
     /// Active caller's $OFS for conversions of collections to strings.
     /// None selects the default space. Resolved text holds no heap handles.
     pub output_field_separator: Option<ClrString>,
@@ -656,6 +750,10 @@ impl Drop for Frame<'_> {
 }
 
 impl Frame<'_> {
+    pub fn execution_limits(&self) -> ExecutionLimits {
+        self.session.execution_limits()
+    }
+
     fn allocate(&mut self, object: Object) -> Handle {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let generation = NEXT
@@ -793,7 +891,7 @@ impl Frame<'_> {
         if items.sequence().is_some() {
             return Err(Error::ReadOnly);
         }
-        self.validate_element(items.element_type(), &value)?;
+        self.validate_array_item(items, &value)?;
         let Object::Array(items) = &mut self.slot_mut(array)?.object else {
             unreachable!()
         };
@@ -840,6 +938,7 @@ impl Frame<'_> {
         } else {
             None
         };
+        let value = self.session.retain_scalar(value);
         Ok(Retained { value, _root: root })
     }
 

@@ -5,9 +5,11 @@ use crate::Frame;
 use crate::Session;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Deref;
 use std::rc::Rc;
+use std::rc::Weak;
 
 /// A civil offset in whole minutes east of UTC, including seasonal changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -329,7 +331,59 @@ struct CultureData {
 #[derive(Clone, Debug)]
 pub struct CultureInfo(Rc<CultureData>);
 
+/// A copied evaluator snapshot can outlive a getter that initializes a new
+/// parent, fallback, or component. Keep weak roots and visit their current
+/// contents when measuring, alongside the immutable payload identities.
+#[derive(Clone, Default)]
+pub(super) struct CultureRoots(HashMap<*const (), Weak<CultureData>>);
+
+impl CultureRoots {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn account(&self, usage: &mut crate::HeapUsage) {
+        for root in self.0.values().filter_map(Weak::upgrade) {
+            CultureInfo(root).account_current(usage);
+        }
+    }
+}
+
 impl CultureInfo {
+    pub(super) fn allocation_id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn account(&self, usage: &mut crate::HeapUsage) {
+        usage
+            .cultures
+            .0
+            .entry(self.allocation_id())
+            .or_insert_with(|| Rc::downgrade(&self.0));
+    }
+
+    fn account_current(&self, usage: &mut crate::HeapUsage) {
+        // Culture parents and fallback results are initialized lazily and
+        // repeated getters can share the same child.
+        let mut work = vec![self];
+        while let Some(culture) = work.pop() {
+            if !usage.unique(&culture.0) {
+                continue;
+            }
+            let data = &culture.0;
+            usage.text(&data.name);
+            let components = data.components.borrow();
+            usage.add_items::<Rc<CultureComponent>>(components.capacity());
+            for component in components.iter() {
+                if usage.unique(component) {
+                    usage.text(&component.name);
+                }
+            }
+            work.extend(data.parent.get());
+            work.extend(data.fallback.get());
+        }
+    }
+
     pub fn name(&self) -> Rc<str> {
         self.0.name.clone()
     }
@@ -353,6 +407,72 @@ impl CultureInfo {
     pub fn use_user_override(&self) -> bool {
         self.0.overrides
     }
+    /// Additional storage needed to memoize the requested parent.
+    pub fn parent_growth(&self, name: &str) -> usize {
+        if self.0.parent.get().is_some() || (self.is_empty() && self.is_read_only()) {
+            return 0;
+        }
+        Self::new_instance_bytes(name)
+    }
+
+    /// Additional storage needed for the first console fallback lookup.
+    pub fn console_fallback_growth(&self, name: &str) -> usize {
+        if self.0.fallback.get().is_some() {
+            return 0;
+        }
+        Self::new_instance_bytes(name)
+    }
+
+    fn new_instance_bytes(name: &str) -> usize {
+        let mut usage = crate::HeapUsage::default();
+        Self::new(name, true, false).account_current(&mut usage);
+        usage.bytes()
+    }
+
+    /// A format setter receives an existing component. Only its slot can grow.
+    pub fn set_format_growth(&self, kind: &str) -> usize {
+        if self.is_read_only() {
+            return 0;
+        }
+        self.component_slot_growth(kind).unwrap_or_default()
+    }
+
+    fn component_slot_growth(&self, kind: &str) -> Option<usize> {
+        let items = self.0.components.borrow();
+        if items.iter().any(|c| c.type_name == kind) {
+            return None;
+        }
+        Some(crate::HeapUsage::vec_growth::<Rc<CultureComponent>>(
+            items.capacity(),
+            items.len() + 1,
+        ))
+    }
+
+    /// A first getter creates a component sharing this culture's name.
+    pub fn component_growth(&self, kind: &str) -> usize {
+        self.component_slot_growth(kind).map_or(0, |slot| {
+            slot + size_of::<CultureComponent>() + 2 * size_of::<usize>()
+        })
+    }
+
+    /// Clone initializes CompareInfo on the source and shares that one
+    /// immutable component. Other materialized components get new identities.
+    pub fn writable_copy_growth(&self) -> usize {
+        let mut bytes = self.component_growth("CompareInfo");
+        let copied = self
+            .0
+            .components
+            .borrow()
+            .iter()
+            .filter(|c| c.type_name != "CompareInfo")
+            .count();
+        bytes += size_of::<CultureData>() + 2 * size_of::<usize>();
+        bytes += crate::HeapUsage::vec_growth::<Rc<CultureComponent>>(0, copied + 1);
+        bytes.saturating_add(
+            copied.saturating_mul(size_of::<CultureComponent>() + 2 * size_of::<usize>()),
+        )
+    }
+
     /// Lazily materialize the parent selected by the engine's culture data.
     pub fn parent(&self, name: &str) -> Self {
         if self.is_empty() && self.is_read_only() {
@@ -498,6 +618,18 @@ impl TimeZone {
 }
 
 impl Frame<'_> {
+    /// Project the cost before committing a new cache entry. A failed
+    /// lookup must not consume space needed by the next execution.
+    pub fn cached_culture_growth(&self, name: &str) -> usize {
+        if self.session.cached_cultures.contains_key(name) {
+            return 0;
+        }
+        let mut usage = crate::HeapUsage::default();
+        usage.add_bytes(size_of::<(String, CultureInfo)>() + name.len());
+        CultureInfo::new(name, true, false).account_current(&mut usage);
+        usage.bytes()
+    }
+
     /// GetCultureInfo returns a shared read-only instance until ClearCachedData.
     pub fn cached_culture(&mut self, name: &str) -> CultureInfo {
         self.session

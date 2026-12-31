@@ -1,6 +1,7 @@
 //! Compile the pinned PowerShell reflection metadata into immutable tables.
 //! Ordered membership drives enumeration. Separate stable indexes support
 //! exact queries without changing the ordering of equal names or tokens.
+mod reflection_rows;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -57,32 +58,23 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     let text = std::fs::read_to_string(source).unwrap();
     let mut out = String::new();
-    let mut pool = Vec::new();
+    println!("cargo:rerun-if-changed=reflection_rows.rs");
     let mut types = BTreeMap::new();
-    let mut flags = BTreeMap::new();
+    let mut flags = Vec::new();
     let mut keys = Vec::new();
     let mut current = None;
     out.push_str("static MEMBERS: &[Member] = &[\n");
-    for (line_number, line) in text.lines().enumerate() {
-        if let Some(s) = line.strip_prefix("S\t") {
-            pool.push(s);
-            continue;
+    for (line_number, row) in reflection_rows::rows(&text) {
+        // Definitions always have complete tables. The remaining identity
+        // records and method parameter constraints belong to the runtime.
+        if matches!(row[0], "D" | "G") {
+            break;
         }
-        let row = line
-            .split('\t')
-            .map(|s| match s.strip_prefix('#') {
-                Some("-") => "",
-                Some(id) => pool[id.parse::<usize>().unwrap()],
-                None => s,
-            })
-            .collect::<Vec<_>>();
         let int = |i: usize| row[i].parse::<i32>().unwrap();
         match row.as_slice() {
             ["F", rest @ ..] => {
                 assert!(flags.is_empty() && rest.len() <= 64);
-                for (i, key) in rest.iter().rev().enumerate() {
-                    assert!(flags.insert(*key, 1u64 << i).is_none());
-                }
+                flags.extend_from_slice(rest);
             }
             [
                 "M",
@@ -120,13 +112,13 @@ fn main() {
                 "T",
                 name,
                 base,
-                assembly,
-                module,
+                _,
+                _,
                 guid,
                 _,
                 _,
                 attr_text,
-                bits,
+                _,
                 declaring,
                 interfaces,
                 definition,
@@ -135,12 +127,11 @@ fn main() {
             ] if layout.len() == 4 => {
                 let token = int(6);
                 let attributes = int(7);
-                let bits = bits.parse::<u64>().unwrap();
                 assert!(current.is_none());
                 current = Some(TypeBuilder {
                     name,
                     header: format!(
-                        "Type{{name:{name:?},base:{base:?},assembly:{assembly:?},module:{module:?},guid:{guid:?},token:{token},attributes:TypeAttributes::from_bits({attributes}).expect(\"invalid type flags\"),#[cfg(test)]attr_text:{attr_text:?},flags:{bits},declaring:{declaring:?},interfaces:{interfaces:?},definition:{definition:?},arguments:{arguments:?},layout:{layout:?},"
+                        "base:{base:?},guid:{guid:?},token:{token},attributes:TypeAttributes::from_bits({attributes}).expect(\"invalid type flags\"),#[cfg(test)]attr_text:{attr_text:?},declaring:{declaring:?},interfaces:{interfaces:?},definition:{definition:?},arguments:{arguments:?},layout:{layout:?},"
                     ),
                     ..TypeBuilder::default()
                 });
@@ -179,30 +170,25 @@ fn main() {
                 let t = current.take().unwrap();
                 assert!(types.insert(t.name, t.finish(list, &keys)).is_none());
             }
-            _ => panic!("invalid reflection row {}: {}", line_number + 1, row[0]),
+            _ => panic!("invalid reflection row {}: {}", line_number, row[0]),
         }
     }
     assert!(current.is_none() && !types.is_empty() && !flags.is_empty());
     out.push_str("];\nstatic TYPES: &[Type] = &[\n");
-    let mut aliases = BTreeMap::new();
-    for (i, (name, ty)) in types.iter().enumerate() {
+    for (i, ty) in types.values().enumerate() {
+        write!(out, "Type{{id:TypeId::ALL[{i}],name:TypeId::ALL[{i}].encoded_name(),assembly:TypeId::ALL[{i}].assembly().name(),").unwrap();
         out.push_str(ty);
-        let alias = name
-            .strip_prefix("System.")
-            .unwrap_or(name)
-            .to_ascii_lowercase();
-        assert!(aliases.insert(alias, i).is_none());
     }
-    writeln!(
-        out,
-        "];\nstatic ALIASES:&[(&str,usize)]=&{:?};",
-        aliases.into_iter().collect::<Vec<_>>()
-    )
-    .unwrap();
-    out.push_str("pub(super) fn flag_bit(property:Property)->Option<u64>{match property{\n");
-    for (key, bit) in flags {
+    out.push_str("];\nconst _: () = assert!(TYPES.len() == TypeId::MEMBER_COUNT);\n");
+    out.push_str("pub(super) fn flag_bit(property:Property)->Option<TypeFlags>{match property{\n");
+    for key in flags {
         assert!(key.chars().all(|c| c.is_ascii_alphanumeric()));
-        writeln!(out, "Property::{key}=>Some({bit}),").unwrap();
+        writeln!(
+            out,
+            "Property::{key}=>Some(TypeFlags::{}),",
+            reflection_rows::flag_name(key)
+        )
+        .unwrap();
     }
     out.push_str("_=>None,}}\n");
     std::fs::write(

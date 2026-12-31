@@ -258,6 +258,7 @@ pub(crate) fn invoke_expression(
                         _ => {}
                     }
                     receiver = m.receiver.clone();
+                    crate::limits::value(frame, &receiver, span)?;
                     name = m.operation.name();
                     if set {
                         if m.operation != Op::Item || arguments.len() != 2 {
@@ -280,6 +281,7 @@ pub(crate) fn invoke_expression(
                     continue;
                 }
                 Op::Copy => {
+                    super::check_binding(frame, span)?;
                     return Ok(Some(Value::Object(
                         frame
                             .bind(*m.clone())
@@ -469,7 +471,7 @@ pub(crate) fn invoke_expression(
         {
             return scalars::enumeration(frame, &receiver, &call);
         }
-        (Value::Type(_), _)
+        (Value::Type(_) | Value::TypeSignature(_), _)
             if !matches!(
                 op,
                 Op::GetType | Op::Equals | Op::GetHashCode | Op::ToString
@@ -503,7 +505,7 @@ pub(crate) fn invoke_expression(
         _ => {}
     }
     let result = match (op, args) {
-        (Op::GetType, []) => Value::Type(type_name(frame, &receiver, span)?.into()),
+        (Op::GetType, []) => runtime_type(frame, &receiver, span)?.into(),
         (Op::GetEnumerator | Op::EnumerateRunes, _) => return cursors::create(frame, &receiver, op, args, span, &exception, bound),
         _ if op == Op::Deconstruct || matches!(overload.params.first(), Some(Param::CharSpan | Param::ByteSpan)) => {
             return buffers::invoke(frame, &receiver, &call);
@@ -548,6 +550,7 @@ pub(crate) fn invoke_expression(
             if let Value::Object(h) = receiver
                 && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
         {
+            crate::limits::reference_writes(frame,&[(h,value)],span)?;
             frame.set_reference(h, value.clone()).map_err(runtime)?;
             return Ok(None);
         }
@@ -568,11 +571,24 @@ pub(crate) fn invoke_expression(
         }
         (Op::Equals, [other]) => Value::Boolean(auxiliary::equal(frame, &receiver, other)),
         (Op::GetHashCode, []) => Value::Int32(auxiliary::hash(frame, &receiver)),
-        (Op::ToString, [])
+        (Op::ToString | Op::ReadOverloadDefinitions, [])
             if let Value::Object(h) = receiver
                 && let Ok(Object::Member(m)) = frame.inspect(h) =>
         {
-            string(signatures(frame, m, span)?.join(", "))
+            let definitions = signatures(frame, m, span)?.ok_or_else(|| {
+                exception(
+                    "ExtendedTypeSystemException",
+                    format!(
+                        "Cannot format the signature of method '{}' because its element type contains a function pointer array.",
+                        m.operation.name()
+                    ),
+                )
+            })?;
+            if op == Op::ToString {
+                string(definitions.join(", "))
+            } else {
+                Value::Object(frame.string_collection(definitions))
+            }
         }
         (Op::ToString, [])
             if let Value::Object(h) = receiver
@@ -621,6 +637,7 @@ pub(crate) fn invoke_expression(
                                 format!("Item has already been added. Key in dictionary: '{original}'  Key being added: '{added}'"),
                             ));
                         }
+                        crate::limits::dictionary_key_insert(frame, map, key, span)?;
                         frame.set_key(*h, key.clone(), value.clone()).map_err(runtime)?;
                         return Ok(None);
                     }
@@ -640,12 +657,21 @@ pub(crate) fn invoke_expression(
                         if let Value::Int32(i) = index
                             && map.order() == Order::Ordered && overload.params.first()==Some(&Param::Int)
                         {
+                            if frame.execution_limits().heap_bytes.is_some() && (*i as usize)<map.entries().len() {
+                                let bytes=frame.dictionary_index_heap_growth(*h,*i as usize,true).map_err(runtime)?;
+                                crate::limits::heap(frame,bytes,span)?;
+                            }
                             frame.set_key_at(*h, *i as usize, value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_SET_RANGE.into()),
                                 pwsh_runtime::Error::NullKey => exception("ArgumentNullException", "Value cannot be null. (Parameter 'key')".into()),
                                 _ => exception("InvalidCastException", "Specified cast is not valid.".into()),
                             })?;
                         } else {
+                            if map.get_key(frame.key(index)).is_none() {
+                                crate::limits::dictionary_key_insert(frame, map, index, span)?;
+                            } else if frame.execution_limits().heap_bytes.is_some(){
+                                crate::limits::heap(frame,map.replacement_heap_growth(frame.key(index)),span)?;
+                            }
                             frame.set_key(*h, index.clone(), value.clone()).map_err(|e| match e {
                                 pwsh_runtime::Error::IndexOutOfBounds => exception("ArgumentOutOfRangeException", data::ORDERED_ITEM_RANGE.into()),
                                 _ => runtime(e),
@@ -654,6 +680,10 @@ pub(crate) fn invoke_expression(
                         return Ok(None);
                     }
                     (Op::Remove, [key]) => {
+                        if frame.execution_limits().heap_bytes.is_some(){
+                            let bytes=frame.removal_heap_growth(*h,key).map_err(runtime)?;
+                            crate::limits::heap(frame,bytes,span)?;
+                        }
                         frame.remove_key(*h, key).map_err(runtime)?;
                         return Ok(None);
                     }
@@ -661,7 +691,13 @@ pub(crate) fn invoke_expression(
                         frame.clear(*h).map_err(runtime)?;
                         return Ok(None);
                     }
-                    (Op::Clone, []) => Value::Object(frame.clone_dictionary(*h).map_err(runtime)?),
+                    (Op::Clone, []) => {
+                        crate::limits::collection(frame, map.entries().len(), span)?;
+                        if frame.execution_limits().heap_bytes.is_some(){
+                            crate::limits::heap(frame, map.clone_heap_bytes(), span)?;
+                        }
+                        Value::Object(frame.clone_dictionary(*h).map_err(runtime)?)
+                    }
                     _ => return collections::invoke(frame, *h, op, args, span, &exception),
                 },
                 Object::Array(a) => match (op, args) {
@@ -749,9 +785,14 @@ pub(crate) fn invoke_expression(
                         // The synthesized Set takes a typed parameter. SetValue
                         // and IList.set_Item accept Object and let the CLR perform
                         // only primitive widening or a reference assignment.
-                        let value = if op == Op::Set {
+                        let value = if a.element_signature().is_some() {
+                            value.clone()
+                        } else if op == Op::Set {
                             data::convert(frame, &element, value.clone(), span)
-                                .map_err(|_| conversion_error(value, &element, op.name(), &(argc - 1).to_string(), span))?
+                                .map_err(|error| match error {
+                                    Error::ResourceLimit { .. } => error,
+                                    _ => conversion_error(value, &element, op.name(), &(argc - 1).to_string(), span),
+                                })?
                         } else if value == &Value::Null {
                             Value::default_for(&element).ok_or_else(no_overload)?
                         } else if let Some(from) = value.scalar_type()
@@ -783,7 +824,12 @@ pub(crate) fn invoke_expression(
                         Some(i) => size(i, span)?,
                         None => Value::Int32(-1),
                     },
+                    (Op::Clone, []) if let Some(element) = a.element_signature() => {
+                        check_signature_array(frame, element.signature(), a.len(), span)?;
+                        Value::Object(frame.signature_array(element.clone(), a.to_vec()).map_err(runtime)?)
+                    }
                     (Op::Clone, []) => {
+                        crate::limits::typed_array(frame,a.element_type(),a.dimensions().len(),a.len(),span)?;
                         let (element, dimensions, items) = (a.element_type().to_owned(), a.dimensions().to_vec(), a.to_vec());
                         Value::Object(frame.typed_array(&element, dimensions, items).map_err(runtime)?)
                     }

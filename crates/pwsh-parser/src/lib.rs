@@ -22,7 +22,10 @@ pub use diag::Severity;
 pub use lexer::Cursor;
 pub use lexer::LexOutput;
 pub use lexer::Mode as ScanMode;
+pub use lexer::Subexpression;
+pub use lexer::quote_deletions;
 pub use lexer::tokenize;
+pub use lexer::tokenize_with_limits;
 pub use operator::Operator;
 pub use span::LineIndex;
 pub use span::Position;
@@ -34,11 +37,28 @@ pub use structure::ParseResult;
 pub use structure::Statement;
 pub use structure::StatementKind;
 pub use structure::parse;
+pub use structure::parse_with_limits;
 pub use token::Keyword;
 pub use token::OperatorKind;
 pub use token::Token;
 pub use token::TokenFlags;
 pub use token::TokenKind;
+
+/// Optional host budgets for the lossless scanner and structural parser.
+/// All limits default to unlimited. A limit of zero is meaningful.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParseLimits {
+    /// Maximum number of UTF-8 source bytes. Larger inputs are returned
+    /// as one opaque token without scanning the source.
+    pub input_bytes: Option<usize>,
+    /// Number of simultaneously open delimiters, excluding the file root.
+    /// On overflow the offending opener and remaining input form one opaque
+    /// token. No matches are invented across the unscanned tail.
+    pub nesting_depth: Option<usize>,
+    /// Maximum number of diagnostics retained across all phases. Errors
+    /// still make the result incomplete even if suppressed.
+    pub diagnostics: Option<usize>,
+}
 
 #[cfg(test)]
 mod tests {

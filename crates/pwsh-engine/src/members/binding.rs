@@ -59,7 +59,7 @@ impl Parameter for Param {
             Value::DateOnly(_) => DateOnly,
             Value::TimeOnly(_) => TimeOnly,
             Value::String(_) | Value::Utf16(_) => String,
-            Value::Type(_) => RuntimeType,
+            Value::Type(_) | Value::TypeSignature(_) => RuntimeType,
             Value::DateTime(_) => DateTime,
             Value::TimeSpan(_) => TimeSpan,
             Value::CultureComponent(c) if c.type_name == "NumberFormatInfo" => NumberFormatInfo,
@@ -447,7 +447,7 @@ impl Call<'_> {
         v: &Value,
         name: &str,
     ) -> Result<pwsh_runtime::ClrString, Error> {
-        match crate::data::bind_string(frame, v, self.span).ok_or_else(|| self.missing())? {
+        match crate::data::bind_string(frame, v, self.span)?.ok_or_else(|| self.missing())? {
             pwsh_runtime::ClrString::Null => Err(self.null(name)),
             text => Ok(text),
         }
@@ -457,16 +457,18 @@ impl Call<'_> {
         frame: &Frame<'_>,
         value: &Value,
         index: usize,
-    ) -> Result<std::rc::Rc<str>, Error> {
-        if let Value::Type(t) = value {
-            return Ok(t.clone());
+    ) -> Result<pwsh_runtime::TypeRef, Error> {
+        if let Ok(ty) = pwsh_runtime::TypeRef::try_from(value) {
+            return Ok(ty);
         }
         if value == &Value::Null {
             return Err(self.null("type"));
         }
         let text = diagnostic_text(frame, value, self.span);
-        if let Ok(Value::Type(t)) = types::literal(&text, self.span) {
-            return Ok(t);
+        if let Ok(value) = types::literal(&text, self.span)
+            && let Ok(ty) = pwsh_runtime::TypeRef::try_from(value)
+        {
+            return Ok(ty);
         }
         let from = type_name(frame, value, self.span)?;
         let parameter = if self.bound {

@@ -290,9 +290,6 @@ fn custom_field(c: &CultureInfo, key: Property) -> Option<Value> {
     let base = exact(language);
     let neutral = region.is_none();
     Some(match key {
-        Property::Parent => {
-            Value::Culture(c.parent(c.rsplit_once(['-', '_']).map_or("", |(p, _)| p)))
-        }
         Property::IsNeutralCulture => Value::Boolean(neutral),
         Property::CultureTypes => Value::from(
             CultureTypes::USER_CUSTOM
@@ -407,21 +404,43 @@ pub(in crate::members) fn culture_info(name: &str, overrides: bool) -> Option<Cu
     }
     Some(CultureInfo::new(canonical, false, overrides))
 }
+fn checked_component(
+    frame: &Frame<'_>,
+    c: &CultureInfo,
+    name: &'static str,
+    span: Span,
+) -> Result<Value, Error> {
+    if frame.execution_limits().heap_bytes.is_some() {
+        crate::limits::heap(frame, c.component_growth(name), span)?;
+    }
+    Ok(Value::CultureComponent(c.component(name)))
+}
+
 pub(super) fn field(
     frame: &mut Frame<'_>,
     c: &CultureInfo,
     key: Property,
     span: Span,
 ) -> Result<Output, Error> {
-    let component = |name| Value::CultureComponent(c.component(name));
+    let component = |name| checked_component(frame, c, name, span);
     Ok(Some(match key {
         Property::Name => string(c.as_ref()),
         Property::IsReadOnly => Value::Boolean(c.is_read_only()),
         Property::UseUserOverride => Value::Boolean(c.use_user_override()),
-        Property::DateTimeFormat => component("DateTimeFormatInfo"),
-        Property::NumberFormat => component("NumberFormatInfo"),
-        Property::TextInfo => component("TextInfo"),
-        Property::CompareInfo => component("CompareInfo"),
+        Property::Parent => {
+            let name = exact(c).map_or_else(
+                || c.rsplit_once(['-', '_']).map_or("", |(p, _)| p),
+                |p| p.parent,
+            );
+            if frame.execution_limits().heap_bytes.is_some() {
+                crate::limits::heap(frame, c.parent_growth(name), span)?;
+            }
+            Value::Culture(c.parent(name))
+        }
+        Property::DateTimeFormat => component("DateTimeFormatInfo")?,
+        Property::NumberFormat => component("NumberFormatInfo")?,
+        Property::TextInfo => component("TextInfo")?,
+        Property::CompareInfo => component("CompareInfo")?,
         _ => {
             if exact(c).is_none()
                 && let Some(field) = custom_field(c, key)
@@ -443,8 +462,7 @@ pub(super) fn field(
                     Value::from(CultureTypes::try_from(p.flags).expect("catalog culture flags"))
                 }
                 Property::IsNeutralCulture => Value::Boolean(p.flags & 1 != 0),
-                Property::Parent => Value::Culture(c.parent(p.parent)),
-                Property::Calendar => component(p.calendar),
+                Property::Calendar => component(p.calendar)?,
                 Property::OptionalCalendars => {
                     let items: Vec<_> = p
                         .optional
@@ -520,36 +538,41 @@ impl Call<'_> {
     pub(super) fn culture(&self, frame: &mut Frame<'_>, c: &CultureInfo) -> Result<Output, Error> {
         Ok(Some(match (self.method, self.args) {
             (Op::ToString, []) => string(c.as_ref()),
-            (Op::Clone, []) => Value::Culture(c.writable_copy()),
+            (Op::Clone, []) => {
+                if frame.execution_limits().heap_bytes.is_some() {
+                    crate::limits::heap(frame, c.writable_copy_growth(), self.span)?;
+                }
+                Value::Culture(c.writable_copy())
+            }
             (Op::ClearCachedData, []) => {
                 frame.clear_culture_cache();
                 return Ok(None);
             }
             (Op::GetConsoleFallbackUICulture, []) => {
                 let name = exact(c).map_or("", |p| p.fallback);
+                if frame.execution_limits().heap_bytes.is_some() {
+                    crate::limits::heap(frame, c.console_fallback_growth(name), self.span)?;
+                }
                 Value::Culture(c.console_fallback(name))
             }
             (Op::GetFormat, [Value::Null]) => Value::Null,
             (Op::GetFormat, [v]) => {
-                let ty = match v {
-                    Value::Type(t) => t.clone(),
-                    Value::String(t) if let Ok(Value::Type(ty)) = types::literal(t, self.span) => {
-                        ty
-                    }
-                    _ => {
-                        let text = data::scalar_string(v).unwrap_or_default();
-                        let reason = format!(
-                            r#"Cannot convert the "{text}" value of type "System.String" to type "System.Type"."#
-                        );
-                        return Err(self.invalid("formatType", &text, "Type", &reason));
-                    }
+                let Some(ty) = reflection::type_operand(v, self.span) else {
+                    let text = data::scalar_string(v).unwrap_or_default();
+                    let reason = format!(
+                        r#"Cannot convert the "{text}" value of type "System.String" to type "System.Type"."#
+                    );
+                    return Err(self.invalid("formatType", &text, "Type", &reason));
+                };
+                let pwsh_runtime::TypeRef::Named(ty) = ty else {
+                    return Ok(Some(Value::Null));
                 };
                 match ty.as_ref() {
                     "System.Globalization.DateTimeFormatInfo" => {
-                        Value::CultureComponent(c.component("DateTimeFormatInfo"))
+                        checked_component(frame, c, "DateTimeFormatInfo", self.span)?
                     }
                     "System.Globalization.NumberFormatInfo" => {
-                        Value::CultureComponent(c.component("NumberFormatInfo"))
+                        checked_component(frame, c, "NumberFormatInfo", self.span)?
                     }
                     _ => Value::Null,
                 }
@@ -568,6 +591,9 @@ impl Call<'_> {
                         ));
                     }
                     Value::CultureComponent(f) if f.type_name == ty => {
+                        if frame.execution_limits().heap_bytes.is_some() {
+                            crate::limits::heap(frame, c.set_format_growth(ty), self.span)?;
+                        }
                         if !c.set_format(f.clone()) {
                             return Err(
                                 self.fail("InvalidOperationException", "Instance is read-only.")

@@ -40,6 +40,19 @@ fn width_base(unit: u16) -> u16 {
 }
 
 impl Collator {
+    pub(crate) fn account(&self, usage: &mut crate::HeapUsage) {
+        // Native collation services own their opaque platform data.
+        match &self.0 {
+            #[cfg(any(unix, windows))]
+            Backend::Native(collator) => {
+                usage.unique(collator);
+            }
+            #[cfg(windows)]
+            Backend::Nls(_) => {}
+            Backend::Portable(collator) => usage.boxed(collator.as_ref()),
+        }
+    }
+
     /// Whether comparison and sort keys use a native host service.
     pub fn is_native(&self) -> bool {
         !matches!(self.0, Backend::Portable(_))

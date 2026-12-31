@@ -45,6 +45,53 @@ metadata at compile time. The binder caches argument types for one invocation.
 String adapters borrow raw UTF-16, keep short conversions inline and reuse
 larger temporary buffers on the current thread.
 
+### Type signatures
+
+A `TypeRef` is a named type or a shared `TypeSignature`. The generated
+`static_types` module checks known CLR types, arity, argument positions and
+generic constraints at compile time. Repeated children share storage within
+one construction. A function's calling convention is part of its identity.
+
+```rust
+use pwsh_runtime::static_types::{FunctionPointer, Int32, List, Unmanaged, Void};
+type Callback = FunctionPointer<Void, (List<Int32>,), 1, Unmanaged>;
+let callback = Callback::signature();
+assert!(callback.unmanaged());
+assert_eq!(callback.to_string(), "System.Void(System.Collections.Generic.List`1[System.Int32])");
+```
+
+For script or host input, extract a type with `TypeRef::try_from(value)`.
+Convert it to a `ReturnType`, `ParameterType` or `GenericArgument` for the
+intended position. These conversions resolve names and derive the assembly
+from pinned metadata. `GenericBinding::new` checks the whole argument list
+against a `DefinitionId`, including constraints that refer to other slots.
+`TypeSignature::generic` combines binding and construction. Open parameters
+retain their declaring metadata even when they display the same name.
+Use `TypeModifiers::builder()` for a typed modifier chain or parse CLR text
+at the input boundary. A by-reference modifier ends the chain.
+
+`SerializationInfo::object_type` and `SerializationField::declared` retain
+`TypeRef` directly. For a vector with a constructed element type, use
+`Array::element_signature()` to inspect the element and `Array::type_signature()`
+to obtain the array type. The short name from `Array::element_type()` alone
+cannot distinguish generic arguments or function pointer calling conventions.
+Use `SignatureElement::new` with a closed signature and a host assignment
+predicate. The signature determines nullability and covariance. The runtime
+checks session ownership before calling the predicate on each non-null store,
+including writes through aliases and clones.
+
+```rust
+use pwsh_runtime::{CallingConvention, ParameterType, ReturnType, TypeId, TypeRef, TypeSignature, Value};
+
+let result = ReturnType::try_from(TypeRef::from(TypeId::VOID)).unwrap();
+let parameter = TypeRef::try_from(Value::Type("System.Int32".into())).unwrap();
+let parameter = ParameterType::try_from(parameter).unwrap();
+let signature = TypeSignature::function_pointer(result, vec![parameter], CallingConvention::Managed);
+assert_eq!(signature.to_string(), "System.Void(System.Int32)");
+assert_eq!(signature.parameters().len(), 1);
+assert!(TypeRef::try_from(Value::Null).is_err());
+```
+
 ## Equality and identity
 
 - `Output` models one emission opportunity. `None` emits nothing and
@@ -155,7 +202,9 @@ A `Retained` object holds a reference-counted root token. The slot holds a weak
 token and container edges hold only handles. Cloning the root extends its lifetime.
 After the last root drops, use `Session::collect` or wait for the next frame exit.
 Dropping the session invalidates even retained object handles. Scalars and strings
-remain usable independently.
+remain usable independently. Retained aliases of the same scalar payload
+share a weak registration in their originating session. This lets a host
+enable heap metering after retaining a result.
 
 Reference counting the edges would leak cycles. The collector iteratively marks
 reachable objects once, then sweeps unmarked slots, releasing their payloads.
@@ -258,6 +307,130 @@ backing list. A shallow list copy shares boxed entries, while assigning an
 entry to a variable copies its key and value. Removing a box from the last
 list releases that edge without invalidating a retained copy.
 
+### Host budgets
+
+Set native execution budgets on the session. A compiled script can run with
+different policies in different sessions. Each field defaults to `None`
+(unlimited by the host). `Some(0)` permits zero. The numbers below are an
+example policy a host might choose.
+
+```rust
+use pwsh_runtime::{ExecutionLimits, Session};
+
+let mut session = Session::default();
+session.set_execution_limits(ExecutionLimits {
+    heap_bytes: Some(16 * 1024 * 1024),
+    collection_items: Some(50_000),
+    string_units: Some(250_000),
+    big_integer_bits: Some(16_384),
+    call_depth: Some(100),
+    steps: Some(500_000),
+});
+assert_eq!(session.execution_limits().call_depth, Some(100));
+session.set_execution_limits(ExecutionLimits::default());
+```
+
+| Field              | What counts                                                                                                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heap_bytes`       | Aggregate native storage across active script scopes, session objects, cached cultures and retained results.                                                                                            |
+| `collection_items` | Elements in one materialization, including captured pipeline records, entries in a dictionary and total new slots across one jagged array construction or cast. Replacing an entry costs no extra slot. |
+| `string_units`     | UTF-16 code units per string. A supplementary character uses two.                                                                                                                                       |
+| `big_integer_bits` | Magnitude bits per BigInteger. The sign costs no extra bit and zero uses none.                                                                                                                          |
+| `call_depth`       | Active PowerShell function calls. A pipeline stage alone uses no call slot.                                                                                                                             |
+| `steps`            | Interpreter dispatches at cancellation points, reset for each script execution. A dispatch can evaluate a whole expression or call a method.                                                            |
+
+A breach stops the run with `pwsh_engine::Error::ResourceLimit`. The error
+identifies the resource, configured limit and source span. A retained method
+uses the current value budgets when invoked. Values already delivered to
+the host and mutations completed before the error remain visible.
+
+A streamed range can produce many records without allocating an array.
+Use `CompiledScript::execute_until` for cancellation, or stop at the sink.
+
+#### What the heap budget measures
+
+Use `Session::heap_bytes()` between runs and `Frame::heap_bytes()` in a sink.
+To measure active scopes without imposing a smaller ceiling, set
+`heap_bytes` to `Some(usize::MAX)`. With metering disabled the frame reports
+only session storage and the current output field separator.
+The engine checks the combined charge during script execution and bound
+method calls. Lowering a limit leaves existing values intact. If those values
+already exceed the new limit, release retained results and call
+`Session::collect()`, clear unneeded culture cache entries or raise the limit
+before running more code. With metering enabled the engine collects
+unreachable objects at dispatch points, including cycles.
+
+The charge includes occupied slots, container backing storage including
+spare vector capacity, variable tables, captured records and live operands.
+Aliases share the charge for their payload. Strings use the larger of UTF-8
+and UTF-16 storage for text, and BigIntegers use their significant machine
+words. A shared type graph costs one charge per distinct node. Materializing
+its expanded name costs the resulting string size. A zero budget still
+permits streaming inline scalars.
+
+This is a logical byte count. Free slots, collector and accounting metadata,
+temporary Rust scratch buffers, parsed and compiled code, host allocations
+and external library memory fall outside it. Direct host frame operations
+can allocate independently. Their session objects count on the next run.
+Use process controls for a hard memory ceiling.
+
+### Parsing and binding
+
+Source parsing and managed type binding each have independent, optional
+budgets. All fields default to `None`. A zero limit permits zero use of
+that resource. For example, a host can set the following policy.
+
+```rust
+use pwsh_ast::ParseLimits;
+use pwsh_runtime::{ManagedBindingLimits, Session};
+
+let mut session = Session::default();
+session.set_parse_limits(ParseLimits {
+    input_bytes: Some(1_000_000),
+    grammar_depth: Some(256),
+    type_depth: Some(128),
+});
+session.set_managed_binding_limits(ManagedBindingLimits {
+    input_bytes: Some(16_384),
+    depth: Some(128),
+    nodes: Some(512),
+});
+```
+
+The engine applies the session's parse limits before it emits any records
+from a source string. Use `CompiledScript::parse_with_limits` when compiling
+separately. Reusing compiled code skips parsing. The standalone AST parser
+offers `pwsh_ast::parse_with_limits`. A grammar depth counts nested productions,
+including string substitutions. A type depth counts the longest path through
+generic arguments and arrays, including the leaf.
+
+Managed binding counts UTF-8 bytes and type nodes across the names in a
+binding operation. A lookup counts the name it receives, including a canonical
+CLR name when the engine looks up a property of a type. With assemblies
+loaded, an unsuccessful managed lookup also consumes its lookup budget
+before falling back to native types. Siblings contribute to the node count independently
+and share the same depth. Use `Frame::try_managed_type_name` and
+`Frame::try_managed_full_name` to distinguish a binding limit from a lookup
+miss. The engine reports either kind of budget failure as
+`Error::ResourceLimit`. Changing these budgets leaves VM instruction and
+call limits unchanged.
+
+The structural parser and formatter have separate `ParseLimits` for input
+bytes, open delimiters and retained diagnostics. They have no default cap.
+
+### Bounds that remain
+
+- CLR representability still applies. Arrays have at most 32 dimensions and
+  `Array::MAX_LENGTH` slots. Strings have at most `0x3fff_ffdf` UTF-16 units.
+  Numeric format precision accepts at most 999,999,999. These checks are
+  independent of the session policy.
+- For jagged arrays, each layer has its own rank. The source parser
+  [accepts types beyond PowerShell's 200-layer check](../../docs/powershell-quirks.md#jagged-array-depth).
+  The optional host type depth budget applies across layers.
+- The collection trigger and the UTF-16 scratch buffer cache affect reuse
+  and retention. Values larger than a cache slot still work.
+- Managed calls have separate interpreter budgets configured below.
+
 ## Managed assemblies
 
 A host registers trusted PE images with `Session::load_assembly`. The session
@@ -308,6 +481,15 @@ local offset, processor count, platform newline and random GUID bytes.
 `Session::set_managed_limits` controls instruction count, call depth, array
 length and interpreter allocation budget per call. The console buffer is
 capped at the configured heap byte limit.
+
+An assembly can also encode types directly in its metadata. The pinned
+dependencies have independent limits on that path. In a C# probe with
+`typeof(int[][]...).ToString()`, `hao-vm` 0.0.7 could name 32 vector layers
+and returned an unsupported operation at 33. A pass-through method still
+worked at 63. At 64 layers plus the element type, the `hao` 0.0.27 signature
+reader rejected the image with `Recursion limit reached.` These checks
+are internal to the dependencies. The session's binding budget controls
+the type names supplied by the host or script.
 
 Use trusted images. The interpreter limits do not sandbox the process.
 Native imports, filesystem access and installed framework probing are disabled.

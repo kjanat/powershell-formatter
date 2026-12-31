@@ -114,6 +114,7 @@ macro_rules! placeholders {
 placeholders! {
     bool => false,
     String => String::new(),
+    AstText => AstText::default(),
     Vec<std::ops::Range<usize>> => Vec::new(),
     Span => Span::default(),
     BlockKind => BlockKind::End,
@@ -128,7 +129,7 @@ placeholders! {
     SyntaxToken => SyntaxToken { kind: String::new(), extent: Span::default() },
     Constant => Constant { type_name: String::new(), value: String::new() },
     TypeName => TypeName {
-        extent: Span::default(), name: String::new(), full_name: String::new(),
+        extent: Span::default(), name: AstText::default(), full_name: AstText::default(),
         assembly_name: None, is_generic: false, array_rank: None, components: None,
     },
 }

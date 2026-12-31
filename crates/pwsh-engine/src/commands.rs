@@ -41,12 +41,54 @@ fn progress_error(id: &str, message: impl Into<String>) -> Event {
     })
 }
 
-fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Error> {
+fn argument_text(
+    frame: &Frame<'_>,
+    value: &Value,
+    span: Span,
+    rendered: &mut usize,
+) -> Result<String, Error> {
+    if let Value::BigInteger(n) = value {
+        let projected = frame
+            .execution_limits()
+            .heap_bytes
+            .map(|_| frame.heap_bytes().saturating_add(*rendered));
+        data::preflight_decimal(frame, n, span, projected)?;
+    }
+    let text = match value {
+        Value::Metadata(m) if m.closed_owner.is_some() => {
+            Some(crate::members::metadata_text(frame, m, span)?)
+        }
+        Value::TypeSignature(s) => crate::members::types::signature_text(frame, s, span)?,
+        _ => data::scalar_string(value),
+    }
+    .ok_or(Error::Unsupported(span))?;
+    crate::limits::text(frame, &text, span)?;
+    // Converted fields live together until the whole event is handed off.
+    // The decimal preflight is a lower bound. Charge the exact result here.
+    if frame.execution_limits().heap_bytes.is_some()
+        && (matches!(value, Value::BigInteger(_) | Value::TypeSignature(_))
+            || matches!(value, Value::Metadata(m) if m.closed_owner.is_some()))
+    {
+        *rendered = rendered.saturating_add(
+            limits::text_bytes(text.encode_utf16().count())
+                .max(text.len().saturating_add(2 * size_of::<usize>())),
+        );
+        limits::heap(frame, *rendered, span)?;
+    }
+    Ok(text)
+}
+
+fn progress(
+    frame: &Frame<'_>,
+    params: &mut HashMap<String, Value>,
+    span: Span,
+) -> Result<Event, Error> {
     let unsupported = || Error::Unsupported(span);
+    let mut rendered = 0;
     let mut string = |key: &str| {
         params
             .remove(key)
-            .map(|v| data::scalar_string(&v).ok_or_else(unsupported))
+            .map(|v| argument_text(frame, &v, span, &mut rendered))
             .transpose()
     };
     let activity = string("ACTIVITY")?.filter(|s| !s.is_empty());
@@ -54,7 +96,7 @@ fn progress(params: &mut HashMap<String, Value>, span: Span) -> Result<Event, Er
     let current_operation = params
         .remove("CURRENTOPERATION")
         .filter(|v| !matches!(v, Value::Null | Value::AutomationNull))
-        .map(|v| data::scalar_string(&v).ok_or_else(unsupported))
+        .map(|v| argument_text(frame, &v, span, &mut rendered))
         .transpose()?;
     let completed = switch(params.remove("COMPLETED"), span)?;
     let mut number = |key: &str, default| match params.remove(key) {
@@ -356,7 +398,7 @@ pub(super) fn runtime_error(
 }
 
 pub(super) fn builtin(
-    ast: &Ast,
+    ast: &Program,
     scopes: &mut [Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -440,11 +482,20 @@ pub(super) fn builtin(
                 }
                 continue;
             }
+            if frame.execution_limits().heap_bytes.is_some() {
+                frame.account_operand(&value);
+                limits::heap(frame, 0, ast.span(arg))?;
+            }
             if params.insert(key, value).is_some() {
                 return Err(unsupported());
             }
         } else {
-            unnamed.push(read(ast, scopes, frame, arg)?)
+            let value = read(ast, scopes, frame, arg)?;
+            if frame.execution_limits().heap_bytes.is_some() {
+                frame.account_operand(&value);
+                limits::heap(frame, 0, ast.span(arg))?;
+            }
+            unnamed.push(value)
         }
     }
     for value in unnamed {
@@ -467,7 +518,8 @@ pub(super) fn builtin(
         stream_action = explicit;
     }
     let mut take = |key: &str| params.remove(key);
-    let text = |v: &Value| data::scalar_string(v).ok_or_else(unsupported);
+    let mut rendered = 0;
+    let mut text = |v: &Value| argument_text(frame, v, ast.span(id), &mut rendered);
     let quiet = stream_action == Action::Ignore
         || (stream_action == Action::SilentlyContinue && cmd != "WRITE-INFORMATION");
     let event = match cmd {
@@ -476,7 +528,7 @@ pub(super) fn builtin(
             Event::Information(frame.retain(value).map_err(|_| unsupported())?)
         }
         "WRITE-PROGRESS" => {
-            let event = progress(&mut params, ast.span(id))?;
+            let event = progress(frame, &mut params, ast.span(id))?;
             if let Event::Error(error) = event {
                 return command_error(scopes, frame, error);
             }

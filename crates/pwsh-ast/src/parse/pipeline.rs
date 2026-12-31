@@ -12,63 +12,79 @@ use crate::Keyword;
 use crate::OperatorKind;
 
 impl Parser<'_> {
-    pub(super) fn statement(&mut self, rhs: bool) -> NodeId {
+    pub(super) async fn statement(&mut self, rhs: bool) -> NodeId {
         let at = self.input.position();
         if rhs {
             self.newlines();
         }
-        self.try_statement(rhs).unwrap_or_else(|| {
+        self.try_statement(rhs).await.unwrap_or_else(|| {
             let span = self.missing("ExpectedValueExpression", at);
             self.error_statement(span, None, None)
         })
     }
 
-    pub(super) fn try_statement(&mut self, rhs: bool) -> Option<NodeId> {
+    pub(super) async fn try_statement(&mut self, rhs: bool) -> Option<NodeId> {
         self.input.set_mode(Mode::StatementStart);
         use Keyword::*;
         match self.kind() {
-            Some(K::Keyword(If)) => return Some(self.nested(Self::if_statement)),
+            Some(K::Keyword(If)) => return Some(self.nested(Self::if_statement).await),
             Some(K::Keyword(Configuration)) => {
                 if let Some(kind) = self.context.configuration {
-                    return Some(self.nested(|p| p.configuration(kind)));
+                    return Some(
+                        self.nested(async move |p| p.configuration(kind).await)
+                            .await,
+                    );
                 }
                 self.unavailable_configuration();
                 return None;
             }
             Some(K::Generic | K::Identifier) if self.is_dynamic_keyword() => {
-                return Some(self.nested(Self::dynamic_keyword));
+                return Some(self.nested(Self::dynamic_keyword).await);
             }
-            Some(K::Keyword(Data)) => return Some(self.nested(Self::data_statement)),
-            Some(K::Keyword(Using)) => return Some(self.nested(Self::misplaced_using)),
-            Some(K::Keyword(Parallel | Sequence)) => return Some(self.nested(Self::legacy_block)),
+            Some(K::Keyword(Data)) => return Some(self.nested(Self::data_statement).await),
+            Some(K::Keyword(Using)) => return Some(self.nested(Self::misplaced_using).await),
+            Some(K::Keyword(Parallel | Sequence)) => {
+                return Some(self.nested(Self::legacy_block).await);
+            }
             Some(K::Keyword(Class | Enum)) => {
-                return Some(self.nested(|p| p.type_definition(vec![])));
+                return Some(
+                    self.nested(async move |p| p.type_definition(vec![]).await)
+                        .await,
+                );
             }
-            Some(K::LBracket) if self.starts_type_definition() => {
-                return Some(self.nested(|p| {
-                    let attributes = p.attributes();
-                    p.input.set_mode(Mode::StatementStart);
-                    p.type_definition(attributes)
-                }));
+            Some(K::LBracket)
+                if matches!(
+                    self.declaration_after_attributes().await,
+                    Some(Class | Enum)
+                ) =>
+            {
+                return Some(
+                    self.nested(async move |p| {
+                        let attributes = p.attributes().await;
+                        p.input.set_mode(Mode::StatementStart);
+                        p.type_definition(attributes).await
+                    })
+                    .await,
+                );
             }
             Some(K::Keyword(Function | Filter | Workflow)) => {
-                return Some(self.nested(Self::function));
+                return Some(self.nested(Self::function).await);
             }
-            Some(K::Keyword(Try | Trap)) => return Some(self.nested(Self::exception)),
+            Some(K::Keyword(Try | Trap)) => return Some(self.nested(Self::exception).await),
             Some(K::Keyword(Break | Continue | Throw | Return | Exit)) => {
-                return Some(self.nested(Self::jump));
+                return Some(self.nested(Self::jump).await);
             }
             Some(K::Label | K::Keyword(For | Foreach | While | Do | Switch)) => {
-                return Some(self.nested(Self::loop_statement));
+                return Some(self.nested(Self::loop_statement).await);
             }
             _ => {}
         }
-        self.try_pipeline(rhs)
+        self.try_pipeline(rhs).await
     }
 
-    pub(super) fn pipeline(&mut self) -> NodeId {
+    pub(super) async fn pipeline(&mut self) -> NodeId {
         let at = self.input.position();
-        self.try_pipeline(false).unwrap_or_else(|| {
+        self.try_pipeline(false).await.unwrap_or_else(|| {
             let span = self.missing("ExpectedValueExpression", at);
             self.error_statement(span, None, None)
         })
@@ -76,14 +92,14 @@ impl Parser<'_> {
 
     // Keywords in a pipeline position name commands. Only an assignment's
     // right side can re-enter full statement grammar from here.
-    pub(super) fn try_pipeline(&mut self, rhs: bool) -> Option<NodeId> {
+    pub(super) async fn try_pipeline(&mut self, rhs: bool) -> Option<NodeId> {
         let mark = self.checkpoint();
-        let mut first = self.stage_expression();
+        let mut first = self.stage_expression().await;
         if let Some(left) = first
             && let Some(t) = self.take(K::Operator(OperatorKind::Assignment))
         {
             self.check_target(left, t.operator(self.source) == Some(Op::Equals), false);
-            let right = self.nested(|p| p.statement(true));
+            let right = self.nested(async move |p| p.statement(true).await).await;
             return Some(self.add(
                 self.span(left).join(&self.span(right)),
                 Node::AssignmentStatement {
@@ -98,7 +114,7 @@ impl Parser<'_> {
         let mut chain: Option<(NodeId, Token)> = None;
         loop {
             let start = self.input.peek();
-            let pipeline_elements = self.pipeline_elements(first.take());
+            let pipeline_elements = self.pipeline_elements(first.take()).await;
             if pipeline_elements.is_empty() {
                 let (lhs, op) = chain?;
                 if let Some(t) = start {
@@ -169,16 +185,20 @@ impl Parser<'_> {
             };
             let Some(op) = next else { return Some(lhs) };
             chain = Some((lhs, op));
-            first = self.stage_expression();
+            first = self.stage_expression().await;
         }
     }
 
-    fn stage_expression(&mut self) -> Option<NodeId> {
+    async fn stage_expression(&mut self) -> Option<NodeId> {
         self.input.set_mode(Mode::StatementStart);
-        (self.can_start_operand() || self.kind() == Some(K::Comma)).then(|| self.expression(true))
+        if self.can_start_operand() || self.kind() == Some(K::Comma) {
+            Some(self.expression(true).await)
+        } else {
+            None
+        }
     }
 
-    fn pipeline_elements(&mut self, mut expression: Option<NodeId>) -> Vec<NodeId> {
+    async fn pipeline_elements(&mut self, mut expression: Option<NodeId>) -> Vec<NodeId> {
         let mut elements = Vec::new();
         let mut pipe: Option<Token> = None;
         loop {
@@ -190,7 +210,7 @@ impl Parser<'_> {
                 let mut span = self.span(expr);
                 while self.kind() == Some(K::Operator(OperatorKind::Redirection)) {
                     let input = self.operator() == Some(Op::RedirectInStd);
-                    self.redirection(&mut redirections);
+                    self.redirection(&mut redirections).await;
                     span.end = if input {
                         self.span(expr).end
                     } else {
@@ -204,7 +224,7 @@ impl Parser<'_> {
                         redirections,
                     },
                 ));
-            } else if let Some(command) = self.command() {
+            } else if let Some(command) = self.command().await {
                 elements.push(command);
             } else if let Some(previous) = pipe
                 && (!elements.is_empty() || self.kind() == Some(K::Pipe))
@@ -230,7 +250,7 @@ impl Parser<'_> {
                 break;
             }
             pipe = Some(next);
-            expression = self.stage_expression();
+            expression = self.stage_expression().await;
         }
         elements
     }

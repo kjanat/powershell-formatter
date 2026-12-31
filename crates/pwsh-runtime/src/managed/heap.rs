@@ -199,6 +199,7 @@ impl DebugHook for Heap {
 impl Session {
     pub(crate) fn collect_managed(&mut self) {
         if self.managed.heap.0.borrow().is_empty() {
+            self.managed.specs.borrow_mut().sweep(0);
             return;
         }
         let valid = |h: &Handle| {
@@ -215,6 +216,7 @@ impl Session {
             reachable(exported.chain(self.managed.statics.iter().map(|(_, _, v)| v)))
         };
         self.managed.heap.collect(&live);
+        self.managed.specs.borrow_mut().sweep(0);
     }
     /// Tracked CIL objects, collections and arrays awaiting a safepoint.
     pub fn managed_allocations(&self) -> usize {
@@ -259,11 +261,15 @@ use hao_vm::Intrinsic;
 use hao_vm::IntrinsicCall;
 use hao_vm::Intrinsics;
 
-pub(super) struct TracingIntrinsics<'a>(pub(super) DefaultIntrinsics<'a>);
+pub(super) struct TracingIntrinsics<'a>(pub(super) DefaultIntrinsics<'a>, pub(super) &'a Images);
 
 impl Intrinsics for TracingIntrinsics<'_> {
     fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
         use WellKnownMethod as W;
+        if let Some((count, result)) = metadata::reflection(method, &call.emu.stack, self.1) {
+            call.emu.stack.truncate(call.emu.stack.len() - count);
+            return Intrinsic::Value(result);
+        }
         let receiver = || {
             let value = call.emu.peek();
             call.emu.load_through(&value).unwrap_or(value)

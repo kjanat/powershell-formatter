@@ -46,18 +46,24 @@ pub(crate) fn place_close_braces(engine: &mut Engine<'_>) {
 
         // Violation A: close brace on its own line.
         if !ignored && !engine.gaps[pos].breaks_line() && !engine.gaps[pos].has_continuation {
-            engine.gaps[pos].line = LineState::Break {
-                cap_blanks: None,
-                strip_ws: false,
-            };
+            engine.set_line(
+                pos,
+                LineState::Break {
+                    cap_blanks: None,
+                    strip_ws: false,
+                },
+            );
         }
 
         // Violation B: no blank line before `}`.
         if engine.opts.no_empty_line_before_close_brace && engine.gaps[pos].breaks_line() {
-            engine.gaps[pos].line = LineState::Break {
-                cap_blanks: Some(0),
-                strip_ws: false,
-            };
+            engine.set_line(
+                pos,
+                LineState::Break {
+                    cap_blanks: Some(0),
+                    strip_ws: false,
+                },
+            );
         }
 
         // Branch keyword placement after `}`.
@@ -65,17 +71,20 @@ pub(crate) fn place_close_braces(engine: &mut Engine<'_>) {
             match engine.opts.branch_keyword_placement {
                 BranchKeywordPlacement::NextLine => {
                     if !engine.gaps[pos + 1].breaks_line() {
-                        engine.gaps[pos + 1].line = LineState::Break {
-                            cap_blanks: None,
-                            strip_ws: true,
-                        };
+                        engine.set_line(
+                            pos + 1,
+                            LineState::Break {
+                                cap_blanks: None,
+                                strip_ws: true,
+                            },
+                        );
                     }
                 }
                 BranchKeywordPlacement::Cuddled => {
                     // `} else` with exactly one space. A comment between
                     // defeats detection (PSSA limitation, kept for parity).
                     if !engine.gaps[pos + 1].has_comment && !engine.gaps[pos + 1].has_continuation {
-                        engine.gaps[pos + 1].line = LineState::Join { spaces: 1 };
+                        engine.set_line(pos + 1, LineState::Join { spaces: 1 });
                     }
                 }
             }
@@ -120,7 +129,7 @@ pub(crate) fn place_open_braces(engine: &mut Engine<'_>) {
                             && (engine.opts.newline_after_open_brace
                                 || engine.gaps[pos + 1].breaks_line())
                         {
-                            engine.gaps[pos].line = LineState::Join { spaces: 1 };
+                            engine.set_line(pos, LineState::Join { spaces: 1 });
                             engine.gaps[pos].has_comment = false;
                             let taken = comments.into_iter().next();
                             strip_gap_trivia(engine, pos);
@@ -129,17 +138,20 @@ pub(crate) fn place_open_braces(engine: &mut Engine<'_>) {
                         // Multiple comments: PSSA does not handle this
                         // either; leave the brace where it is.
                     } else {
-                        engine.gaps[pos].line = LineState::Join { spaces: 1 };
+                        engine.set_line(pos, LineState::Join { spaces: 1 });
                     }
                 }
             }
             BraceStyle::NextLine => {
                 if pos > 0 && !engine.gaps[pos].breaks_line() && !engine.gaps[pos].has_continuation
                 {
-                    engine.gaps[pos].line = LineState::Break {
-                        cap_blanks: None,
-                        strip_ws: true,
-                    };
+                    engine.set_line(
+                        pos,
+                        LineState::Break {
+                            cap_blanks: None,
+                            strip_ws: true,
+                        },
+                    );
                 }
             }
         }
@@ -150,10 +162,13 @@ pub(crate) fn place_open_braces(engine: &mut Engine<'_>) {
             && !engine.gaps[pos + 1].breaks_line()
             && !engine.gaps[pos + 1].has_continuation
         {
-            engine.gaps[pos + 1].line = LineState::Break {
-                cap_blanks: None,
-                strip_ws: true,
-            };
+            engine.set_line(
+                pos + 1,
+                LineState::Break {
+                    cap_blanks: None,
+                    strip_ws: true,
+                },
+            );
         }
     }
 }

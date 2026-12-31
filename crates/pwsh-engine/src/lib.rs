@@ -1,15 +1,65 @@
 //! Native PowerShell execution with streaming output and session-owned values.
+//!
+//! Pass a parsed tree to [compile] once and reuse the program across sessions.
+//! Each run gets new locals. A host can keep a returned object by holding its
+//! [Retained] record. [CompiledScript::execute_until] also supports cancellation
+//! during silent work.
+//!
+//! [Session::set_parse_limits] applies [ParseLimits] to each new source string.
+//! For separate compilation use [CompiledScript::parse_with_limits]. Configure
+//! managed name resolution with [Session::set_managed_binding_limits].
+//!
+//! [ExecutionLimits] are optional per-session host policy. The default has
+//! no native budget. A breach aborts execution with [Error::ResourceLimit].
+//! Set [ExecutionLimits::heap_bytes] to charge live storage across the session,
+//! including values retained from earlier runs. Inspect [Session::heap_bytes]
+//! between calls and [Frame::heap_bytes] inside a sink.
+//! Streaming a range does not materialize it. Use a step budget or cancellation
+//! to stop long pipelines. See the [runtime documentation](pwsh_runtime) for
+//! managed execution and the lifetime of retained objects.
+//!
+//! ```
+//! use pwsh_engine::{compile, Event};
+//! use pwsh_runtime::{Session, Value};
+//! use std::ops::ControlFlow;
+//!
+//! let tree = pwsh_ast::parse("$x = 2 + 3 * 4; if ($x -eq 14) { $x }");
+//! let program = compile(tree).unwrap();
+//! let mut session = Session::default();
+//! for _ in 0..2 {
+//!     let mut output = Vec::new();
+//!     let flow = program.execute(&mut session, &[], |_, event| {
+//!         let Event::Success(record) = event else { panic!() };
+//!         output.push(record.value().clone());
+//!         ControlFlow::Continue(())
+//!     }).unwrap();
+//!     assert!(flow.is_continue());
+//!     assert_eq!(output, [Value::Int32(14)]);
+//! }
+//! ```
 mod commands;
+mod compile;
 mod data;
 mod expressions;
+mod limits;
+pub use limits::Resource;
+pub use pwsh_ast::ParseLimits;
+pub use pwsh_ast::ParseResource;
+pub use pwsh_runtime::ExecutionLimits;
 mod members;
+mod operators;
+mod range;
 mod utf16;
 pub use commands::Event;
 pub use commands::Progress;
-use expressions::enumerable;
+use compile::Binary;
+pub use compile::CompiledScript;
+use compile::Op;
+use compile::Program;
+pub use compile::compile;
+use data::Argument;
 use expressions::eval;
 use expressions::read;
-use pwsh_ast::Ast;
 use pwsh_ast::InvocationOperator;
 use pwsh_ast::Node;
 use pwsh_ast::NodeId;
@@ -53,7 +103,12 @@ pub enum Error {
         span: Span,
         value: Retained,
     },
-    CallDepth(Span),
+    /// The host stopped execution. This is never a PowerShell stream error.
+    ResourceLimit {
+        resource: Resource,
+        limit: u64,
+        span: Span,
+    },
 }
 
 #[derive(Debug)]
@@ -96,11 +151,20 @@ impl Error {
     }
 }
 
+// A selected arm runs in the same scope. An assignment whose RHS is an
+// if statement temporarily diverts success records to its own collector.
+struct Resume<'a> {
+    rest: &'a [NodeId],
+    capture: Option<(Stages, Assignment<'a>)>,
+}
+
 struct Scope<'a> {
+    branches: Vec<Resume<'a>>,
     remaining: &'a [NodeId],
     function: Option<&'a str>,
     assignment: Option<Assignment<'a>>,
     deferred_event: Option<Result<Event, Error>>,
+    exit: Option<i32>,
     begin: Option<NodeId>,
     process: Option<NodeId>,
     stages: Stages,
@@ -117,7 +181,33 @@ struct Scope<'a> {
     functions: HashMap<String, NodeId>,
 }
 
+fn trace_values(roots: &mut Vec<Value>, values: &[Value]) {
+    roots.extend(
+        values
+            .iter()
+            .filter(|v| matches!(v, Value::Object(_)))
+            .cloned(),
+    );
+}
+
 impl Scope<'_> {
+    fn fail_pipeline(&mut self) {
+        // A failed assignment discards its partial result. A failed return
+        // leaves earlier success records in the current arm. Drain them
+        // through its original stages before resuming the next statement.
+        self.pending = match self.assignment.take() {
+            Some(Assignment {
+                completion: Completion::Return,
+                outputs,
+                ..
+            }) if !outputs.is_empty() => Some(Pending {
+                stream: Stream::Batches(vec![outputs.into()]),
+                stages: self.stages.clone(),
+            }),
+            _ => None,
+        };
+    }
+
     fn trace(&self, roots: &mut Vec<Value>) {
         let references = self.references.borrow();
         roots.extend(references.values().copied().map(Value::Object));
@@ -128,9 +218,13 @@ impl Scope<'_> {
                 roots.push(Value::Object(*h));
             }
         }
-        if let Some(assignment) = &self.assignment {
-            roots.extend_from_slice(&assignment.outputs);
-            for target in &assignment.targets {
+        for assignment in self.assignment.iter().chain(
+            self.branches
+                .iter()
+                .filter_map(|b| b.capture.as_ref().map(|(_, a)| a)),
+        ) {
+            trace_values(roots, &assignment.outputs);
+            for target in assignment.targets() {
                 match target {
                     Target::Member(v, ..) => roots.push(v.clone()),
                     Target::Index(v, i, ..) => roots.extend([v.clone(), i.clone()]),
@@ -141,14 +235,21 @@ impl Scope<'_> {
         if let Some(pending) = &self.pending {
             match &pending.stream {
                 Stream::Array(h, _) | Stream::Cursor(h, _) => roots.push(Value::Object(*h)),
-                Stream::Values(rest) => roots.extend_from_slice(rest.as_slice()),
+                Stream::Scalar(rest) => trace_values(roots, rest.as_slice()),
+                Stream::Batches(batches) => {
+                    for rest in batches {
+                        let (a, b) = rest.as_slices();
+                        trace_values(roots, a);
+                        trace_values(roots, b);
+                    }
+                }
                 Stream::Range(..) | Stream::Done => {}
             }
         }
     }
 }
 
-fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
+fn block(ast: &Program, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
     let Node::ScriptBlock {
         using_statements,
         attributes,
@@ -179,11 +280,13 @@ fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
         },
     };
     Ok(Scope {
+        branches: Vec::new(),
         remaining,
         begin: *begin_block,
         function: None,
         assignment: None,
         deferred_event: None,
+        exit: None,
         process: *process_block,
         stages,
         pending: None,
@@ -196,7 +299,7 @@ fn block(ast: &Ast, id: NodeId, stages: Stages) -> Result<Scope<'_>, Error> {
     })
 }
 
-fn name(ast: &Ast, id: NodeId) -> Result<&str, Error> {
+fn name(ast: &Program, id: NodeId) -> Result<&str, Error> {
     match &ast[id] {
         Node::StringConstantExpression { value, .. } => Ok(value),
         _ => Err(Error::Unsupported(ast.span(id))),
@@ -213,10 +316,18 @@ fn variable_key(name: &str) -> String {
     if key == "PSITEM" { "_".into() } else { key }
 }
 
-fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
-    let path = variable(ast, id)?;
-    let key = variable_key(path);
-    if matches!(key.as_str(), "TRUE" | "FALSE") || (parameter && key == "NULL") {
+fn writable(ast: &Program, id: NodeId, parameter: bool) -> Result<String, Error> {
+    let Op::Load(key) = ast.op(id) else {
+        return Err(Error::Unsupported(ast.span(id)));
+    };
+    if matches!(key.as_ref(), "TRUE" | "FALSE") || (parameter && key.as_ref() == "NULL") {
+        let Node::VariableExpression {
+            variable_path: path,
+            ..
+        } = &ast[id]
+        else {
+            unreachable!()
+        };
         return Err(Error::VariableNotWritable(BindingError {
             span: ast.span(id),
             // Binding reports the declared name, assignment the constant's name.
@@ -227,28 +338,7 @@ fn writable(ast: &Ast, id: NodeId, parameter: bool) -> Result<String, Error> {
             },
         }));
     }
-    Ok(key)
-}
-
-fn variable(ast: &Ast, id: NodeId) -> Result<&str, Error> {
-    match &ast[id] {
-        Node::VariableExpression {
-            variable_path,
-            splatted: false,
-        } if !variable_path.contains(':') => Ok(variable_path),
-        _ => Err(Error::Unsupported(ast.span(id))),
-    }
-}
-
-fn single(ast: &Ast, id: NodeId) -> Result<NodeId, Error> {
-    match &ast[id] {
-        Node::Pipeline {
-            pipeline_elements,
-            background: false,
-        } if pipeline_elements.len() == 1 => Ok(pipeline_elements[0]),
-        Node::Pipeline { .. } => Err(Error::Unsupported(ast.span(id))),
-        _ => Ok(id),
-    }
+    Ok(key.to_string())
 }
 
 enum Target<'a> {
@@ -257,13 +347,31 @@ enum Target<'a> {
     Index(Value, Value, Span),
 }
 
+// A return, like an assignment, commits only when its pipeline completes.
+// The same failure paths discard the pending operation without changing
+// the enclosing branch or any of its collectors.
+enum Completion<'a> {
+    Store(Vec<Target<'a>>),
+    Return,
+}
+
 struct Assignment<'a> {
-    targets: Vec<Target<'a>>,
+    rhs: NodeId,
+    completion: Completion<'a>,
     outputs: Vec<Value>,
 }
 
+impl<'a> Assignment<'a> {
+    fn targets(&self) -> &[Target<'a>] {
+        match &self.completion {
+            Completion::Store(targets) => targets,
+            Completion::Return => &[],
+        }
+    }
+}
+
 fn assign<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     mut id: NodeId,
@@ -271,16 +379,7 @@ fn assign<'a>(
     // Evaluate receivers before the RHS can rebind their variables. Delay
     // writes and assignment errors until each target's turn, right to left.
     let mut targets = Vec::new();
-    while let Node::AssignmentStatement {
-        left,
-        right,
-        operator,
-        ..
-    } = &ast[id]
-    {
-        if operator.kind != "Equals" {
-            return Err(Error::Unsupported(operator.extent));
-        }
+    while let Op::Assign(left, right) = ast.op(id) {
         targets.push(match &ast[*left] {
             Node::MemberExpression {
                 expression,
@@ -289,6 +388,7 @@ fn assign<'a>(
                 null_conditional: false,
             } => {
                 let receiver = read(ast, scopes, frame, *expression)?;
+                frame.account_operand(&receiver);
                 if let Ok(key) = name(ast, *member) {
                     Target::Member(receiver, key, ast.span(id))
                 } else if let Value::Object(h) = receiver
@@ -305,6 +405,7 @@ fn assign<'a>(
                                 .into(),
                         );
                     }
+                    frame.account_operand(&key);
                     Target::Index(receiver, key, ast.span(id))
                 } else {
                     return Err(Error::Unsupported(ast.span(id)));
@@ -314,14 +415,29 @@ fn assign<'a>(
                 target,
                 index,
                 null_conditional: false,
-            } => Target::Index(
-                read(ast, scopes, frame, *target)?,
-                read(ast, scopes, frame, *index)?,
-                ast.span(*left),
-            ),
+            } => {
+                let receiver = read(ast, scopes, frame, *target)?;
+                frame.account_operand(&receiver);
+                let key = read(ast, scopes, frame, *index)?;
+                frame.account_operand(&key);
+                Target::Index(receiver, key, ast.span(*left))
+            }
             _ => Target::Variable(*left),
         });
         id = *right;
+    }
+    if matches!(ast.op(id), Op::Branch(..)) {
+        return branch(
+            ast,
+            scopes,
+            frame,
+            id,
+            Some(Assignment {
+                rhs: id,
+                completion: Completion::Store(targets),
+                outputs: Vec::new(),
+            }),
+        );
     }
     // Command pipelines may suspend the assignment across function calls.
     // Keep both the receiver and accumulated results rooted until it resumes.
@@ -329,18 +445,11 @@ fn assign<'a>(
         pipeline_elements, ..
     } = &ast[id]
         && (pipeline_elements.len() > 1
-            || matches!(ast[pipeline_elements[0]], Node::Command { .. }))
+            || pipeline_elements
+                .first()
+                .is_some_and(|&n| matches!(ast[n], Node::Command { .. })))
     {
-        let owner = scopes.len() - 1;
-        scopes[owner].assignment = Some(Assignment {
-            targets,
-            outputs: Vec::new(),
-        });
-        let result = pipeline(ast, scopes, frame, id);
-        if result.is_err() {
-            scopes[owner].assignment = None;
-        }
-        return result;
+        return start_pipeline(ast, scopes, frame, id, Completion::Store(targets));
     }
     let value = eval(ast, scopes, frame, id)?.unwrap_or(Value::AutomationNull);
     store(ast, scopes, frame, targets, value)?;
@@ -348,13 +457,35 @@ fn assign<'a>(
 }
 
 fn store(
-    ast: &Ast,
+    ast: &Program,
     scopes: &mut [Scope<'_>],
     frame: &mut Frame<'_>,
     targets: Vec<Target<'_>>,
     value: Value,
 ) -> Result<(), Error> {
-    for target in targets.into_iter().rev() {
+    let mut targets = targets;
+    while let Some(target) = targets.pop() {
+        // A completed capture hands its buffer to the array. Refresh the
+        // scopes after that transfer and after each write in a chain.
+        if frame.execution_limits().heap_bytes.is_some() {
+            let span = match target {
+                Target::Variable(id) => ast.span(id),
+                Target::Index(_, _, s) | Target::Member(_, _, s) => s,
+            };
+            limits::scopes(frame, scopes, span)?;
+            for target in targets.iter().chain([&target]) {
+                match target {
+                    Target::Member(v, ..) => frame.account_operand(v),
+                    Target::Index(v, key, _) => {
+                        frame.account_operand(v);
+                        frame.account_operand(key);
+                    }
+                    Target::Variable(_) => {}
+                }
+            }
+            frame.account_operand(&value);
+            limits::heap(frame, 0, span)?;
+        }
         // Variables copy a boxed value type. Object slots retain the box,
         // even in a chain that also assigns to a variable.
         match target {
@@ -373,14 +504,22 @@ fn store(
                 if (key.eq_ignore_ascii_case("Value") || key.eq_ignore_ascii_case("Key"))
                     && matches!(frame.inspect(h), Ok(Object::Entry(_))) =>
             {
+                let is_key = key.eq_ignore_ascii_case("Key");
+                if frame.execution_limits().heap_bytes.is_some() {
+                    let bytes = frame
+                        .entry_write_growth(h, is_key, &value)
+                        .map_err(|_| Error::Unsupported(span))?;
+                    limits::heap(frame, bytes, span)?;
+                }
                 frame
-                    .set_entry(h, key.eq_ignore_ascii_case("Key"), value.clone())
+                    .set_entry(h, is_key, value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
             }
             Target::Member(Value::Object(h), key, span)
                 if key.eq_ignore_ascii_case("Value")
                     && matches!(frame.inspect(h), Ok(Object::Reference(_))) =>
             {
+                limits::reference_writes(frame, &[(h, &value)], span)?;
                 frame
                     .set_reference(h, value.clone())
                     .map_err(|_| Error::Unsupported(span))?;
@@ -404,10 +543,34 @@ fn store(
                 if frame.is_read_only(h) {
                     return Err(data::read_only(span));
                 }
+                let name = Value::String(key.into());
+                if let Ok(Object::Dictionary(map)) = frame.inspect(h) {
+                    let insert = map.get(key).is_none();
+                    if insert {
+                        limits::text(frame, key, span)?;
+                        limits::collection(
+                            frame,
+                            map.entries().len().max(map.lookup_entries().len()) + 1,
+                            span,
+                        )?;
+                    }
+                    if frame.execution_limits().heap_bytes.is_some() {
+                        let mut usage = frame.heap_usage();
+                        if insert || map.order() == Order::Ordered {
+                            usage.value(&name);
+                        }
+                        usage.add_bytes(if insert {
+                            map.insertion_heap_growth()
+                        } else {
+                            map.replacement_heap_growth(frame.key(&name))
+                        });
+                        limits::heap_total(frame, usage.bytes(), span)?;
+                    }
+                }
                 frame
-                    .set(
+                    .set_key(
                         h,
-                        key,
+                        name,
                         if value == Value::AutomationNull {
                             Value::Null
                         } else {
@@ -467,9 +630,7 @@ fn store(
             }
             Target::Variable(target) => {
                 let key = writable(ast, target, false)?;
-                let value = frame
-                    .copy_entry(value.clone())
-                    .map_err(|_| Error::InvalidArgumentHandle)?;
+                let value = limits::copy_entry(frame, value.clone(), ast.span(target))?;
                 if key == "_" {
                     let owner = scopes
                         .last()
@@ -493,16 +654,13 @@ fn store(
 }
 
 fn call<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &[Scope<'a>],
     frame: &mut Frame<'_>,
     id: NodeId,
     elements: &[NodeId],
     stages: Stages,
 ) -> Result<Scope<'a>, Error> {
-    if scopes.len() >= 256 {
-        return Err(Error::CallDepth(ast.span(id)));
-    }
     let (command, args) = elements
         .split_first()
         .ok_or(Error::Unsupported(ast.span(id)))?;
@@ -519,6 +677,17 @@ fn call<'a>(
     else {
         unreachable!()
     };
+    if let Some(limit) = frame.execution_limits().call_depth {
+        let active = scopes.iter().filter(|s| s.function.is_some()).count();
+        if active >= limit {
+            return Err(Error::ResourceLimit {
+                resource: Resource::CallDepth,
+                limit: limit as u64,
+                span: ast.span(id),
+            });
+        }
+    }
+    limits::items::<Scope<'_>>(frame, 1, ast.span(id))?;
     let mut child = block(ast, *body, stages)?;
     child.function = Some(declared);
     let params = match &ast[*body] {
@@ -551,12 +720,13 @@ fn call<'a>(
         }
         let key = writable(ast, *name, true)?;
         let value = read(ast, scopes, frame, arg)?;
-        child.variables.insert(
-            key,
-            frame
-                .copy_entry(value)
-                .map_err(|_| Error::InvalidArgumentHandle)?,
-        );
+        if frame.execution_limits().heap_bytes.is_some() {
+            frame.account_operand(&value);
+            limits::heap(frame, 0, ast.span(arg))?;
+        }
+        child
+            .variables
+            .insert(key, limits::copy_entry(frame, value, ast.span(arg))?);
     }
     Ok(child)
 }
@@ -639,7 +809,7 @@ fn refresh_separator(scopes: &[Scope<'_>], frame: &mut Frame<'_>, span: Span) ->
 #[derive(Clone, Copy)]
 enum Stage {
     ForEach { script: NodeId, owner: usize },
-    Assign { owner: usize },
+    Assign { owner: usize, branch: Option<usize> },
 }
 
 // Each input traverses the same immutable pipeline. A consumer advances
@@ -664,18 +834,46 @@ impl Stages {
 }
 
 enum Stream {
-    Values(std::vec::IntoIter<Value>),
+    Scalar(Option<Value>),
+    Batches(Vec<std::collections::VecDeque<Value>>),
     Array(pwsh_runtime::Handle, usize),
     Cursor(pwsh_runtime::Handle, Span),
-    Range(i32, i32),
+    Range(range::Range),
     Done,
 }
 
 impl Stream {
+    // Dictionaries and strings stay scalar. Comparison filters enumerate
+    // the same left operands as a pipeline, including live enumerators.
+    fn collection(frame: &mut Frame<'_>, value: &Value, span: Span) -> Result<Option<Self>, Error> {
+        let Value::Object(h) = *value else {
+            return Ok(None);
+        };
+        Ok(
+            match frame.inspect(h).map_err(|_| Error::InvalidArgumentHandle)? {
+                Object::Array(_) => Some(Self::Array(h, 0)),
+                Object::Enumerator(_) | Object::FieldCursor(_) => Some(Self::Cursor(h, span)),
+                Object::List(_) | Object::View(_) | Object::StringCollection(_) => Some(
+                    Self::Cursor(members::cursors::start(frame, value, span)?, span),
+                ),
+                _ => None,
+            },
+        )
+    }
+
     fn next(&mut self, frame: &mut Frame<'_>) -> Result<Option<Value>, Error> {
         Ok(match self {
             Self::Cursor(h, span) => return members::cursors::next(frame, *h, *span),
-            Self::Values(values) => values.next(),
+            Self::Scalar(value) => value.take(),
+            Self::Batches(batches) => loop {
+                let Some(batch) = batches.last_mut() else {
+                    break None;
+                };
+                if let Some(item) = batch.pop_front() {
+                    break Some(item);
+                }
+                batches.pop();
+            },
             Self::Array(h, index) => {
                 let Object::Array(array) = frame.inspect(*h).expect("pending array is rooted")
                 else {
@@ -688,17 +886,7 @@ impl Stream {
                 Some(next)
             }
             Self::Done => None,
-            Self::Range(n, end) => {
-                let value = Value::Int32(*n);
-                if n == end {
-                    *self = Self::Done;
-                } else if n < end {
-                    *n += 1
-                } else {
-                    *n -= 1
-                }
-                Some(value)
-            }
+            Self::Range(range) => range.next(),
         })
     }
 }
@@ -709,73 +897,67 @@ struct Pending {
 }
 
 fn output(
-    ast: &Ast,
+    ast: &Program,
     scopes: &[Scope<'_>],
     frame: &mut Frame<'_>,
     id: NodeId,
     direct_input: bool,
 ) -> Result<Stream, Error> {
     // Feed ranges lazily so cancellation never constructs the remainder.
-    if let Node::CommandExpression {
-        expression,
-        redirections,
-    } = &ast[id]
-        && redirections.is_empty()
-        && let Node::BinaryExpression {
-            left,
-            right,
-            operator,
-            ..
-        } = &ast[*expression]
-        && operator.extent.text(ast.source()) == ".."
+    if let Op::Forward(expression) = ast.op(id)
+        && let Op::Binary(Binary::Range, left, right) = ast.op(*expression)
     {
         let a = read(ast, scopes, frame, *left)?;
+        frame.account_operand(&a);
         let b = read(ast, scopes, frame, *right)?;
-        if let (Value::Int32(a), Value::Int32(b)) = (a, b) {
-            return Ok(Stream::Range(a, b));
-        }
-        return Err(Error::Unsupported(ast.span(id)));
+        return Ok(Stream::Range(range::Range::new(
+            frame,
+            &a,
+            &b,
+            ast.span(*expression),
+        )?));
     }
     Ok(match eval(ast, scopes, frame, id)? {
-        Some(Value::Object(h)) if matches!(frame.inspect(h), Ok(Object::Array(_))) => {
-            Stream::Array(h, 0)
-        }
-        Some(Value::Object(h))
-            if matches!(
-                frame.inspect(h),
-                Ok(Object::Enumerator(_) | Object::FieldCursor(_))
-            ) =>
-        {
-            Stream::Cursor(h, ast.span(id))
-        }
-        Some(value @ Value::Object(h))
-            if matches!(
-                frame.inspect(h),
-                Ok(Object::List(_) | Object::View(_) | Object::StringCollection(_))
-            ) =>
-        {
-            let span = ast.span(id);
-            Stream::Cursor(members::cursors::start(frame, &value, span)?, span)
-        }
         Some(value) => {
+            if let Some(stream) = Stream::collection(frame, &value, ast.span(id))? {
+                return Ok(stream);
+            }
             // A direct pipeline input keeps the original box. Emitting a
             // scalar from a function or script block copies its value. The
             // array and cursor paths above pass through their boxed items.
             let value = if direct_input {
                 value
             } else {
-                frame
-                    .copy_entry(value)
-                    .map_err(|_| Error::InvalidArgumentHandle)?
+                limits::copy_entry(frame, value, ast.span(id))?
             };
-            Stream::Values(enumerable(frame, value, ast.span(id))?.into_iter())
+            Stream::Scalar((value != Value::AutomationNull).then_some(value))
         }
         None => Stream::Done,
     })
 }
 
+fn start_pipeline<'a>(
+    ast: &'a Program,
+    scopes: &mut Vec<Scope<'a>>,
+    frame: &mut Frame<'_>,
+    rhs: NodeId,
+    completion: Completion<'a>,
+) -> Result<Option<Event>, Error> {
+    let owner = scopes.len() - 1;
+    scopes[owner].assignment = Some(Assignment {
+        rhs,
+        completion,
+        outputs: Vec::new(),
+    });
+    let result = pipeline(ast, scopes, frame, rhs);
+    if result.is_err() {
+        scopes[owner].assignment = None;
+    }
+    result
+}
+
 fn pipeline<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     id: NodeId,
@@ -825,11 +1007,21 @@ fn pipeline<'a>(
     };
     let direct_input = !stages.is_empty();
     let inherited = &scopes[owner].stages;
-    let stages = if scopes[owner].assignment.is_none() && stages.is_empty() {
+    // Outside a captured arm a return can still stream directly to the
+    // caller. Inside one, keep the operand separate from earlier outputs.
+    let collect = match scopes[owner].assignment.as_ref().map(|a| &a.completion) {
+        Some(Completion::Store(_)) => true,
+        Some(Completion::Return) => scopes[owner].branches.iter().any(|b| b.capture.is_some()),
+        None => false,
+    };
+    let stages = if !collect && stages.is_empty() {
         inherited.clone()
     } else {
-        if scopes[owner].assignment.is_some() {
-            stages.push(Stage::Assign { owner });
+        if collect {
+            stages.push(Stage::Assign {
+                owner,
+                branch: None,
+            });
         } else {
             stages.extend_from_slice(&inherited.steps[inherited.start..]);
         }
@@ -865,25 +1057,67 @@ fn pipeline<'a>(
     Ok(None)
 }
 
+fn branch<'a>(
+    ast: &'a Program,
+    scopes: &mut [Scope<'a>],
+    frame: &mut Frame<'_>,
+    id: NodeId,
+    assignment: Option<Assignment<'a>>,
+) -> Result<Option<Event>, Error> {
+    let Op::Branch(clauses, otherwise) = ast.op(id) else {
+        unreachable!()
+    };
+    let mut selected = *otherwise;
+    for clause in clauses {
+        if read(ast, scopes, frame, clause.condition)?.boolean(frame, ast.span(clause.condition))? {
+            selected = Some(clause.body);
+            break;
+        }
+    }
+    let owner = scopes.len() - 1;
+    let scope = &mut scopes[owner];
+    let Some(body) = selected else {
+        scope.assignment = assignment;
+        return Ok(None);
+    };
+    let Node::StatementBlock {
+        statements,
+        traps: None,
+    } = &ast[body]
+    else {
+        return Err(Error::Unsupported(ast.span(body)));
+    };
+    let capture = assignment.map(|a| {
+        let stage = Stage::Assign {
+            owner,
+            branch: Some(scope.branches.len()),
+        };
+        let stages = Stages {
+            steps: Rc::from([stage]),
+            start: 0,
+        };
+        (std::mem::replace(&mut scope.stages, stages), a)
+    });
+    scope.branches.push(Resume {
+        rest: scope.remaining,
+        capture,
+    });
+    scope.remaining = statements;
+    Ok(None)
+}
+
 fn step<'a>(
-    ast: &'a Ast,
+    ast: &'a Program,
     scopes: &mut Vec<Scope<'a>>,
     frame: &mut Frame<'_>,
     id: NodeId,
 ) -> Result<Option<Event>, Error> {
     let scope = scopes.last_mut().unwrap();
-    match &ast[id] {
-        Node::FunctionDefinition {
-            name,
-            is_filter: false,
-            is_workflow: false,
-            ..
-        } => {
-            let owner = scope.shared.unwrap_or(scopes.len() - 1);
-            scopes[owner].functions.insert(identifier(name), id);
-        }
-        Node::AssignmentStatement { .. } => return assign(ast, scopes, frame, id),
-        Node::ExitStatement { pipeline } => {
+    match ast.op(id) {
+        Op::Unsupported(span) => return Err(Error::Unsupported(*span)),
+        Op::Branch(..) => return branch(ast, scopes, frame, id, None),
+        Op::Assign(..) => return assign(ast, scopes, frame, id),
+        Op::Exit(pipeline) => {
             let code = match pipeline {
                 None => 0,
                 Some(p) => match read(ast, scopes, frame, *p)? {
@@ -892,9 +1126,11 @@ fn step<'a>(
                     _ => return Err(Error::Unsupported(ast.span(id))),
                 },
             };
-            return Err(Error::Exit(code));
+            // Evaluate once before abandoning collectors. A nonterminating
+            // error in the operand must leave the assignment intact.
+            scopes.last_mut().unwrap().exit = Some(code);
         }
-        Node::ThrowStatement { pipeline, .. } => {
+        Op::Throw(pipeline) => {
             let value = match pipeline {
                 Some(p) => read(ast, scopes, frame, *p)?,
                 None => Value::Null,
@@ -904,7 +1140,7 @@ fn step<'a>(
                 "ScriptHalted".into()
             } else {
                 refresh_separator(scopes, frame, span)?;
-                data::join_string(frame, &value, span).ok_or(Error::Unsupported(span))?
+                data::join_string(frame, &value, span)?.ok_or(Error::Unsupported(span))?
             };
             return Err(Error::Throw {
                 span,
@@ -912,14 +1148,24 @@ fn step<'a>(
                 value: frame.retain(value).expect("frame value"),
             });
         }
-        Node::ReturnStatement { pipeline: result } => {
-            scope.remaining = &[];
-            scope.process = None;
-            if let Some(p) = result {
-                return pipeline(ast, scopes, frame, *p);
+        Op::Return(Some(operand)) => {
+            return start_pipeline(ast, scopes, frame, *operand, Completion::Return);
+        }
+        Op::Return(None) => finish_return(scopes),
+        _ => {
+            if let Node::FunctionDefinition {
+                name,
+                is_filter: false,
+                is_workflow: false,
+                ..
+            } = &ast[id]
+            {
+                let owner = scope.shared.unwrap_or(scopes.len() - 1);
+                scopes[owner].functions.insert(identifier(name), id);
+            } else {
+                return pipeline(ast, scopes, frame, id);
             }
         }
-        _ => return pipeline(ast, scopes, frame, id),
     }
     Ok(None)
 }
@@ -931,39 +1177,109 @@ pub fn execute(
     session: &mut Session,
     source: &str,
     input: &[String],
-    mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
+    emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    session.with_culture(|session| execute_scoped(session, source, input, &mut emit))
+    CompiledScript::parse_with_limits(source, session.parse_limits())?.execute(session, input, emit)
+}
+
+fn finish_return(scopes: &mut [Scope<'_>]) {
+    let pending = release_collectors(scopes, false);
+    let scope = scopes.last_mut().unwrap();
+    scope.remaining = &[];
+    scope.process = None;
+    scope.pending = pending;
+}
+
+// A return leaves one invocation. Exit also abandons assignments in
+// its callers. Follow the caller links, skipping suspended producers
+// that do not own the active pipeline. An inner scope must drain through
+// its saved stages before we can release the collector in its caller.
+fn release_collectors(scopes: &mut [Scope<'_>], exit: bool) -> Option<Pending> {
+    let mut index = scopes.len().checked_sub(1)?;
+    loop {
+        let scope = &mut scopes[index];
+        let mut captures = scope.branches.drain(..).filter_map(|arm| arm.capture);
+        // A return or exit releases existing buffers as separate streams.
+        // Never concatenate outer and inner assignments into a larger array.
+        let mut batches = Vec::<std::collections::VecDeque<Value>>::new();
+        if let Some((stages, first)) = captures.next() {
+            scope.stages = stages;
+            batches.push(first.outputs.into());
+            batches
+                .extend(captures.map(|(_, inner)| std::collections::VecDeque::from(inner.outputs)));
+        }
+        if let Some(assignment) = scope.assignment.take()
+            && !assignment.outputs.is_empty()
+        {
+            batches.push(assignment.outputs.into());
+        }
+        batches.retain(|b| !b.is_empty());
+        if !batches.is_empty() {
+            batches.reverse();
+            return Some(Pending {
+                stream: Stream::Batches(batches),
+                stages: scope.stages.clone(),
+            });
+        }
+        if !exit {
+            return None;
+        }
+        index = scope.caller?;
+    }
 }
 
 fn execute_scoped(
     session: &mut Session,
-    source: &str,
+    ast: &Program,
     input: &[String],
+    mut cancelled: impl FnMut() -> bool,
     mut emit: impl FnMut(&Frame<'_>, Event) -> ControlFlow<()>,
 ) -> Result<ControlFlow<()>, Error> {
-    let parsed = pwsh_ast::parse_with_casing(source, Default::default(), ordinal_uppercase);
-    if let Some(error) = parsed.errors.first() {
-        return Err(Error::Parse(error.span));
-    }
-    let ast = &parsed.ast;
-    if matches!(
-        ast[ast.root()],
-        Node::ScriptBlock {
-            param_block: Some(_),
-            ..
-        }
-    ) {
-        return Err(Error::Unsupported(ast.span(ast.root())));
+    if let Node::ScriptBlock {
+        param_block: Some(param),
+        ..
+    } = &ast[ast.root()]
+    {
+        return Err(Error::Unsupported(ast.span(*param)));
     }
     let mut scopes = vec![block(ast, ast.root(), Stages::default())?];
     let mut frame = session.frame();
+    let metered = frame.execution_limits().heap_bytes.is_some();
+    let mut remaining = frame.execution_limits().steps;
     let mut threshold = 64;
     let mut roots = Vec::new();
     let mut inputs = input.iter();
     let mut empty_process = input.is_empty();
+    let mut streaming = false;
     while !scopes.is_empty() {
-        if frame.live_objects() >= threshold {
+        if cancelled() {
+            return Ok(ControlFlow::Break(()));
+        }
+        if let Some(left) = &mut remaining {
+            *left = left.checked_sub(1).ok_or_else(|| Error::ResourceLimit {
+                resource: Resource::Steps,
+                limit: frame.execution_limits().steps.unwrap(),
+                span: ast.span(ast.root()),
+            })?;
+        }
+        // With a heap budget, collect before charging the next statement.
+        // Otherwise short-lived garbage could trip the budget before the
+        // normal object-count threshold is reached.
+        let continuing = std::mem::take(&mut streaming);
+        // Once a variable has a reference cell, that cell owns its value.
+        // Keep the name for lookup but release any superseded Rc payload.
+        if metered && !continuing {
+            for scope in &mut scopes {
+                for key in scope.references.get_mut().keys() {
+                    if let Some(old) = scope.variables.get_mut(key) {
+                        *old = Value::Null;
+                    }
+                }
+            }
+        }
+        if !continuing
+            && ((metered && frame.live_objects() != 0) || frame.live_objects() >= threshold)
+        {
             for scope in &scopes {
                 scope.trace(&mut roots);
             }
@@ -974,6 +1290,11 @@ fn execute_scoped(
             threshold = frame.live_objects().saturating_mul(2).max(64);
         }
         let top = scopes.len() - 1;
+        if metered && !continuing {
+            frame.output_field_separator = None;
+            let source = scopes[top].remaining.first().copied().unwrap_or(ast.root());
+            limits::scopes(&mut frame, &scopes, ast.span(source))?;
+        }
         let scope = &mut scopes[top];
         if let Some(event) = scope.deferred_event.take().transpose()?
             && emit(&frame, event).is_break()
@@ -988,10 +1309,7 @@ fn execute_scoped(
                     continue;
                 }
                 Err(e) => {
-                    scope.pending = None;
-                    // A failed RHS must never commit a prefix of its output.
-                    // Assignments in callers collecting this scope survive.
-                    scope.assignment = None;
+                    scope.fail_pipeline();
                     if let Some(event) = commands::runtime_error(&scopes, &frame, e)?
                         && emit(&frame, event).is_break()
                     {
@@ -1003,15 +1321,37 @@ fn execute_scoped(
             if value == Value::AutomationNull {
                 continue;
             }
+            // Ranges yield inline scalars. An array yields existing values
+            // already included in the live arena. Draining either cannot
+            // increase the heap unless a consumer stores a record.
+            let stable = metered && matches!(pending.stream, Stream::Array(..) | Stream::Range(..));
+            if stable {
+                limits::per_value(&frame, &value, ast.span(ast.root()))?;
+            } else {
+                limits::value(&frame, &value, ast.span(ast.root()))?;
+            }
             match pending.stages.split_first() {
-                Some((Stage::Assign { owner }, _)) => {
-                    let sink = scopes[owner]
-                        .assignment
-                        .as_mut()
-                        .expect("active assignment");
-                    if sink.outputs.len() >= data::MAX_ARRAY_ITEMS {
-                        return Err(Error::Unsupported(ast.span(ast.root())));
+                Some((Stage::Assign { owner, branch }, _)) => {
+                    let sink = match branch {
+                        None => scopes[owner].assignment.as_mut(),
+                        Some(depth) => scopes[owner].branches[depth]
+                            .capture
+                            .as_mut()
+                            .map(|(_, a)| a),
                     }
+                    .expect("active assignment");
+                    limits::collection(&frame, sink.outputs.len() + 1, ast.span(sink.rhs))?;
+                    if metered && sink.outputs.len() == sink.outputs.capacity() {
+                        let growth = pwsh_runtime::HeapUsage::vec_growth::<Value>(
+                            sink.outputs.capacity(),
+                            sink.outputs.len() + 1,
+                        );
+                        let mut usage = frame.heap_usage();
+                        usage.value(&value);
+                        usage.add_bytes(growth);
+                        limits::heap_total(&frame, usage.bytes(), ast.span(sink.rhs))?;
+                    }
+                    streaming = stable && sink.outputs.len() < sink.outputs.capacity();
                     sink.outputs.push(value);
                 }
                 Some((Stage::ForEach { script, owner }, tail)) => {
@@ -1031,8 +1371,7 @@ fn execute_scoped(
                         // The producer can be a function or an earlier stage.
                         // Stop the whole offending pipeline, then resume its caller.
                         scopes.truncate(owner + 1);
-                        scopes[owner].pending = None;
-                        scopes[owner].assignment = None;
+                        scopes[owner].fail_pipeline();
                         let error = Error::Invocation {
                             span: ast.span(script),
                             id: "InvalidOperation,Microsoft.PowerShell.Commands.ForEachObjectCommand",
@@ -1052,6 +1391,7 @@ fn execute_scoped(
                     scopes.push(consumer);
                 }
                 None => {
+                    streaming = stable;
                     let record = frame.retain(value).expect("frame output");
                     if emit(&frame, Event::Success(record)).is_break() {
                         return Ok(ControlFlow::Break(()));
@@ -1060,15 +1400,34 @@ fn execute_scoped(
             }
             continue;
         }
+        if let Some(code) = scope.exit {
+            if let Some(pending) = release_collectors(&mut scopes, true) {
+                scopes[top].pending = Some(pending);
+                continue;
+            }
+            return Err(Error::Exit(code));
+        }
         if let Some(Assignment {
-            targets,
+            completion: Completion::Return,
+            ..
+        }) = &scope.assignment
+        {
+            finish_return(&mut scopes);
+            continue;
+        }
+        if let Some(Assignment {
+            completion: Completion::Store(targets),
             mut outputs,
+            ..
         }) = scope.assignment.take()
         {
             let value = match outputs.len() {
                 0 => Value::AutomationNull,
                 1 => outputs.pop().unwrap(),
-                _ => Value::Object(frame.array(outputs).expect("pipeline values")),
+                _ => {
+                    limits::heap_slot(&frame, ast.span(ast.root()))?;
+                    Value::Object(frame.array(outputs).expect("pipeline values"))
+                }
             };
             if let Err(e) = store(ast, &mut scopes, &mut frame, targets, value)
                 && let Some(event) = commands::runtime_error(&scopes, &frame, e)?
@@ -1083,13 +1442,33 @@ fn execute_scoped(
             let value = if begin.is_some() {
                 None
             } else if top == 0 {
-                inputs.next().map(|s| Value::String(s.as_str().into()))
+                inputs
+                    .next()
+                    .map(|s| {
+                        limits::text(&frame, s, ast.span(process))?;
+                        if metered {
+                            limits::heap(
+                                &frame,
+                                limits::text_bytes(s.encode_utf16().count())
+                                    .max(s.len().saturating_add(2 * size_of::<usize>())),
+                                ast.span(process),
+                            )?;
+                        }
+                        Ok(Value::String(s.as_str().into()))
+                    })
+                    .transpose()?
             } else if scope.function.is_some() {
                 // A direct call enters process once without a pipeline item.
                 // Writes in begin cannot supply the process input.
                 None
             } else {
-                scope.variables.get("_").cloned()
+                scope
+                    .references
+                    .borrow()
+                    .get("_")
+                    .and_then(|h| frame.reference_value(*h).ok())
+                    .or_else(|| scope.variables.get("_"))
+                    .cloned()
             };
             if begin.is_some()
                 || value.is_some()
@@ -1106,11 +1485,13 @@ fn execute_scoped(
                 };
                 let value = value.unwrap_or(Value::Null);
                 let consumer = Scope {
+                    branches: Vec::new(),
                     remaining: statements,
                     begin: None,
                     function: None,
                     assignment: None,
                     deferred_event: None,
+                    exit: None,
                     variables: HashMap::new(),
                     references: Default::default(),
                     functions: HashMap::new(),
@@ -1133,10 +1514,18 @@ fn execute_scoped(
             scope.process = None;
         }
         let Some((&id, rest)) = scope.remaining.split_first() else {
+            if let Some(resume) = scope.branches.pop() {
+                scope.remaining = resume.rest;
+                if let Some((stages, assignment)) = resume.capture {
+                    scope.stages = stages;
+                    scope.assignment = Some(assignment);
+                }
+                continue;
+            }
             scopes.pop();
             continue;
         };
-        scope.remaining = rest;
+        scopes[top].remaining = rest;
         let event = match step(ast, &mut scopes, &mut frame, id) {
             Ok(None) => continue,
             Ok(Some(e)) => e,
@@ -1184,7 +1573,21 @@ fn invoke_scoped(
                 .map_err(|_| Error::InvalidArgumentHandle)?;
         }
     }
+    // A caller may have released retained values or changed the limit.
+    // Object arguments can be raw handles, so protect those during collection.
     let mut frame = session.frame();
+    if frame.execution_limits().heap_bytes.is_some() {
+        frame
+            .collect(arguments)
+            .map_err(|_| Error::InvalidArgumentHandle)?;
+        let mut usage = pwsh_runtime::HeapUsage::default();
+        usage.values(arguments);
+        frame.replace_execution_heap(usage);
+        limits::heap(&frame, 0, span)?;
+    }
+    for arg in arguments {
+        limits::per_value(&frame, arg, span)?;
+    }
     let value = members::invoke(
         &mut frame,
         member.value().clone(),
@@ -1192,6 +1595,11 @@ fn invoke_scoped(
         arguments,
         span,
     )?;
+    if let Some(v) = &value {
+        limits::value(&frame, v, span)?;
+    } else {
+        limits::heap(&frame, 0, span)?;
+    }
     Ok(value.map(|value| {
         frame
             .retain(value)

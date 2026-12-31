@@ -8,6 +8,8 @@ use crate::data::Argument as _;
 use pwsh_runtime::EnumValue;
 use pwsh_runtime::Order;
 use pwsh_runtime::StringComparer;
+use pwsh_runtime::TypeModifiers;
+use pwsh_runtime::TypeRef;
 use pwsh_runtime::enums::EnumKind;
 use pwsh_runtime::enums::NativeEnum;
 use pwsh_runtime::enums::StreamingContextStates;
@@ -28,6 +30,7 @@ pub(crate) fn type_text(name: &str) -> String {
     let alias = match base {
         "System.Boolean" => "bool",
         "System.Byte" => "byte",
+        "System.Numerics.BigInteger" => "bigint",
         "System.SByte" => "sbyte",
         "System.Int16" => "short",
         "System.UInt16" => "ushort",
@@ -40,6 +43,8 @@ pub(crate) fn type_text(name: &str) -> String {
         "System.Decimal" => "decimal",
         "System.Char" => "char",
         "System.String" => "string",
+        "System.Uri" => "uri",
+        "System.Type" => "type",
         "System.DateTime" => "datetime",
         "System.Array" => "array",
         "System.Collections.Hashtable" => "hashtable",
@@ -107,7 +112,7 @@ fn enum_kind(name: &str) -> Option<EnumKind> {
 /// through their text, while enum values follow IConvertible.ToType.
 pub(crate) fn convert_type(frame: &Frame<'_>, value: Value, span: Span) -> Result<Value, Error> {
     match &value {
-        Value::Type(_) | Value::Null => return Ok(value),
+        Value::Type(_) | Value::TypeSignature(_) | Value::Null => return Ok(value),
         Value::AutomationNull => return Ok(Value::Null),
         Value::String(s) => {
             if let Ok(ty) = literal(s, span) {
@@ -156,17 +161,44 @@ pub(crate) fn literal(name: &str, span: Span) -> Result<Value, Error> {
             .chain(suffix.chars())
             .filter(|c| !c.is_whitespace())
             .collect();
-        let mut rest = suffix.as_str();
-        while let Some((inner, _)) = pwsh_runtime::split_array_type(rest) {
-            rest = inner;
-        }
-        if rest.is_empty()
-            && let Value::Type(element) = simple_literal(base.trim_end(), span)?
-        {
-            return Ok(Value::Type(format!("{element}{suffix}").into()));
+        if let Some(modifiers) = data::array_suffix(&suffix) {
+            let element = TypeRef::try_from(simple_literal(base.trim_end(), span)?)
+                .map_err(|_| Error::Unsupported(span))?;
+            return array_literal(element, modifiers, span).map(Value::from);
         }
     }
     simple_literal(name, span)
+}
+
+// Both simple and generic type literals pass through the same CLR
+// modifier checks, including invalid elements nested in a jagged array.
+pub(super) fn array_literal(
+    element: TypeRef,
+    modifiers: TypeModifiers,
+    span: Span,
+) -> Result<TypeRef, Error> {
+    let Some(&first) = modifiers.as_slice().first() else {
+        return Ok(element);
+    };
+    element.with_modifiers(modifiers).map_err(|error| {
+        if error != pwsh_runtime::SignatureError::InvalidModifier {
+            return Error::Unsupported(span);
+        }
+        let name = match &element {
+            TypeRef::Named(n) => display_type(n),
+            TypeRef::Signature(s) => s.to_string(),
+        };
+        let reason = if name == "System.Void" { "System.Void" } else { "ByRef-like" };
+        let Ok(owner)=element.assembly() else {return Error::Unsupported(span)};
+        let assembly=owner.name();
+        Error::Invocation {
+            span,
+            id: "System.TypeLoadException",
+            message: format!(
+                "Could not create array type '{name}{first}' from assembly '{assembly}' because the element type is {reason}."
+            ),
+        }
+    })
 }
 
 fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
@@ -197,7 +229,7 @@ fn simple_literal(name: &str, span: Span) -> Result<Value, Error> {
         "text.rune" => "Text.Rune".into(),
         _ => match data::type_name(name) {
             Some(ty) => ty,
-            None => return reflection::literal(name).ok_or(Error::Unsupported(span)),
+            None => return reflection::literal(name, span),
         },
     };
     Ok(Value::Type(format!("System.{ty}").into()))
@@ -411,6 +443,7 @@ fn dictionary(
             else {
                 return Err(missing());
             };
+            crate::limits::array::<(Value, Value)>(frame, d.entries().len(), span)?;
             pairs.extend(d.entries().map(|(k, v)| (k.clone(), v.clone())));
             (
                 i32::try_from(pairs.len()).map_err(|_| missing())?,
@@ -455,6 +488,11 @@ fn dictionary(
                     diagnostic_text(frame, &key, span)
                 ),
             ));
+        }
+        if frame.execution_limits().heap_bytes.is_some()
+            && let Ok(Object::Dictionary(d)) = frame.inspect(h)
+        {
+            crate::limits::dictionary_key_insert(frame, d, &key, span)?;
         }
         frame
             .insert_key(h, i, key, value)
@@ -531,6 +569,9 @@ pub(crate) fn construct_with_capture(
             Ok(Value::Culture(if new {
                 c
             } else {
+                if frame.execution_limits().heap_bytes.is_some() {
+                    crate::limits::heap(frame, frame.cached_culture_growth(&c), span)?;
+                }
                 frame.cached_culture(&c)
             }))
         }
@@ -591,10 +632,12 @@ pub(crate) fn construct_with_capture(
         ("runtime.serialization.formatterconverter", []) if new => {
             Ok(Value::Object(frame.formatter_converter()))
         }
-        ("runtime.serialization.serializationinfo", [Value::Type(t), Value::Object(h)])
-            if new && matches!(frame.inspect(*h), Ok(Object::FormatterConverter)) =>
+        ("runtime.serialization.serializationinfo", [ty, Value::Object(h)])
+            if new
+                && matches!(frame.inspect(*h), Ok(Object::FormatterConverter))
+                && let Ok(ty) = pwsh_runtime::TypeRef::try_from(ty) =>
         {
-            Ok(Value::Object(frame.serialization_info(t.clone())))
+            Ok(Value::Object(frame.serialization_info(ty)))
         }
         ("ref", [v]) if new => frame
             .reference(v.clone())
@@ -602,4 +645,111 @@ pub(crate) fn construct_with_capture(
             .map_err(|_| missing()),
         _ => Err(missing()),
     }
+}
+
+fn generic_base(name: &str) -> &str {
+    // List`1+Enumerator retains its declaring type's arity. Only an
+    // arity suffix on the final component is replaced by [arguments].
+    name.rsplit_once('`')
+        .filter(|(_, arity)| !arity.is_empty() && arity.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
+}
+// Interned constructed arguments use the same accelerators as their
+// graph equivalents. Only the finite catalogue is traversed here.
+pub(super) fn argument_text(name: &str) -> String {
+    let mut inner = name;
+    while let Some((base, _)) = pwsh_runtime::TypeModifier::split_last(inner) {
+        inner = base;
+    }
+    if let Some(id) = pwsh_runtime::TypeId::lookup(inner)
+        && !id.is_generic_definition()
+        && let Some(definition) = id.definition()
+    {
+        let args = id
+            .arguments()
+            .iter()
+            .map(|arg| argument_text(arg))
+            .collect::<Vec<_>>();
+        return format!(
+            "{}[{}]{}",
+            generic_base(definition.name()),
+            args.join(","),
+            &name[inner.len()..]
+        );
+    }
+    type_text(name)
+}
+
+// PowerShell spells generic type arguments using accelerators. Count each
+// shared signature once, then emit the requested text in one traversal.
+pub(crate) fn signature_text(
+    frame: &Frame<'_>,
+    root: &pwsh_runtime::TypeSignature,
+    span: Span,
+) -> Result<Option<String>, Error> {
+    if root.definition().is_none() {
+        return if root.modifiers().array_rank().is_some() {
+            Ok(None)
+        } else {
+            Ok(Some(String::new()))
+        };
+    }
+    // Cached structural hashes make lookup independent of expanded size.
+    let mut sizes = std::collections::HashMap::new();
+    let mut stack = vec![(root, false)];
+    while let Some((sig, visited)) = stack.pop() {
+        if sizes.contains_key(sig) {
+            continue;
+        }
+        if !visited {
+            stack.push((sig, true));
+            for value in sig.parameters() {
+                if let TypeRef::Signature(child) = value {
+                    if child.definition().is_none() {
+                        return Ok(None);
+                    }
+                    stack.push((child, false));
+                }
+            }
+            continue;
+        }
+        let mut units = generic_base(sig.definition().unwrap())
+            .encode_utf16()
+            .count()
+            + sig.suffix().len()
+            + sig.parameters().len().max(1)
+            + 1;
+        for value in sig.parameters() {
+            let count = match value {
+                TypeRef::Signature(child) => sizes[child],
+                TypeRef::Named(name) => argument_text(name).encode_utf16().count(),
+            };
+            units = units.saturating_add(count);
+        }
+        crate::limits::string(frame, units, span)?;
+        sizes.insert(sig, units);
+    }
+    crate::limits::heap_text(frame, sizes[root], span)?;
+    let mut out = String::with_capacity(sizes[root]);
+    let mut stack = vec![(root, 0)];
+    while let Some((sig, i)) = stack.pop() {
+        if i == 0 {
+            out.push_str(generic_base(sig.definition().unwrap()));
+            out.push('[');
+        }
+        let Some(arg) = sig.parameter(i) else {
+            out.push(']');
+            out.push_str(sig.suffix());
+            continue;
+        };
+        if i > 0 {
+            out.push(',');
+        }
+        stack.push((sig, i + 1));
+        match arg {
+            TypeRef::Signature(child) => stack.push((child, 0)),
+            TypeRef::Named(name) => out.push_str(&argument_text(name)),
+        }
+    }
+    Ok(Some(out))
 }

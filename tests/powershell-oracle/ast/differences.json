@@ -70,5 +70,260 @@
 				"endColumn": 31
 			}
 		}
+	],
+	"recovery-escaped-offset": [
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/extent",
+			"upstream": {
+				"start": 5,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 6,
+				"endLine": 1,
+				"endColumn": 21
+			},
+			"native": {
+				"start": 5,
+				"end": 22,
+				"startLine": 1,
+				"startColumn": 6,
+				"endLine": 1,
+				"endColumn": 23
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/extent",
+			"upstream": {
+				"start": 8,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 8,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/extent",
+			"upstream": {
+				"start": 8,
+				"end": 13,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 14
+			},
+			"native": {
+				"start": 8,
+				"end": 15,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 16
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/extent",
+			"upstream": {
+				"start": 8,
+				"end": 13,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 14
+			},
+			"native": {
+				"start": 8,
+				"end": 15,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 16
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/extent",
+			"upstream": {
+				"start": 8,
+				"end": 13,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 14
+			},
+			"native": {
+				"start": 8,
+				"end": 15,
+				"startLine": 1,
+				"startColumn": 9,
+				"endLine": 1,
+				"endColumn": 16
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/extent",
+			"upstream": {
+				"start": 15,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 16,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 17,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 18,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/fields/PipelineElements/0/extent",
+			"upstream": {
+				"start": 15,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 16,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 17,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 18,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/fields/PipelineElements/0/fields/Expression/extent",
+			"upstream": {
+				"start": 15,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 16,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 17,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 18,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/fields/PipelineElements/0/fields/Expression/fields/ErrorPosition",
+			"upstream": {
+				"start": 17,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 18,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 19,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 20,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/fields/PipelineElements/0/fields/Expression/fields/Left/extent",
+			"upstream": {
+				"start": 15,
+				"end": 16,
+				"startLine": 1,
+				"startColumn": 16,
+				"endLine": 1,
+				"endColumn": 17
+			},
+			"native": {
+				"start": 17,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 18,
+				"endLine": 1,
+				"endColumn": 19
+			}
+		},
+		{
+			"path": "/ast/fields/EndBlock/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/0/fields/PipelineElements/0/fields/Expression/fields/NestedExpressions/0/fields/SubExpression/fields/Statements/1/fields/PipelineElements/0/fields/Expression/fields/Right/extent",
+			"upstream": {
+				"start": 18,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 19,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 20,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 21,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/errors/0/extent",
+			"upstream": {
+				"start": 18,
+				"end": 18,
+				"startLine": 1,
+				"startColumn": 19,
+				"endLine": 1,
+				"endColumn": 19
+			},
+			"native": {
+				"start": 20,
+				"end": 20,
+				"startLine": 1,
+				"startColumn": 21,
+				"endLine": 1,
+				"endColumn": 21
+			}
+		},
+		{
+			"path": "/errors/0/incompleteInput",
+			"upstream": true,
+			"native": false
+		}
+	],
+	"jagged-depth": [
+		{
+			"path": "/errors",
+			"upstream": [
+				{
+					"id": "ScriptTooComplicated",
+					"extent": {
+						"start": 0,
+						"end": 407,
+						"startLine": 1,
+						"startColumn": 1,
+						"endLine": 1,
+						"endColumn": 408
+					},
+					"incompleteInput": false
+				}
+			],
+			"native": []
+		}
 	]
 }

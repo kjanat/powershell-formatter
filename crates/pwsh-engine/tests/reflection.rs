@@ -706,3 +706,627 @@ fn method_parameters_stay_open_after_substituting_the_receiver() {
         );
     }
 }
+
+#[test]
+fn function_pointer_components_keep_their_types_and_calling_conventions() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[int].MakeFunctionPointerType([type[]]@([string]),$true)
+        $b=[int].MakeFunctionPointerType([type[]]@([string]),$false)
+        $c=$a.MakeFunctionPointerType([type[]]@($a,$b))
+        $c.GetFunctionPointerReturnType().IsUnmanagedFunctionPointer
+        $c.GetFunctionPointerParameterTypes()[1].IsUnmanagedFunctionPointer
+        $c.GetFunctionPointerParameterTypes().Length
+        $c.ToString()
+        $c.MakeArrayType().Name
+        $c.MakePointerType().GetElementType().Equals($c)
+        $a.Equals($b)
+        $a.IsAssignableFrom($a)
+        $c.IsFunctionPointer
+        $c.IsUnmanagedFunctionPointer
+        $h=@{}; $h[$a]=41; $h[$b]=42; $h.Count
+        $h[[int].MakeFunctionPointerType([type[]]@([string]),$true)]
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(false),
+            number(2),
+            text(
+                "System.Int32(System.String)(System.Int32(System.String), System.Int32(System.String))"
+            ),
+            text("[]"),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            number(2),
+            number(41)
+        ]
+    );
+}
+
+#[test]
+fn signatures_keep_array_assignability_and_generic_identity() {
+    assert_eq!(
+        events(
+            r#"
+        $r=[int].MakeFunctionPointerType([type[]]@([int])).MakeArrayType()
+        [object].IsAssignableFrom($r)
+        $r.IsAssignableTo([object])
+        [array].IsAssignableFrom($r)
+        $r.IsAssignableTo([array])
+        $r.GetInterfaces()
+        $t=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $d=$t.GetGenericTypeDefinition()
+        $a=$d.MakeGenericType([string],[string])
+        $a.Equals($t)
+        $a.Name
+        $a.ToString()
+        $a.FullName.Length
+        [string]$a
+        $d.MakeGenericType($a,$a).GetGenericArguments()[1].Equals($t)
+    "#
+        ),
+        [
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            Err("ArgumentException"),
+            boolean(true),
+            text("IAlternateEqualityComparer`2"),
+            text(
+                "System.Collections.Generic.IAlternateEqualityComparer`2[System.String,System.String]"
+            ),
+            number(272),
+            text("System.Collections.Generic.IAlternateEqualityComparer[string,string]"),
+            boolean(true)
+        ]
+    );
+}
+
+#[test]
+fn shared_type_array_covariance_checks_rank_and_element_kind() {
+    let cases = [
+        (
+            "$t.MakeArrayType()",
+            [true, true, false, false, false, false, true],
+        ),
+        (
+            "$t.MakeArrayType(1)",
+            [false, true, false, false, false, false, false],
+        ),
+        (
+            "$t.MakeArrayType(2)",
+            [false, false, true, false, false, false, false],
+        ),
+        (
+            "$t.MakeArrayType().MakeArrayType()",
+            [true, true, false, true, true, false, true],
+        ),
+        ("$p.MakeArrayType()", [false; 7]),
+        (
+            "$p.MakeArrayType().MakeArrayType()",
+            [true, true, false, false, true, false, true],
+        ),
+    ];
+    let targets = [
+        "[object[]]",
+        "[object].MakeArrayType(1)",
+        "[object[,]]",
+        "[object[][]]",
+        "[array[]]",
+        "[string[]]",
+        "[Collections.Generic.IEnumerable[object]]",
+    ];
+    for (source, expected) in cases {
+        let mut script = format!(
+            "$t=[Collections.Generic.IAlternateEqualityComparer[string,string]]; $p=[int].MakeFunctionPointerType([type[]]@()); $a={source};"
+        );
+        for t in targets {
+            script.push_str(&format!(
+                "$b={t}; $b.IsAssignableFrom($a); $a.IsAssignableTo($b);"
+            ));
+        }
+        let outputs = expected
+            .into_iter()
+            .flat_map(|b| [boolean(b), boolean(b)])
+            .collect::<Vec<_>>();
+        assert_eq!(events(&script), outputs, "{source}");
+    }
+}
+
+#[test]
+fn vectors_implement_interfaces_closed_over_shared_elements() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $d=[Collections.Generic.IEnumerable[string]].GetGenericTypeDefinition()
+        $a=$t.MakeArrayType()
+        $b=$d.MakeGenericType($t)
+        $a.IsAssignableTo($b)
+        $b.IsAssignableFrom($a)
+        $t.MakeArrayType(1).IsAssignableTo($b)
+        $t.MakeArrayType(2).IsAssignableTo($b)
+        $a.IsAssignableTo($t.MakeArrayType(1))
+        $t.MakeArrayType(1).IsAssignableTo($a)
+    "#
+        ),
+        [true, true, false, false, true, false].map(boolean)
+    );
+}
+
+#[test]
+fn shared_generic_interfaces_preserve_closed_arguments() {
+    assert_eq!(
+        events(
+            r#"
+        $arg=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $interfaces=$t.GetInterfaces()
+        $interfaces.Length
+        $interfaces[0].GetGenericArguments()[0].Equals($arg)
+        $interfaces[2].ContainsGenericParameters
+        $t.GetInterface('IEnumerable`1').Equals($interfaces[2])
+        $t.GetInterface('System.Collections.Generic.IList`1').Equals($interfaces[0])
+        $t.GetInterface('ienumerable`1',$true).GetGenericArguments()[0].Equals($arg)
+        $t.MakeArrayType().GetInterface('IList`1').GetGenericArguments()[0].Equals($t)
+        "#
+        ),
+        [
+            number(8),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+        ]
+    );
+}
+
+#[test]
+fn shared_generic_assignability_includes_implemented_interfaces() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $i=[Collections.Generic.IEnumerable[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        [Collections.IEnumerable].IsAssignableFrom($t)
+        $t.IsAssignableTo([Collections.IEnumerable])
+        $i.IsAssignableFrom($t)
+        $t.IsAssignableTo($i)
+        [Collections.Generic.IEnumerable[object]].IsAssignableFrom($t)
+        [Collections.Generic.IList[object]].IsAssignableFrom($t)
+        $i.GetGenericTypeDefinition().IsAssignableFrom($t)
+        $t.IsSubclassOf([Collections.IEnumerable])
+        $t.IsAssignableFrom($i)
+        $i.MakePointerType().IsAssignableFrom($t.MakePointerType())
+        $i.MakeArrayType().IsAssignableFrom($t.MakeArrayType())
+        "#
+        ),
+        [
+            true, true, true, true, true, false, false, false, false, true, true
+        ]
+        .map(boolean)
+    );
+}
+
+#[test]
+fn reflecting_interfaces_keeps_deep_argument_graphs_shared() {
+    let source = format!(
+        "$d=[Collections.Generic.IAlternateEqualityComparer[string,string]].GetGenericTypeDefinition(); $arg=[string]; {}
+         $t=[Collections.Generic.List[string]].GetGenericTypeDefinition().MakeGenericType($arg);
+         $i=$t.GetInterface('IEnumerable`1');
+         $i.GetGenericArguments()[0].Equals($arg); $i.IsAssignableFrom($t); $t.GetInterfaces()[2].Equals($i);
+         $map=$t.GetInterfaceMap($i); $map.TargetType.Equals($t); $map.InterfaceType.Equals($i);
+         $map.TargetMethods[0].DeclaringType.Equals($t);
+         $map.InterfaceMethods[0].ReturnType.GetGenericArguments()[0].Equals($arg);
+         $map.InterfaceMethods[0].Name.Equals('GetEnumerator')",
+        "$arg=$d.MakeGenericType($arg,$arg);".repeat(14)
+    );
+    let mut session = Session::default();
+    session.set_execution_limits(pwsh_engine::ExecutionLimits {
+        heap_bytes: Some(32_768),
+        string_units: Some(1024),
+        ..Default::default()
+    });
+    let mut results = Vec::new();
+    let flow = pwsh_engine::run(&mut session, &source, |record| {
+        results.push(record.value().clone());
+        Continue(())
+    })
+    .unwrap();
+    assert_eq!(flow, Continue(()));
+    assert_eq!(results, [true; 8].map(Value::Boolean));
+}
+
+#[test]
+fn shared_interface_maps_keep_the_closed_owner_and_method_tokens() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[Collections.Generic.List[Collections.Generic.IAlternateEqualityComparer[string,string]]]
+        $i=$t.GetInterface('IEnumerable`1')
+        $m=$t.GetInterfaceMap($i)
+        $m.GetType().Name
+        $m.TargetType.Equals($t)
+        $m.InterfaceType.Equals($i)
+        $m.TargetMethods[0].Name
+        $m.InterfaceMethods[0].Name
+        $m.TargetMethods[0].DeclaringType.Equals($t)
+        $m.InterfaceMethods[0].ToString()
+        $t.IsSubclassOf($i)
+        $t.IsSubclassOf($t)
+        "#
+        ),
+        [
+            text("InterfaceMapping"),
+            boolean(true),
+            boolean(true),
+            text("System.Collections.Generic.IEnumerable<T>.GetEnumerator"),
+            text("GetEnumerator"),
+            boolean(true),
+            text(
+                "System.Collections.Generic.IEnumerator`1[System.Collections.Generic.IAlternateEqualityComparer`2[System.String,System.String]] GetEnumerator()"
+            ),
+            boolean(false),
+            boolean(false),
+        ]
+    );
+}
+
+#[test]
+fn shared_modifiers_distinguish_vector_rank_one_and_terminal_by_ref() {
+    assert_eq!(
+        events(
+            r#"
+        $t = [Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $v = $t.MakeArrayType()
+        $a = $t.MakeArrayType(1)
+        $v.IsSZArray
+        $a.IsVariableBoundArray
+        $a.GetArrayRank()
+        $a.Equals($v)
+        $a.IsAssignableFrom($v)
+        $v.IsAssignableFrom($a)
+        $t.MakeArrayType(2).GetMethod('Address').ReturnType.Equals($t.MakeByRefType())
+        $p = [int].MakeFunctionPointerType([type[]]@([string]), $true)
+        $r = $p.MakePointerType().MakeArrayType(32).MakeByRefType()
+        $r.IsByRef
+        $r.GetElementType().GetArrayRank()
+        $r.GetElementType().GetElementType().IsPointer
+        $r.GetElementType().GetElementType().GetElementType().IsUnmanagedFunctionPointer
+        $t.MakeArrayType(0)
+        $p.MakeArrayType(33)
+        $r.MakeArrayType()
+        $r.MakePointerType()
+        $r.MakeByRefType()
+        "#
+        ),
+        [
+            boolean(true),
+            boolean(true),
+            number(1),
+            boolean(false),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            number(32),
+            boolean(true),
+            boolean(true),
+            Err("IndexOutOfRangeException"),
+            Err("TypeLoadException"),
+            Err("TypeLoadException"),
+            Err("TypeLoadException"),
+            Err("TypeLoadException"),
+        ]
+    );
+}
+
+#[test]
+fn function_pointer_arrays_retain_the_return_module_for_synthetic_members() {
+    assert_eq!(
+        events(
+            r#"
+        $p = [System.Uri].MakeFunctionPointerType(@())
+        $w = $p.MakeArrayType(2)
+        $w.Assembly.FullName.Equals([System.Uri].Assembly.FullName)
+        $w.Module.Name
+        $w.HasSameMetadataDefinitionAs([System.Uri[]])
+        $w.HasSameMetadataDefinitionAs([int[]])
+        $get = $w.GetMethod('Get')
+        [int].MakeArrayType(2).GetMemberWithSameMetadataDefinitionAs($get)
+        [System.Uri].MakeArrayType(2).GetMemberWithSameMetadataDefinitionAs($get).Name
+        "#
+        ),
+        [
+            boolean(true),
+            text("System.Private.Uri.dll"),
+            boolean(true),
+            boolean(false),
+            Err("ArgumentException"),
+            text("Get"),
+        ]
+    );
+}
+
+#[test]
+fn nested_type_arguments_keep_their_identity_across_reflection_boundaries() {
+    assert_eq!(
+        events(
+            r#"
+        $x = [Collections.Generic.List[uri]]
+        $callback = $x.MakeFunctionPointerType(@($x))
+        $callback.GetFunctionPointerReturnType().Equals($x)
+        $callback.GetFunctionPointerParameterTypes()[0].Equals($x)
+        $pair = [Collections.Generic.IAlternateEqualityComparer[string,string]].GetGenericTypeDefinition().MakeGenericType($x,$x)
+        $pair.GetGenericArguments()[0].Equals($x)
+        $pair.GetGenericArguments()[1].GetGenericArguments()[0].Equals([uri])
+        $x.MakeArrayType().GetElementType().Equals($x)
+        "#
+        ),
+        vec![boolean(true); 5]
+    );
+}
+
+#[test]
+fn literal_array_shapes_check_the_innermost_element() {
+    assert_eq!(
+        events(
+            r#"
+        [void[]]
+        [System.Void[,][]]
+        [Collections.Generic.List[void[]]]
+        [int].MakeFunctionPointerType(@([void[]]))
+        [void].MakePointerType().MakeArrayType().ToString()
+        [int[,][]].GetElementType().GetArrayRank()
+        [Collections.Generic.List[uri][,][]].GetElementType().GetArrayRank()
+        "#
+        ),
+        [
+            Err("System.TypeLoadException"),
+            Err("System.TypeLoadException"),
+            Err("System.TypeLoadException"),
+            Err("System.TypeLoadException"),
+            text("System.Void*[]"),
+            number(2),
+            number(2)
+        ]
+    );
+}
+
+#[test]
+fn bigint_modifiers_keep_the_numerics_assembly() {
+    assert_eq!(
+        events(
+            r#"
+        [bigint[]].Equals([bigint].MakeArrayType())
+        [bigint].MakePointerType().ToString()
+        [bigint].MakeFunctionPointerType(@([bigint[]])).Module.Name
+        [bigint[]].Module.Name
+        "#
+        ),
+        [
+            boolean(true),
+            text("System.Numerics.BigInteger*"),
+            text("System.Runtime.Numerics.dll"),
+            text("System.Runtime.Numerics.dll")
+        ]
+    );
+}
+
+#[test]
+fn string_type_conversion_rejects_malformed_array_suffixes() {
+    assert_eq!(
+        events(
+            r#"
+        [type]'int[*]'
+        [type]'int[bogus]'
+        [type]'int[,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,]'
+        [type]'int[&]'
+        [type]'int[[]]'
+        [type]'void[]'
+        ([type]'int [ , ]').GetArrayRank()
+        "#
+        ),
+        [
+            Err("InvalidCastFromStringToType"),
+            Err("InvalidCastFromStringToType"),
+            Err("InvalidCastFromStringToType"),
+            Err("InvalidCastFromStringToType"),
+            Err("InvalidCastFromStringToType"),
+            Err("InvalidCastFromStringToType"),
+            number(2)
+        ]
+    );
+}
+
+#[test]
+fn inherited_generic_interfaces_equal_the_interned_literal() {
+    assert_eq!(
+        events(
+            r#"
+    $i=[Collections.Generic.List[char]].GetInterface('IEnumerable`1')
+    $j=[Collections.Generic.IEnumerable[char]]
+    $i.Equals($j)
+    $j.Equals($i)
+    $i.IsEquivalentTo($j)
+    $i.MakeArrayType().Equals($j.MakeArrayType())
+    [Collections.Generic.List[int]].GetGenericTypeDefinition().MakeGenericType($i).Equals([Collections.Generic.List[Collections.Generic.IEnumerable[char]]])
+    $i.IsAssignableTo($j)
+    "#
+        ),
+        vec![boolean(true); 6]
+    );
+}
+
+#[test]
+fn arrays_expose_generic_interfaces_but_reject_their_interface_maps() {
+    assert_eq!(
+        events(
+            r#"
+    $a=[int[]]
+    $a.GetInterfaceMap($a.GetInterface('IEnumerable`1'))
+    $a.GetInterfaceMap([Collections.IEnumerable]).InterfaceType.Equals([Collections.IEnumerable])
+    $b=[Collections.Generic.IAlternateEqualityComparer[uri,string]].MakeArrayType()
+    $b.GetInterfaceMap($b.GetInterface('IEnumerable`1'))
+    "#
+        ),
+        [
+            Err("ArgumentException"),
+            boolean(true),
+            Err("ArgumentException")
+        ]
+    );
+}
+
+#[test]
+fn shared_contravariant_siblings_are_checked_once_per_ordered_pair() {
+    // All three contravariant slots repeat the same child. Without
+    // memoization the successful direction needs 3^40 comparisons.
+    let source=format!(r#"
+        $d=[Func[string,string,string,object]].GetGenericTypeDefinition()
+        $d.IsGenericTypeDefinition
+        $d.GetGenericArguments().Length -eq 4
+        $a=[string]
+        $b=[object]
+        {}
+        $a.IsAssignableTo($b)
+        $b.IsAssignableTo($a)
+        $b.IsAssignableFrom($a)
+        $a.TypeHandle.Equals($b.TypeHandle)
+        $b.TypeHandle.Equals($b.TypeHandle)
+    "#, "$next=$d.MakeGenericType($b,$b,$b,[object]);$b=$d.MakeGenericType($a,$a,$a,[object]);$a=$next;".repeat(40));
+    assert_eq!(
+        events(&source),
+        [true, true, true, false, true, false, true].map(boolean)
+    );
+}
+
+#[test]
+fn type_handles_retain_arguments_modifiers_and_calling_conventions() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Collections.Generic.IAlternateEqualityComparer[string,string]]
+        $b=[Collections.Generic.IAlternateEqualityComparer[int,int]]
+        $a.TypeHandle.Equals($b.TypeHandle)
+        $a.TypeHandle.Equals($a.get_TypeHandle())
+        $a.MakeArrayType().TypeHandle.Equals($b.MakeArrayType().TypeHandle)
+        $a.TypeHandle.Equals($a.MakeArrayType().TypeHandle)
+        $p=[int].MakeFunctionPointerType(@(),$true)
+        $q=[int].MakeFunctionPointerType(@(),$false)
+        $p.TypeHandle.Equals($q.TypeHandle)
+        $p.TypeHandle.Equals([int].MakeFunctionPointerType(@(),$true).TypeHandle)
+        $p.TypeHandle.ToString()
+    "#
+        ),
+        [
+            boolean(false),
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            text("System.RuntimeTypeHandle")
+        ]
+    );
+}
+
+#[test]
+fn variance_stops_at_a_pointer_used_as_an_element() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Func[string,string,string,uri]]
+        $b=[Func[string,string,string,object]]
+        $x=$a.MakePointerType()
+        $y=$b.MakePointerType()
+        $x.IsAssignableTo($y)
+        $x.MakeArrayType().IsAssignableTo($y.MakeArrayType())
+        $x.MakePointerType().IsAssignableTo($y.MakePointerType())
+        $x.MakeByRefType().IsAssignableTo($y.MakeByRefType())
+        $a.MakeArrayType().MakePointerType().IsAssignableTo($b.MakeArrayType().MakePointerType())
+        $x.MakeArrayType().IsAssignableTo($x.MakeArrayType())
+        $x.MakeArrayType().IsAssignableTo($x.MakeArrayType(1))
+        $v=$a.MakeArrayType().MakePointerType()
+        $r=$a.MakeArrayType(1).MakePointerType()
+        $v.MakeArrayType().IsAssignableTo($r.MakeArrayType())
+        $v.MakeByRefType().IsAssignableTo($r.MakeByRefType())
+    "#
+        ),
+        [true, false, false, false, true, true, true, false, false].map(boolean)
+    )
+}
+
+#[test]
+fn type_handle_owners_are_private_to_the_handle() {
+    assert_eq!(
+        events(
+            r#"
+        $a=[Func[string,string,string,uri]].TypeHandle
+        $b=[int].TypeHandle
+        $null -eq $a.ReflectedType
+        $null -eq $a.TargetType
+        $null -eq $b.ReflectedType
+        $null -eq $b.TargetType
+    "#
+        ),
+        vec![boolean(true); 4]
+    );
+}
+
+#[test]
+fn member_signatures_supply_complete_definition_tables_and_maps() {
+    assert_eq!(
+        events(
+            r#"
+        $t=[System.Action[int]]
+        $t.GetMethods().Length
+        $t.GetMethod('Invoke').ToString()
+        $t.GetMethod('Invoke',[type[]]@([int])).ToString()
+        $t.GetMethod('Invoke',[type[]]@([string])) -eq $null
+        $t.GetMethod('Clone').DeclaringType.FullName
+        $t.GetMethod('Clone').ReflectedType.Equals($t)
+        $t.DeclaredMethods.Count
+        $m=$t.GetInterfaceMap([System.ICloneable])
+        $m.TargetMethods.Count
+        $m.TargetMethods[0].Name
+        $m.TargetMethods[0].ReflectedType.Equals($t)
+        $m.TargetMethods[0].DeclaringType.FullName
+        $m.InterfaceMethods[0].Name
+        $p=[System.Collections.Generic.KeyValuePair[string,int]]
+        $p.GetProperty('Key').ToString()
+        $p.GetProperty('Key').PropertyType.Equals([string])
+        $p.GetProperty('Value').PropertyType.Equals([int])
+        $p.DeclaredProperties.Count
+        $p.GetMethod('get_Value').ReturnType.Equals([int])
+        "#
+        ),
+        [
+            number(14),
+            text("Void Invoke(Int32)"),
+            text("Void Invoke(Int32)"),
+            boolean(true),
+            text("System.Delegate"),
+            boolean(true),
+            number(3),
+            number(1),
+            text("Clone"),
+            boolean(true),
+            text("System.Delegate"),
+            text("Clone"),
+            text("System.String Key"),
+            boolean(true),
+            boolean(true),
+            number(2),
+            boolean(true),
+        ]
+    );
+}

@@ -1,0 +1,9 @@
+{
+	"operator-types": [
+		{
+			"path": "/records/3/value",
+			"upstream": { "type": "Double", "value": "-9007199254740992" },
+			"native": { "type": "Decimal", "value": "-9007199254740993" }
+		}
+	]
+}

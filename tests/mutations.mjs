@@ -8,9 +8,16 @@ const baseline = [
 	// Precedence of .. over a decimal point, and of command mode over arithmetic.
 	"replace != with == in Lexer<'src, REWINDABLE>::try_scan_number",
 	'replace Mode::number_expression_rules -> bool with true',
+	// Both comparisons must be caught. A checkpoint cannot back up before
+	// the line start, and an exact UTF-16 fit must advance past the scalar.
 	'replace > with >= in LineIndex::offset',
-	"replace Builder<'a>::diag with ()",
-	"replace Builder<'a>::attach_unclosed with ()",
+	'replace > with >= in LineIndex::offset',
+	"replace ScanContext<'src>::report with ()",
+	"replace Builder<'_, '_>::attach_unclosed with ()",
+	// Shared spelling and interpolation must preserve decoded values and completeness.
+	'delete field deferred from struct Self expression in AstText::qualified',
+	'delete field deferred from struct Self expression in AstText::interpolated',
+	"delete field complete from struct Subexpression expression in Parser<'_>::scan_substitution",
 	// Omit edges, visit a hidden child first, or return the wrong first match.
 	'replace <impl Children for Clause>::append_to with ()',
 	'replace <impl Children for KeyValue>::append_to with ()',
@@ -20,7 +27,7 @@ const baseline = [
 	'replace && with || in Ast::find',
 ];
 
-const select = new RegExp(`: (${baseline.map(RegExp.escape).join('|')})$`);
+const select = new RegExp(`: (${[...new Set(baseline)].map(RegExp.escape).join('|')})$`);
 execFileSync('cargo', [
 	'mutants',
 	'-p',
@@ -43,5 +50,10 @@ const report = JSON.parse(readFileSync('target/mutants.out/outcomes.json'));
 assert.equal(report.caught, report.total_mutants, 'Uncaught mutations in target/mutants.out/outcomes.json');
 const caught = report.outcomes
 	.filter(result => result.summary === 'CaughtMutant')
-	.map(result => select.exec(result.scenario.Mutant.name)[1]);
-assert.deepEqual(caught.sort(), baseline.sort(), 'Expected every baseline mutation to be caught exactly once');
+	.map(result => {
+		const { name } = result.scenario.Mutant;
+		const match = select.exec(name);
+		assert(match, `Unexpected mutation outside the baseline: ${name}`);
+		return match[1];
+	});
+assert.deepEqual(caught.sort(), baseline.sort(), 'Expected every baseline occurrence to be caught exactly once');

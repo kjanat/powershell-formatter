@@ -8,6 +8,7 @@ newLineKind = "lf"
 excludes    = [
   "target/**",
   "tests/execution/oracle.json",
+  "tests/execution/operands.jsonl",
   "tests/powershell-oracle/icu-*.json",
   "tests/corpus/files/**",
   "tests/powershell-oracle/ast/**",

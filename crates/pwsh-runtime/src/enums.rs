@@ -1,5 +1,5 @@
 //! Value types for the native adapters. Numeric conversions validate each
-//! enum's own domain before the value enters the runtime.
+//! enum's domain. CLR array copies can additionally carry unnamed bits.
 use crate::Value;
 use std::fmt;
 use std::ops::BitOr;
@@ -212,6 +212,14 @@ flags!(GenericParameterAttributes, "System.Reflection.GenericParameterAttributes
     SPECIAL_CONSTRAINT_MASK: SpecialConstraintMask = 28, ALLOW_BY_REF_LIKE: AllowByRefLike = 32,
 });
 
+/// Bits without a named member, possible through CLR array storage.
+/// Cannot be passed to an adapter requiring a validated enum or flag.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct UnnamedEnum {
+    kind: EnumKind,
+    bits: i32,
+}
+
 macro_rules! native_enums {
     ($($ty:ident),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -229,6 +237,13 @@ macro_rules! native_enums {
             pub fn parse(self, key: &str) -> Option<EnumValue> {
                 match self { $(Self::$ty => parse::<$ty>(key).map(Into::into),)+ }
             }
+            /// Read an Int32-backed enum slot after a CLR array copy.
+            pub fn from_storage(self, bits: i32) -> EnumValue {
+                if self == Self::NormalizationForm && bits == 0 {
+                    return EnumValue::UninitializedNormalizationForm;
+                }
+                self.from_bits(bits).unwrap_or(EnumValue::Unnamed(UnnamedEnum { kind: self, bits }))
+            }
             pub fn from_bits(self, bits: i32) -> Result<EnumValue, InvalidEnum> {
                 match self { $(Self::$ty => $ty::try_from(bits).map(Into::into),)+ }
             }
@@ -239,30 +254,35 @@ macro_rules! native_enums {
             /// CLR arrays initialize all slots to zero, even for enums with
             /// no zero member. A method requiring a form must reject this.
             UninitializedNormalizationForm,
+            Unnamed(UnnamedEnum),
         }
         impl EnumValue {
             pub fn kind(self) -> EnumKind {
                 match self {
                     $(Self::$ty(_) => $ty::KIND,)+
                     Self::UninitializedNormalizationForm => NormalizationForm::KIND,
+                    Self::Unnamed(v) => v.kind,
                 }
             }
             pub fn type_name(self) -> &'static str {
                 match self {
                     $(Self::$ty(_) => $ty::NAME,)+
                     Self::UninitializedNormalizationForm => NormalizationForm::NAME,
+                    Self::Unnamed(v) => match v.kind { $(EnumKind::$ty => $ty::NAME,)+ },
                 }
             }
             pub fn bits(self) -> i32 {
                 match self {
                     $(Self::$ty(v) => v.bits(),)+
                     Self::UninitializedNormalizationForm => 0,
+                    Self::Unnamed(v) => v.bits,
                 }
             }
             fn members(self) -> &'static [(&'static str, i32)] {
                 match self {
                     $(Self::$ty(_) => $ty::MEMBERS,)+
                     Self::UninitializedNormalizationForm => NormalizationForm::MEMBERS,
+                    Self::Unnamed(_) => &[],
                 }
             }
         }

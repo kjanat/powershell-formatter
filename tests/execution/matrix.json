@@ -1,5 +1,11 @@
 {
 	"language": {
+		"branches": { "status": "supported", "cases": ["branch", "branch-flow"] },
+		"integer-arithmetic": {
+			"status": "partial",
+			"cases": ["branch", "integer-operations", "operator-types"],
+			"matched": ["branch", "integer-operations"]
+		},
 		"dictionary-members": { "status": "supported", "cases": ["dictionary-members", "dictionary-case"] },
 		"identifier-case": { "status": "supported", "cases": ["unicode-names"] },
 		"assignment-errors": { "status": "supported", "cases": ["assignment-errors"] },

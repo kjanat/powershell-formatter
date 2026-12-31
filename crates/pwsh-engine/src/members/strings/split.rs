@@ -1,6 +1,7 @@
 use super::*;
 use crate::members::catalog::Operation as Op;
 use pwsh_runtime::enums::StringSplitOptions;
+use std::collections::HashSet;
 
 fn whitespace(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
@@ -52,13 +53,22 @@ impl Separators<'_> {
             }
             Self::Strings(strings) => strings
                 .iter()
-                .find(|s| !s.is_empty() && tail.starts_with(s))
+                .find(|s| tail.starts_with(s))
                 .map_or(0, |s| s.len()),
         }
     }
 }
 
 impl Call<'_> {
+    fn variadic_chars(&self, frame: &Frame<'_>, parameter: &str) -> Result<Utf16<'_>> {
+        crate::limits::materialized_items::<u16>(frame, self.args.len(), self.span)?;
+        self.args
+            .iter()
+            .enumerate()
+            .map(|(i, v)| self.unit(v, i, parameter))
+            .collect()
+    }
+
     pub(super) fn trim(&self, frame: &Frame<'_>) -> Result<Value> {
         let left = self.method != Op::TrimEnd;
         let right = self.method != Op::TrimStart;
@@ -79,20 +89,19 @@ impl Call<'_> {
                         s = head
                     }
                 }
+                crate::limits::materialized_string(frame, s.len(), self.span)?;
                 return from_units(s, self.span);
             }
             [_] if matches!(self.overload.params, [Param::CharArray | Param::ReadChars]) => {
                 self.char_array(frame, 0, "trimChars")?
             }
             [v] => Utf16::unit(self.unit(v, 0, "trimChar")?),
-            args => args
-                .iter()
-                .enumerate()
-                .map(|(i, v)| self.unit(v, i, "trimChars"))
-                .collect::<Result<_>>()?,
+            _ => self.variadic_chars(frame, "trimChars")?,
         };
         let units = self.text;
-        from_units(trim_slice(units, left, right, &chars), self.span)
+        let trimmed = trim_slice(units, left, right, &chars);
+        crate::limits::materialized_string(frame, trimmed.len(), self.span)?;
+        from_units(trimmed, self.span)
     }
 
     fn split_args(
@@ -106,11 +115,7 @@ impl Call<'_> {
             return Ok((Separators::Whitespace, count, flags));
         }
         if self.overload.variadic && (args.len() > 1 || matches!(args[0], Value::Char(_))) {
-            let chars = args
-                .iter()
-                .enumerate()
-                .map(|(i, v)| self.unit(v, i, "separator"))
-                .collect::<Result<_>>()?;
+            let chars = self.variadic_chars(frame, "separator")?;
             return Ok((Separators::Chars(chars), count, flags));
         }
         // A single String[] can bind to String through normal PowerShell
@@ -138,15 +143,29 @@ impl Call<'_> {
                 if a.is_empty() {
                     Separators::Whitespace
                 } else {
-                    Separators::Strings(
-                        a.iter()
-                            .filter_map(|v| match v {
-                                Value::String(s) => Some(Utf16::encode(s)),
-                                Value::Utf16(u) => Some(Utf16::Shared(u.clone())),
-                                _ => None,
-                            })
-                            .collect(),
-                    )
+                    // The first matching delimiter wins. A later alias
+                    // can never win, even with overlapping delimiters.
+                    let mut seen = HashSet::new();
+                    let mut encoded = HashSet::new();
+                    let mut patterns = Vec::new();
+                    for arg in a.iter() {
+                        let Some(id) = super::enumeration::string_id(arg) else {
+                            continue;
+                        };
+                        if !seen.insert(id) {
+                            continue;
+                        }
+                        match arg {
+                            Value::String(s) if !s.is_empty() && encoded.insert(s.as_ref()) => {
+                                patterns.push(Utf16::encode(s))
+                            }
+                            Value::Utf16(u) if !u.is_empty() => {
+                                patterns.push(Utf16::Shared(u.clone()))
+                            }
+                            _ => {}
+                        }
+                    }
+                    Separators::Strings(patterns)
                 }
             }
             (_, Value::NullString) => Separators::Strings(Vec::new()),
@@ -170,6 +189,20 @@ impl Call<'_> {
         let trim = flags.contains(StringSplitOptions::TRIM_ENTRIES);
         let units = self.text;
         let mut parts = Vec::new();
+        let budget = OutputBudget::new(frame, self.span);
+        let mut bytes = pwsh_runtime::Array::allocation_bytes("String", 1, 0);
+        budget.bytes(bytes)?;
+        // Each token owns a distinct CLR string. Include every previous
+        // token until the entire typed array is transferred to the heap.
+        let mut append = |parts: &mut Vec<Value>, token: &[u16]| -> Result<()> {
+            crate::limits::collection(frame, parts.len() + 1, self.span)?;
+            bytes = bytes
+                .saturating_add(size_of::<Value>())
+                .saturating_add(crate::limits::text_bytes(token.len()));
+            budget.bytes(bytes)?;
+            parts.push(from_units(token, self.span)?);
+            Ok(())
+        };
         let mut start = 0;
         let mut i = 0;
         // Count limits returned fields. After consuming count-1 fields,
@@ -185,17 +218,14 @@ impl Call<'_> {
                 if parts.len() == count - 1 {
                     break;
                 }
-                if parts.len() >= data::MAX_ARRAY_ITEMS {
-                    return Err(Error::Unsupported(self.span));
-                }
-                parts.push(from_units(token, self.span)?);
+                append(&mut parts, token)?;
             }
             i += width;
             start = i;
         }
         let tail = trim_slice(&units[start..], trim, trim, &[]);
         if count > 0 && !(remove_empty && tail.is_empty()) {
-            parts.push(from_units(tail, self.span)?);
+            append(&mut parts, tail)?;
         }
         frame
             .typed_array("String", vec![parts.len()], parts)

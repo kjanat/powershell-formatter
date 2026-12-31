@@ -97,6 +97,7 @@ pub(super) fn invoke(
             return Err(missing());
         };
         let (k, v) = *pair.clone();
+        crate::limits::reference_writes(frame, &[(key, &k), (value, &v)], span)?;
         frame.set_reference(key, k).map_err(runtime)?;
         frame.set_reference(value, v).map_err(runtime)?;
         return Ok(None);
@@ -228,6 +229,9 @@ pub(super) fn invoke(
                 e
             }
         })?;
+        if let Some(value) = &result {
+            crate::limits::value(frame, value, span)?;
+        }
         // The CLR byte formatter encodes custom literal code units
         // independently. Even a paired surrogate is invalid in that path.
         let invalid_unit = || {

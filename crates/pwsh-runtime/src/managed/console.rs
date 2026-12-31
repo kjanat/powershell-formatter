@@ -7,7 +7,6 @@ use hao::dotnet::il::OpCode;
 use hao::dotnet::il::Operand;
 use hao_vm::Step;
 use hao_vm::Vm as Machine;
-use hao_vm::interp::builtin_step;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -36,11 +35,12 @@ fn text(v: &Vm, p: P) -> Option<String> {
 }
 
 impl Console {
-    pub(super) fn machine(&self, limit: usize) -> Machine {
+    pub(super) fn machine(&self, limit: usize, operands: vm_types::Operands) -> Machine {
         let output = self.0.clone();
         let overflow = self.1.clone();
         overflow.set(false);
-        Machine::full().override_op(OpCode::Call, move |insn, emu, ctx| {
+        let machine = operands.machine();
+        machine.override_op(OpCode::Call, move |insn, emu, ctx| {
             if let Operand::Token(token @ MemberToken::MemberRef(_)) = &insn.operand
                 && let Some(TypeDefOrRef::TypeRef(owner)) = token.declaring_type()
                 && owner.get().name == "Console"
@@ -66,7 +66,7 @@ impl Console {
                     (Vm::Str(s), P::String | P::Object) => Cow::Borrowed(s.units()),
                     (Vm::I32(n), P::Char) => Cow::Owned(vec![*n as u16]),
                     _ if let Some(s) = text(&v, param) => Cow::Owned(s.encode_utf16().collect()),
-                    _ => return builtin_step(insn, emu, ctx),
+                    _ => return operands.step(insn, emu, ctx),
                 };
                 let newline: &[u16] = if !line {
                     &[]
@@ -90,7 +90,7 @@ impl Console {
                 sink.extend_from_slice(newline);
                 return Step::Advance;
             }
-            builtin_step(insn, emu, ctx)
+            operands.step(insn, emu, ctx)
         })
     }
 }

@@ -18,6 +18,8 @@ use pwsh_parser::Span;
 use pwsh_parser::Token;
 use pwsh_parser::TokenFlags;
 use pwsh_parser::TokenKind;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
 /// Line-structure decision for one gap.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +53,7 @@ pub(crate) struct Gap {
     pub indent: Option<u32>,
     /// Extra indentation text quirks: `Some` overrides the level-based
     /// indent entirely (used for alignment spaces before `=`).
-    pub exact_spaces: Option<u16>,
+    pub exact_spaces: Option<usize>,
     /// A comment moved into the start of this gap by the open-brace rule
     /// (rendered as ` <comment>` before the line break).
     pub moved_comment: Option<String>,
@@ -91,6 +93,9 @@ pub(crate) struct Engine<'s> {
     /// For each significant position: significant position of the innermost
     /// enclosing open delimiter (None at top level).
     pub enclosing: Vec<Option<usize>>,
+    // Built on the first one-line query. A repeated range scan for
+    // every enclosing brace would be quadratic on deeply nested input.
+    breaks: OnceCell<BTreeSet<usize>>,
     pub opts: &'s FormatOptions,
     /// Detected output newline ("\n" or "\r\n").
     pub newline: &'static str,
@@ -178,6 +183,7 @@ impl<'s> Engine<'s> {
             respell,
             sig_match,
             enclosing,
+            breaks: OnceCell::new(),
             opts,
             newline,
         }
@@ -207,15 +213,31 @@ impl<'s> Engine<'s> {
         let Some(close_pos) = self.sig_match[open_pos] else {
             return false;
         };
-        for p in open_pos + 1..=close_pos {
-            if self.gaps[p].breaks_line() {
-                return false;
-            }
-            if p < close_pos && self.token_is_multiline(p) {
-                return false;
+        let breaks = self.breaks.get_or_init(|| {
+            (0..self.len())
+                .filter(|&p| self.gaps[p].breaks_line() || self.token_is_multiline(p))
+                .collect()
+        });
+        // A closing delimiter itself never contains a newline.
+        breaks.range(open_pos + 1..=close_pos).next().is_none()
+    }
+
+    /// Keep range queries in sync with decisions made earlier in this
+    /// phase. Joining a gap cannot remove a break inside its token.
+    pub fn set_line(&mut self, pos: usize, line: LineState) {
+        let old = self.gaps[pos].breaks_line();
+        self.gaps[pos].line = line;
+        let new = self.gaps[pos].breaks_line();
+        if old != new
+            && !self.token_is_multiline(pos)
+            && let Some(breaks) = self.breaks.get_mut()
+        {
+            if new {
+                breaks.insert(pos);
+            } else {
+                breaks.remove(&pos);
             }
         }
-        true
     }
 
     /// A token whose text spans multiple lines (here-strings, multi-line

@@ -93,11 +93,19 @@ is live, before another statement can mutate its values. A native error can
 never supply an expected record. The matrix reports fixture coverage, so a
 matching row makes no claim about unrelated scripts or command parameters.
 
+[Reviewed differences](differences.json) pin both sides of an intentional
+divergence at specific JSON paths. The offline test verifies the original
+recording and compares the complete native result with only those fields
+changed. The matrix still counts the original mismatch. See
+[unsigned negation](../../docs/powershell-quirks.md#unsigned-negation-can-lose-precision).
+
 Use `pwsh_engine::execute` for success, diagnostic and progress events.
 Returning `ControlFlow::Break(())` cancels suspended producers as well as the
-current consumer. Ranges stream one item at a time. Materializing a range,
-collecting a command assignment or constructing a typed array has a budget
-of 1,048,576 items. Input to a process block consists of strings in host order.
+current consumer. Ranges stream one item at a time. Collection budgets are
+opt-in. To limit materialized ranges, command assignments and typed arrays,
+set `ExecutionLimits::collection_items` through `Session::set_execution_limits`.
+CLR array size limits still apply. Input to a process block consists of
+strings in host order.
 
 A bound member captures its receiver. A host may keep the returned
 `Retained` and pass it to `pwsh_engine::invoke_bound` with arguments from
@@ -134,3 +142,24 @@ Calendar arithmetic is Gregorian. On Linux, string comparisons use the loaded
 ICU build for linguistic ordering and ordinal case mappings. The fallback
 uses ICU4X and the pinned case tables. String hashes
 are seeded per process, so compare hash equality within one session.
+
+## Operator results
+
+The separate [operand recording](operands.jsonl) covers 18 binary operators on
+every ordered pair of 21 literal expressions, plus four unary operators on
+each expression. Run `cargo test --locked --offline -p pwsh-engine --test operands`
+to compare all 8,022 results. Each cell records the ordered stream of typed
+values, no output as an empty list, or the PowerShell error ID and message.
+The header identifies the pinned environment, producer and expression order.
+Each binary row fixes the operator and left operand. Unary rows follow.
+
+Review the literals in [dump-operands.ps1](dump-operands.ps1) and the
+[independent Rust inventory](operand_cases.rs) together. The script runs only
+these small pure expressions in a profile-free pinned process. It accepts no
+source files, script arguments or corpus inputs. The Rust test builds expressions
+from the inventory and never executes text from a recording.
+
+Use `make check-operands` to replay PowerShell and `make refresh-operands` to
+replace the recording after Rust validates the staged file. The full
+`make refresh-powershell` also refreshes this recording. Review changes in
+behavior against the offline tests before accepting a new baseline.
