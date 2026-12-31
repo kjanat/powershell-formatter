@@ -369,7 +369,7 @@ fn choose_constrained(
     if method.overloads.len() == 1 && !first.variadic && args.len() == first.params.len() {
         return Ok(first);
     }
-    let mut args: SmallVec<[Argument<'_>; 6]> =
+    let mut args: SmallVec<Argument<'_>, 6> =
         args.iter().map(|v| Argument::new(frame, v)).collect();
     if method.overloads.len() > 1
         && let Some((ast, ids)) = syntax

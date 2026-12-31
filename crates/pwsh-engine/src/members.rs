@@ -1017,7 +1017,7 @@ pub(super) fn managed_call(
     syntax: Option<(&pwsh_ast::Ast, &[pwsh_ast::NodeId])>,
 ) -> Result<pwsh_runtime::Output, Error> {
     use pwsh_ast::Node;
-    let mut casts = smallvec::SmallVec::<[Option<&str>; 6]>::new();
+    let mut casts = smallvec::SmallVec::<Option<&str>, 6>::new();
     if let Some((ast, ids)) = syntax {
         casts.extend(ids.iter().map(|id| match &ast[*id] {
             Node::ConvertExpression {
