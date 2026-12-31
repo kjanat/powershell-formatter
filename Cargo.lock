@@ -1000,7 +1000,7 @@ name = "pwsh-icu"
 version = "0.2.0"
 dependencies = [
  "libloading",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
