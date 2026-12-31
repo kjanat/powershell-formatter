@@ -170,6 +170,8 @@ fn argument(frame: &mut Frame<'_>, param: &str) -> Value {
 fn catalog_invocations_reach_native_handlers() {
     let mut session = Session::default();
     let mut frame = session.frame();
+    let report = std::env::var_os("PWSH_REPORT_DIR").map(std::path::PathBuf::from);
+    let mut probes = Vec::new();
     let mut remaining = catalog::SIGNATURE_COUNTS.to_vec();
     let mut failed = Vec::new();
     for (i, receiver) in samples(&mut frame).into_iter().enumerate() {
@@ -400,6 +402,12 @@ fn catalog_invocations_reach_native_handlers() {
                         Err(Error::Invocation { id, .. }) => Some(*id),
                         Err(other) => panic!("{kind:?} {sig} via {method}: {other:?}"),
                     };
+                    if report.is_some() {
+                        probes.push(serde_json::json!({
+                            "receiver": format!("{kind:?}"), "operation":name,
+                            "signature":sig, "bound":bound, "error":actual,
+                        }));
+                    }
                     if actual != expected {
                         failed.push(format!(
                             "{kind:?} {sig} via {method} expected {expected:?}, got {result:?}"
@@ -413,6 +421,13 @@ fn catalog_invocations_reach_native_handlers() {
     }
     assert!(remaining.is_empty(), "unprobed receivers: {remaining:?}");
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    if let Some(dir) = report {
+        std::fs::write(
+            dir.join("members.json"),
+            serde_json::to_vec(&probes).unwrap(),
+        )
+        .unwrap();
+    }
 }
 
 // These methods are visible to reflection but either have no binding in

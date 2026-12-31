@@ -678,17 +678,34 @@ fn expression_fixtures_match_powershell() {
         assert!(Path::new(ROOT).join(format!("{name}.json")).is_file());
         assert!(!changes.as_array().unwrap().is_empty());
     }
+    let report = std::env::var_os("PWSH_REPORT_DIR");
+    let mut observations = std::collections::BTreeMap::new();
     let mut failures = vec![];
     for path in fs::read_dir(ROOT).unwrap() {
         let path = path.unwrap().path();
         let case = format!("fixture-{}", path.file_stem().unwrap().to_str().unwrap());
-        if let Some((reference, actual)) = pair(&case)
-            && let Err(message) = super::coverage::projection::compare(&case, &reference, &actual)
-        {
-            failures.push(message);
+        if let Some((reference, actual)) = pair(&case) {
+            if let Err(message) = super::coverage::projection::compare(&case, &reference, &actual) {
+                failures.push(message);
+            } else if report.is_some() {
+                // Some nodes (e.g. method bodies) are flattened in the projection.
+                let fixture: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                let tree = parse(fixture["source"].as_str().unwrap()).ast;
+                let kinds: std::collections::BTreeSet<_> =
+                    tree.nodes().map(|(_, node)| node.kind().name()).collect();
+                observations.insert(case.strip_prefix("fixture-").unwrap().to_owned(), kinds);
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(dir) = report {
+        let data = json!({"observations":observations, "inventory":super::coverage::Matrix::new()});
+        fs::write(
+            Path::new(&dir).join("syntax.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+    }
 }
 
 // The offline corpus driver verifies the source hashes before requesting

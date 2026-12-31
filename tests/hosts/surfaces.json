@@ -1,0 +1,7 @@
+{
+	"rust": ["Rust formatter", "crates/pwsh-formatter/README.md"],
+	"psfmt": ["psfmt CLI", "cli/psfmt/README.md"],
+	"wasm": ["Direct WebAssembly", "crates/pwsh-formatter-wasm/README.md"],
+	"npm": ["Node package", "packages/formatter/README.md"],
+	"dprint": ["dprint plugin", "packages/dprint-plugin/README.md"]
+}

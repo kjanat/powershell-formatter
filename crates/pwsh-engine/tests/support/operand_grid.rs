@@ -1,6 +1,6 @@
 //! Shared by the offline comparison and the pre-publication validator.
 #[path = "../../../../tests/execution/operand_cases.rs"]
-mod cases;
+pub(super) mod cases;
 #[path = "fingerprint.rs"]
 mod fingerprint;
 

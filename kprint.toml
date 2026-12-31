@@ -7,6 +7,8 @@ indentWidth = 2
 newLineKind = "lf"
 excludes    = [
   "target/**",
+  "docs/compatibility.md",
+  "docs/compatibility/**",
   "tests/execution/oracle.json",
   "tests/execution/operands.jsonl",
   "tests/powershell-oracle/icu-*.json",

@@ -13,6 +13,8 @@ mod projection;
 const ORACLE: &str = include_str!("../../../tests/execution/oracle.json");
 const MATRIX: &str = include_str!("../../../tests/execution/matrix.json");
 
+#[path = "../../../tests/compatibility/probes.rs"]
+mod probes;
 mod support;
 use support::Execution;
 use support::Record;
@@ -501,6 +503,9 @@ fn matrix_requires_native_evidence() {
     }
     assert_eq!(covered, fixtures.keys().cloned().collect());
     assert!(regressions.is_empty(), "{}", regressions.join("\n"));
+    if let Some(dir) = std::env::var_os("PWSH_REPORT_DIR") {
+        probes::report(std::path::Path::new(&dir), &native);
+    }
 }
 
 fn typed(

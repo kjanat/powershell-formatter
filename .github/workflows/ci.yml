@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [master]
-    paths-ignore: ["**/*.md", "**/LICENSE", "docs/**", .coderabbit.yaml, .editorconfig]
+    paths: ["**", "!**/*.md", "!**/LICENSE", "!docs/**", "!.coderabbit.yaml", "!.editorconfig", "docs/compatibility.md", "docs/compatibility/**"]
   pull_request:
 
 concurrency:
@@ -33,6 +33,9 @@ jobs:
             git diff --quiet --no-renames "HEAD^1" HEAD -- . `
               ':(exclude,glob)**/*.md' ':(exclude,glob)**/LICENSE' `
               ':(exclude,glob)docs/**' ':(exclude,top).coderabbit.yaml' ':(exclude,top).editorconfig'
+            if ($LASTEXITCODE -eq 0) {
+              git diff --quiet --no-renames "HEAD^1" HEAD -- docs/compatibility.md docs/compatibility
+            }
             switch ($LASTEXITCODE) {
               0 { $full = "false" }
               1 { }
@@ -64,6 +67,17 @@ jobs:
       - uses: actions/setup-node@v7
         if: runner.os == 'Linux'
         with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Check compatibility report
+        if: runner.os == 'Linux'
+        run: |
+          make compatibility-check
+          cat target/compatibility/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: compatibility
+          path: target/compatibility/
+          if-no-files-found: error
       - name: Run AST example
         run: cargo run --offline --locked -p pwsh-ast --example commands
       - name: Check corpus/parser output
