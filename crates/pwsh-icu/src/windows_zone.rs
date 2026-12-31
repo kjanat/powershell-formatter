@@ -23,7 +23,8 @@ pub fn local() -> Option<LocalZone> {
     }
     let mut first = 0;
     let mut last = 0;
-    if !zone.DynamicDaylightTimeDisabled
+    let transitions = daylight_transitions(&zone);
+    if transitions.is_some()
         // SAFETY: The zone was initialized above. Both output years are
         // distinct, live, writable DWORDs.
         && unsafe { GetDynamicTimeZoneInformationEffectiveYears(&zone, &mut first, &mut last) } == 0
@@ -47,23 +48,41 @@ pub fn local() -> Option<LocalZone> {
     }
     // Zones without a Dynamic DST registry entry repeat their standard
     // rule. Disabling automatic clock changes suppresses both transitions.
-    let date = |value| {
-        if zone.DynamicDaylightTimeDisabled {
-            SYSTEMTIME::default()
-        } else {
-            value
-        }
-    };
+    let (standard, daylight) = transitions.unwrap_or_default();
     Some(LocalZone {
         first_year: 1,
         bias: zone.Bias,
         rules: vec![TIME_ZONE_INFORMATION {
             Bias: zone.Bias,
             StandardBias: zone.StandardBias,
-            StandardDate: date(zone.StandardDate),
+            StandardDate: standard,
             DaylightBias: zone.DaylightBias,
-            DaylightDate: date(zone.DaylightDate),
+            DaylightDate: daylight,
             ..TIME_ZONE_INFORMATION::default()
         }],
     })
+}
+
+// Windows BOOLEAN is a byte. Every nonzero value disables clock changes.
+fn daylight_transitions(zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<(SYSTEMTIME, SYSTEMTIME)> {
+    (zone.DynamicDaylightTimeDisabled == 0).then_some((zone.StandardDate, zone.DaylightDate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_zero_allows_daylight_transitions() {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        zone.StandardDate.wMonth = 11;
+        zone.DaylightDate.wMonth = 3;
+        let (standard, daylight) = daylight_transitions(&zone).unwrap();
+        assert_eq!((standard.wMonth, daylight.wMonth), (11, 3));
+
+        for disabled in [1, u8::MAX] {
+            zone.DynamicDaylightTimeDisabled = disabled;
+            assert!(daylight_transitions(&zone).is_none());
+        }
+    }
 }
