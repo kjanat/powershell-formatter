@@ -8,14 +8,14 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::rc::Rc;
 
-type Units = SmallVec<[u16; 16]>;
+type Units = SmallVec<u16, 16>;
 
 // A folded search can hold both operands, their folded forms and the
 // result concurrently. Cap retention independently of input size.
 const SLOTS: usize = 5;
 const MAX_CAPACITY: usize = 32 * 1024;
 thread_local! {
-    static FREE: RefCell<SmallVec<[Vec<u16>; SLOTS]>> = RefCell::default();
+    static FREE: RefCell<SmallVec<Vec<u16>, SLOTS>> = RefCell::default();
 }
 
 /// Checkout never holds the pool borrow across execution or callbacks.
@@ -24,7 +24,7 @@ pub(crate) struct Buffer(Units);
 
 impl Buffer {
     pub(crate) fn with_capacity(size: usize) -> Self {
-        if size > Units::new().inline_size()
+        if size > Units::inline_size()
             && size <= MAX_CAPACITY
             && let Some(buffer) = FREE
                 .try_with(|pool| {
@@ -38,11 +38,15 @@ impl Buffer {
                 .ok()
                 .flatten()
         {
-            let mut units = Units::from_vec(buffer);
+            let mut units = Units::from(buffer);
             units.reserve(size);
             return Self(units);
         }
         Self(Units::with_capacity(size))
+    }
+
+    pub(crate) fn extend_from_slice(&mut self, units: &[u16]) {
+        self.0.extend_from_slice_copy(units);
     }
 
     fn encode(text: &str) -> Self {
@@ -90,11 +94,11 @@ impl<'a> Utf16<'a> {
     }
 
     pub(crate) fn unit(unit: u16) -> Self {
-        Self::Encoded(Buffer(smallvec::smallvec![unit]))
+        Self::Encoded(Buffer(Units::from([unit])))
     }
 
     pub(crate) fn rune(c: char) -> Self {
-        Self::Encoded(Buffer(Units::from_slice(c.encode_utf16(&mut [0; 2]))))
+        Self::Encoded(Buffer(Units::from(c.encode_utf16(&mut [0; 2]))))
     }
 
     pub(crate) fn string(value: &'a Value) -> Option<Self> {
@@ -148,6 +152,18 @@ mod tests {
         let short = Buffer::encode("x💡");
         assert!(!short.spilled());
         assert_eq!(&short[..], &[120, 0xd83d, 0xdca1]);
+    }
+
+    #[test]
+    fn spilling_preserves_utf16_across_the_inline_boundary() {
+        let mut units = Buffer::default();
+        units.extend_from_slice(&[65; 15]);
+        units.extend_from_slice(&Utf16::unit(0xd800));
+        assert!(!units.spilled());
+        units.extend_from_slice(&Utf16::rune('💡'));
+        assert!(units.spilled());
+        assert_eq!(&units[..15], &[65; 15]);
+        assert_eq!(&units[15..], &[0xd800, 0xd83d, 0xdca1]);
     }
 
     #[test]
