@@ -1,7 +1,7 @@
 {
 	"projects": {
 		"PowerShell/PowerShell": {
-			"revision": "6460b241f9291c850a0df92000b3544191739748",
+			"revision": "c9f042ffde6e177d8cb855a48e985e53c603a4f3",
 			"license": "MIT",
 			"files": {
 				"pwsh-Parsing.Tests.ps1": {
