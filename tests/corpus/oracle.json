@@ -101,9 +101,9 @@
 		},
 		"dsc-TestClassResource.psm1": {
 			"errors": [],
-			"count": 705,
-			"sha256": "365909571ae484237d73ecca7e8ecfa64546380ad4cd08a86fa5aad9e6b346fa",
-			"astSha256": "2b5a4c050c3c3093a0f3ebd1866ffcb27cfec82bc1df3a1a698237126bec89d8",
+			"count": 885,
+			"sha256": "9eb03bf82a9aadd6fc1cfaac3e27e3b1031b9d15102efea92a1ede540cbcafdc",
+			"astSha256": "bb966815989b53db77a688ab9a967f5193c68c7cec0ee05b991ae72573c3433c",
 			"diagnostics": []
 		},
 		"az-AzError.ps1": {

@@ -96,7 +96,7 @@
 			}
 		},
 		"PowerShell/DSC": {
-			"revision": "04a10c32257dab448f9622b508a875b0846dd614",
+			"revision": "5756ced3c3699c1d65ac6f7ffb16ca455d5261c6",
 			"license": "MIT",
 			"files": {
 				"dsc-TestPSRepository.psm1": {
@@ -106,7 +106,7 @@
 				},
 				"dsc-TestClassResource.psm1": {
 					"path": "adapters/powershell/Tests/TestClassResource/0.0.1/TestClassResource.psm1",
-					"sha256": "5cf4649b62b2e2b57b5fbdc13284706051a930e3f46748afe5dcba1a72ac0c80",
+					"sha256": "613f3bf6c2aaa672e6e9febb6520b5f6ef85f157721fa922c874ade112bb9d9a",
 					"feature": "class-inheritance"
 				}
 			}
