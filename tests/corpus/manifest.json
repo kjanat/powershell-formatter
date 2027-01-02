@@ -96,7 +96,7 @@
 			}
 		},
 		"PowerShell/DSC": {
-			"revision": "04a10c32257dab448f9622b508a875b0846dd614",
+			"revision": "574ff20a998e9b7a383568562cc39b6549de4a41",
 			"license": "MIT",
 			"files": {
 				"dsc-TestPSRepository.psm1": {
